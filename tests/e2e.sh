@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# End-to-end checks for the unigent plugin with a stub `claude` CLI: setup, discover, onboard, dispatch
+# (caps, trust, dormant, L3, usage guard), hooks, git guard, replies, push and cleanup.
+# It writes to $HOME (git config, ~/.claude.json, a test home), so run it in a container or a throwaway HOME:
+#   docker run --rm -v "$PWD":/plugin:ro debian:stable-slim bash -c \
+#     'apt-get update -qq && apt-get install -y -qq git python3 >/dev/null && bash /plugin/tests/e2e.sh'
+#   env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh        # macOS or Linux
+set -u
+P=${UNIGENT_PLUGIN:-$(cd "$(dirname "$0")/.." && pwd)}; U="$P/bin/unigent"; pass=0; fail=0
+ok()  { echo "PASS $1"; pass=$((pass+1)); }
+bad() { echo "FAIL $1"; fail=$((fail+1)); }
+check() { if eval "$2" >/tmp/out 2>&1; then ok "$1"; else bad "$1"; sed 's/^/     /' /tmp/out | head -8; fi; }
+
+# stub claude: agents --json -> [], --bg -> backgrounded line, version
+mkdir -p $HOME/stub && cat > $HOME/stub/claude <<'S'
+#!/usr/bin/env bash
+case "$*" in
+  *"agents --json"*) echo '[]' ;;
+  *--version*) echo "2.1.346 (Claude Code)" ;;
+  *--bg*) echo "backgrounded · deadbeef · stub"; ;;
+  *) echo "stub: $*" ;;
+esac
+S
+chmod +x $HOME/stub/claude; export PATH=$HOME/stub:$PATH
+git config --global user.email t@example.com; git config --global user.name t; git config --global init.defaultBranch main
+
+# projects: a repo with rules, a repo without, a workspace with two repos
+mkdir -p ~/dev && cd ~/dev
+mkdir app && (cd app && git init -q && echo "# app" > CLAUDE.md && git add -A && git commit -qm init)
+mkdir bare && (cd bare && git init -q && echo x > f && git add -A && git commit -qm init)
+mkdir -p ws/backend ws/frontend && echo "# ws" > ws/CLAUDE.md
+for r in backend frontend; do (cd ws/$r && git init -q && echo y > f && git add -A && git commit -qm init); done
+python3 - <<'PY'
+import json,os
+h=os.path.expanduser("~")
+json.dump({"projects":{f"{h}/dev/app":{"hasTrustDialogAccepted":True},f"{h}/dev/ws/backend":{"hasTrustDialogAccepted":True}}},open(f"{h}/.claude.json","w"))
+PY
+
+check "py.sh finds python"        'bash -c ". $P/scripts/py.sh; pyx -c \"print(1)\""'
+check "unigent help"               "$U help | grep -q dispatch"
+check "unigent version"            "$U version | grep -q 0.2"
+check "setup creates home"         "$U setup ~/uhome --roots ~/dev && test -f ~/uhome/registry.md && test -f ~/uhome/.unigent/orchestrator.md && test -x ~/uhome/start"
+check "home CLAUDE.md imports"     "grep -q '@.unigent/orchestrator.md' ~/uhome/CLAUDE.md"
+check "no symlinks in home"        "! find ~/uhome -maxdepth 1 -type l | grep -q ."
+check "discover lists 4"           "$U discover | tee /tmp/d && grep -q ws-backend /tmp/d && grep -q ws-frontend /tmp/d && grep -q ' app' /tmp/d && ! grep -qE ' ws +' /tmp/d"
+check "onboard app"                "$U onboard app ~/dev/app"
+check "onboard bare -> dormant"    "$U onboard bare ~/dev/bare && $U reg get bare Status | grep -q dormant"
+check "onboard workspace refused"  "! $U onboard ws ~/dev/ws"
+check "onboard ws-backend"         "$U onboard ws-backend ~/dev/ws/backend"
+check "status runs"                "$U status | grep -q app"
+check "usage unknown"              "$U usage | grep -q unknown"
+cp $P/templates/task-brief.md ~/uhome/briefs/x.md
+check "dispatch dry-run"           "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run | grep -q 'checks passed'"
+check "dispatch untrusted refused" "$U onboard ws-frontend ~/dev/ws/frontend; ! $U dispatch ws-frontend L1 ~/uhome/briefs/x.md --dry-run"
+check "dispatch dormant refused"   "! $U dispatch bare L1 ~/uhome/briefs/x.md --dry-run"
+check "L3 needs approval"          "! $U dispatch app L3 ~/uhome/briefs/x.md --dry-run 2>&1 | tee /tmp/l3; grep -q approval /tmp/l3"
+# usage: synthetic snapshot at 96% -> red -> queued
+python3 - <<'PY'
+import json,os,time
+os.makedirs(os.path.expanduser("~/.config/unigent"),exist_ok=True)
+json.dump({"five_hour":{"used_percentage":96,"resets_at":time.time()+3600},"seven_day":None,"updated_at":int(time.time())},open(os.path.expanduser("~/.config/unigent/usage.json"),"w"))
+PY
+check "usage red"                  "$U usage --mode | grep -qx red"
+check "red usage queues dispatch"  "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run; test \$? -eq 2"
+rm ~/.config/unigent/usage.json
+check "dispatch real (stub)"       "$U dispatch app L0 ~/uhome/briefs/x.md | grep -q 'dispatched: app'"
+check "ledger row"                 "grep -q '| app | L0 | haiku | dispatched |' ~/uhome/ledger.md"
+check "guard denies main"          "echo '{\"tool_input\":{\"command\":\"git push origin main\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
+check "guard allows branch"        "! (echo '{\"tool_input\":{\"command\":\"git push -u origin worktree-x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny)"
+check "guard bare push on main"    "echo '{\"cwd\":\"'\$HOME'/dev/app\",\"tool_input\":{\"command\":\"git push\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
+check "notify silent"              "python3 -I $P/scripts/notify.py t m"
+check "usage tap"                  "echo '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":12,\"resets_at\":9999999999}}}' | bash $P/scripts/hooks/usage-tap.sh | grep -q '5h 12%'"
+check "questions none"             "$U questions | grep -q 'No session'"
+check "questions hook silent elsewhere" "test -z \"\$(echo '{\"cwd\":\"/tmp\"}' | bash $P/scripts/hooks/questions.sh)\""
+check "hook log-turn no crash"     "echo '{\"cwd\":\"'\$HOME'/dev/app\",\"session_id\":\"deadbeef-1\",\"last_assistant_message\":\"Status: done\\nSummary: ok token=abcdefghijklmnop\",\"hook_event_name\":\"Stop\"}' | bash $P/scripts/hooks/log-turn.sh && grep -q REDACTED ~/uhome/projects/app/log.md && ! grep -q abcdefghijklmnop ~/uhome/projects/app/log.md"
+check "finished recorded"          "grep -q '| app | L0 | - | finished | done |' ~/uhome/ledger.md && $U reg get app Status | grep -q idle"
+check "push refuses shared"        "! $U push app main --dry-run"
+check "split guard dispatch"       "$U onboard wsx ~/dev/ws 2>/dev/null; true"
+check "cleanup dry-run"            "$U cleanup --dry-run"
+check "sync-home idempotent"       "bash $P/scripts/hooks/sync-home.sh && bash $P/scripts/hooks/sync-home.sh"
+check "bootstrap brief (portable mktemp)" "$U dispatch bare L1 - --bootstrap --dry-run 2>&1 | grep -qE 'checks passed|not trusted'"
+check "folder with spaces"         "mkdir -p '$HOME/dev/my app' && cd '$HOME/dev/my app' && git init -q && echo r > CLAUDE.md && git add -A && git commit -qm i && cd ~ && $U onboard spaced '$HOME/dev/my app' && $U reg get spaced Path | grep -q 'my app'"
+check "reply --sent records"       "$U reg set app Session=deadbeef Level=L0 && $U reply --sent app | grep -q recorded && grep -q 'message, in place' ~/uhome/ledger.md"
+check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
+check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
+check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
+echo "== $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

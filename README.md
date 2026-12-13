@@ -115,4 +115,6 @@ bin/unigent dev-mode off               # back to the published GitHub version
 
 To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `unigent dev-mode status` shows which copy is active.
 
+Tests: `tests/e2e.sh` runs 40 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both.
+
 Design and rationale: `docs/spec.md`.
