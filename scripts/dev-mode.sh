@@ -25,7 +25,11 @@ switch() {   # <marketplace source>
   claude plugin marketplace remove unigent >/dev/null 2>&1 || true
   claude plugin marketplace add "$1" >/dev/null
   claude plugin install unigent@unigent >/dev/null
-  pyx -I "$CODE/scripts/sync_home.py"   # copies the rules from the switched copy into the home
+  local root="$1"
+  if [ ! -d "$1/.claude-plugin" ]; then   # published: run the installed copy's sync, not this checkout's
+    root=$(pyx -I -c 'import glob,os;v=glob.glob(os.path.expanduser("~/.claude/plugins/cache/unigent/unigent/*/"));print(max(v,key=lambda p:[int(x) if x.isdigit() else 0 for x in os.path.basename(p.rstrip("/")).split(".")]).rstrip("/"))')
+  fi
+  pyx -I "$root/scripts/sync_home.py"   # copies the switched copy's rules into the home
   echo "unigent plugin now from: $(current)   (rules from $(cat "$HOME/.config/unigent/code" 2>/dev/null))"
   echo "restart the orchestrator session (./start in the home folder) to load it"
 }
