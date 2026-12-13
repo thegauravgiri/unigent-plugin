@@ -41,3 +41,16 @@ In the orchestrator session you can also just ask in plain words.
 - Only the project owner grants Claude Code workspace trust.
 
 Design: `docs/spec.md`.
+
+## Changing the plugin
+
+Test a change before publishing it:
+
+```
+cd ~/Developer/unigent-plugin          # your local checkout
+scripts/dev-mode.sh on                 # Claude Code now runs this checkout, unpushed edits included
+# edit, restart the orchestrator, try a small task on a sandbox project
+scripts/dev-mode.sh off                # back to the published GitHub version
+```
+
+To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `scripts/dev-mode.sh status` shows which copy is active.
