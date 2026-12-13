@@ -92,6 +92,13 @@ check "resume restart override"    "UNIGENT_RESUME_RESTART=1 $U dispatch app L0 
 echo '[{"kind":"background","id":"deadbeef","sessionId":"deadbeef-0000","status":"idle","state":"done","name":"app-T-L0"}]' > ~/stub/agents.json
 check "resume exited -> launches"  "$U reg set app Status=idle Session=deadbeef >/dev/null; $U dispatch app L0 ~/uhome/briefs/x.md --resume | grep -q 'dispatched: app'"
 rm -f ~/stub/agents.json
+# a newer watchdog for the same project retires the older one, so a follow-up's fresh budget is not cut short
+echo '[{"kind":"background","id":"cafe0001","sessionId":"cafe0001-0000","state":"working","status":"busy","name":"app-W-L0"}]' > ~/stub/agents.json
+UNIGENT_WATCHDOG_INTERVAL=1 nohup bash "$P/scripts/watchdog.sh" app cafe0001 30 >/dev/null 2>&1 & W1=$!
+sleep 1; UNIGENT_WATCHDOG_INTERVAL=1 nohup bash "$P/scripts/watchdog.sh" app cafe0001 30 >/dev/null 2>&1 & W2=$!
+check "older watchdog retires"     "sleep 3; ! kill -0 $W1 2>/dev/null && kill -0 $W2"
+check "newer watchdog keeps going" "kill -0 $W2 && grep -qx $W2 ~/uhome/.unigent/watchdogs/app.pid"
+kill $W2 2>/dev/null; rm -f ~/stub/agents.json
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"

@@ -6,6 +6,13 @@ source "$(dirname "$0")/lib.sh"
 
 PROJECT=$1 SID=$2 MIN=$3
 DEADLINE=$(( $(date +%s) + MIN * 60 ))
+INTERVAL=${UNIGENT_WATCHDOG_INTERVAL:-60}
+# One watchdog per project: each new one (dispatch, reply, a follow-up sent in place) records itself here, and
+# an older one that finds another pid in the file exits. Otherwise the first budget, counted from the original
+# dispatch, would stop a session minutes after the owner's follow-up restarted it.
+WD_DIR="$UNIGENT/.unigent/watchdogs"; mkdir -p "$WD_DIR"; WD_FILE="$WD_DIR/$PROJECT.pid"
+echo $$ > "$WD_FILE"
+superseded() { [ "$(cat "$WD_FILE" 2>/dev/null)" != "$$" ]; }
 
 # Only working time past the budget ends a session. A session waiting for the owner uses no tokens, so it is
 # left alone however long the owner takes; the watchdog keeps watching in case it starts working again.
@@ -24,13 +31,15 @@ else:
 }
 
 while :; do
+  superseded && exit 0
   case "$(raw_state "$SID")" in
-    working) [ "$(date +%s)" -ge "$DEADLINE" ] && break; sleep 60 ;;
-    blocked) sleep 60 ;;
+    working) [ "$(date +%s)" -ge "$DEADLINE" ] && break; sleep "$INTERVAL" ;;
+    blocked) sleep "$INTERVAL" ;;
     *) exit 0 ;;   # finished, stopped or gone
   esac
 done
 
+superseded && exit 0
 # Claude Code can keep listing a session as working after its last turn. If its transcript has not changed for
 # 10 minutes it is idle, not over budget: stop it quietly (nothing is lost) without an alarm.
 FULL=$(full_session_id "$SID"); T=$(ls "$HOME"/.claude/projects/*/"$FULL".jsonl 2>/dev/null | head -1)
