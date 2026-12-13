@@ -1,6 +1,6 @@
 {
   "name": "unigent",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "One orchestrator session that routes work to background Claude Code sessions, one per project, with a registry, ledger, escalation levels, usage caps, questions surfaced to you, and pushes only on request.",
   "author": { "name": "thegauravgiri" },
   "repository": "https://github.com/thegauravgiri/unigent-plugin",

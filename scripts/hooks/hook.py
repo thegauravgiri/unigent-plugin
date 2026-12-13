@@ -48,12 +48,13 @@ def project_for(cwd):
 
 
 def field(text, name):
-    m = re.search(r"^\**" + re.escape(name) + r":?\**:?\s*(.+)$", text, re.M | re.I)
-    return m.group(1).strip() if m else ""
+    """Value of a "Name: value" line, tolerating markdown (**Name:** **value**, - Name: `value`)."""
+    m = re.search(r"^[ \t>*_-]*" + re.escape(name) + r"[*_]*\s*:[*_]*\s*(.+)$", text, re.M | re.I)
+    return m.group(1).strip().strip("*_`").strip() if m else ""
 
 
 def is_result(msg):
-    return bool(re.search(r"^\**Status:?\**:?\s*(done|blocked|needs[ -]input)", msg, re.M | re.I))
+    return bool(re.match(r"(done|blocked|needs[ -]input)\b", field(msg, "Status"), re.I))
 
 
 def outcome(msg):

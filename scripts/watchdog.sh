@@ -17,6 +17,15 @@ while :; do
   esac
 done
 
+# Claude Code can keep listing a session as working after its last turn. If its transcript has not changed for
+# 10 minutes it is idle, not over budget: stop it quietly (nothing is lost) without an alarm.
+FULL=$(full_session_id "$SID"); T=$(ls "$HOME"/.claude/projects/*/"$FULL".jsonl 2>/dev/null | head -1)
+if [ -n "$T" ] && [ $(( $(date +%s) - $(stat -f %m "$T" 2>/dev/null || stat -c %Y "$T") )) -gt 600 ]; then
+  claude stop "$SID" >/dev/null 2>&1 || true
+  ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" watchdog-stop "idle after its last turn"
+  exit 0
+fi
+
 case "$(state_of "$SID")" in
   working)
     claude stop "$SID" >/dev/null 2>&1 || true
