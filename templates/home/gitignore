@@ -1,0 +1,16 @@
+history/
+projects/*/log.md
+usage-mode
+queue.md
+briefs/
+scripts
+templates
+.env
+.env.*
+*.local.*
+.claude/settings.local.json
+.DS_Store
+.registry.lock
+roots
+__pycache__/
+.pick.tmp

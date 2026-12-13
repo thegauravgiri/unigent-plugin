@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# onboard.sh <project> <path> [--group <g>] [--tool claude|antigravity] [--gitignore] [--dormant]
+# onboard.sh --pick <selection> [--gitignore] [--dormant]
+# onboard.sh --activate <project> [--gitignore]
+# onboard.sh --split <project> [--gitignore]   (a folder holding several repos -> one project per repo)
+# onboard.sh --set-group <project> <group|->
+# onboard.sh --gitignore-only <project>
+#
+# Registers projects after the owner has confirmed them. Projects stay outside unigent.
+#   A project with a CLAUDE.md or AGENTS.md is registered idle (ready). One without, or with --dormant, is
+#   registered dormant: known by name, prepared on first use with --activate.
+# --pick takes the numbers or names from scripts/discover.py, comma-separated, or: recent:<n>, ready (has rules
+#   and is trusted), all.
+# Task records (.agent/tasks/<id>/) are committed with the work, so .agent/ is not ignored. Optional
+# --gitignore hides .claude/worktrees/ and CLAUDE.local.md from git status via the clone's info/exclude.
+# A group is wired in through CLAUDE.local.md (one @import line), so no tracked file in the repo changes.
+set -euo pipefail
+source "$(dirname "$0")/lib.sh"
+
+exclude_file() { # exclude_file <path>: the clone's shared info/exclude
+  local top; top=$(git -C "$1" rev-parse --show-toplevel)
+  echo "$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd -P)/info/exclude"
+}
+
+ensure_ignored() { # ensure_ignored <path> <add:0|1>: optional, cosmetic. Hides .claude/worktrees/ (made by
+  # background sessions) and CLAUDE.local.md (group import) from git status via the clone's info/exclude.
+  # .agent/ is NOT ignored: task records are committed with the work.
+  local p=$1 ex rel line
+  [ "$2" = 1 ] || return 0
+  git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  rel=$(python3 -I -c 'import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$(cd "$p" && pwd -P)" "$(cd "$(git -C "$p" rev-parse --show-toplevel)" && pwd -P)")
+  line="/"; if [ "$rel" != "." ]; then line="/$rel/"; fi
+  ex=$(exclude_file "$p"); mkdir -p "$(dirname "$ex")"; touch "$ex"
+  grep -qxF "# unigent" "$ex" || echo "# unigent" >> "$ex"
+  for e in ".claude/worktrees/" "CLAUDE.local.md"; do
+    grep -qxF "$line$e" "$ex" || echo "$line$e" >> "$ex"
+  done
+  echo "  hid .claude/worktrees/ and CLAUDE.local.md from git status via $ex"
+}
+
+
+wire_group() { # wire_group <project>: import the group's rules via CLAUDE.local.md, then sync its skills
+  local name=$1 p g import
+  p=$(reg get "$name" Path); g=$(reg get "$name" Group)
+  [ "$g" != "-" ] || return 0
+  import="@$UNIGENT/groups/$g/CLAUDE.md"
+  touch "$p/CLAUDE.local.md"
+  # one group only: drop any other unigent group import first
+  python3 -I - "$p/CLAUDE.local.md" "$import" <<'PY'
+import sys
+f, imp = sys.argv[1], sys.argv[2]
+lines = [l for l in open(f).read().splitlines() if not (l.startswith("@") and "/unigent/groups/" in l)]
+lines.append(imp)
+open(f, "w").write("\n".join(lines).strip() + "\n")
+PY
+  echo "  group $g imported via $p/CLAUDE.local.md"
+  "$CODE/scripts/sync-groups.sh" "$g" | sed 's/^/  /'
+}
+
+register() { # register <name> <path> <group> <tool> <gi> <dormant>
+  local name=$1 p=$2 group=$3 tool=$4 gi=$5 dormant=$6 status=idle
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "project name '$name': lowercase letters, digits and dashes"
+  p=$(cd "$p" 2>/dev/null && pwd -P) || die "path does not exist: $2"
+  case "$p/" in "$(cd "$UNIGENT" && pwd -P)"/*) die "keep projects outside unigent: it would load the orchestrator's CLAUDE.md" ;; esac
+  [ -z "$group" ] || [ -d "$UNIGENT/groups/$group" ] || die "group '$group' does not exist under groups/"
+  if [ -n "$(nested_repos "$p")" ]; then
+    die "$p is a folder holding git repos; register each repo as its own project (they still load this folder's CLAUDE.md): $(nested_repos "$p" | xargs -n1 basename | paste -sd' ' -)"
+  fi
+  if [ "$dormant" = 1 ] || ! has_rules "$p"; then status=dormant; fi
+  ensure_ignored "$p" "$gi"
+  reg add "$name" "$p" "$group" "$tool" "$status"
+  if git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    m="$(cd "$p" && cd "$(git rev-parse --git-common-dir)" && pwd -P)/unigent"; mkdir -p "$m"; [ -f "$m/onboarded" ] || date +%s > "$m/onboarded"
+  fi
+  echo "registered $name ($status) -> $p"
+  is_trusted "$p" || echo "  not trusted yet: run \`claude\` in $p once and accept the trust prompt before its first task"
+  if [ "$status" = idle ]; then wire_group "$name"; fi
+}
+
+case "${1:-}" in
+  --gitignore-only)
+    ensure_ignored "$(reg get "$2" Path)" 1; exit 0 ;;
+
+  --set-group)
+    [ $# -eq 3 ] || die "usage: onboard.sh --set-group <project> <group|->"
+    [ "$3" = "-" ] || [ -d "$UNIGENT/groups/$3" ] || die "group '$3' does not exist under groups/"
+    reg set "$2" "Group=$3"
+    if [ "$3" = "-" ]; then
+      f="$(reg get "$2" Path)/CLAUDE.local.md"
+      if [ -f "$f" ]; then
+        python3 -I -c 'import sys;f=sys.argv[1];open(f,"w").write("\n".join(l for l in open(f).read().splitlines() if not (l.startswith("@") and "/unigent/groups/" in l))+"\n")' "$f"
+      fi
+      echo "$2 has no group now"
+    elif [ "$(reg get "$2" Status)" != dormant ]; then
+      wire_group "$2"
+    fi
+    exit 0 ;;
+
+  --split)
+    # --split <project> [--gitignore]: replace a registered folder that holds git repos by one project per repo,
+    # named <project>-<repo>, same group. The folder's own CLAUDE.md keeps loading for sessions in each repo.
+    NAME=${2:?usage: onboard.sh --split <project>}; GI=0; [ "${3:-}" = --gitignore ] && GI=1
+    P=$(reg get "$NAME" Path); G=$(reg get "$NAME" Group); [ "$G" = "-" ] && G=""
+    REPOS=$(nested_repos "$P"); [ -n "$REPOS" ] || die "$NAME holds no git repos"
+    [ -z "$(running_sessions | awk '{print $3}' | grep -F "$P")" ] || die "a session is running in $P; split when none is"
+    reg rm "$NAME"
+    while read -r R; do
+      ( register "$NAME-$(basename "$R" | tr '[:upper:]_. ' '[:lower:]---')" "$R" "$G" claude "$GI" 0 ) || echo "  skipped $R"
+    done <<< "$REPOS"
+    echo "split $NAME into its repos. Cross-repo features: dispatch one task per repo (backend first; point the next brief at the first task's handoff)."
+    exit 0 ;;
+
+  --activate)
+    NAME=${2:?usage: onboard.sh --activate <project> [--gitignore]}; GI=0; [ "${3:-}" = --gitignore ] && GI=1
+    P=$(reg get "$NAME" Path)
+    has_rules "$P" || die "$NAME has no CLAUDE.md or AGENTS.md yet. Write one first: scripts/dispatch.sh $NAME L1 <brief> --bootstrap"
+    ensure_ignored "$P" "$GI"
+    reg set "$NAME" Status=idle
+    wire_group "$NAME"
+    echo "activated $NAME"
+    exit 0 ;;
+
+  --pick)
+    SEL=${2:?usage: onboard.sh --pick <selection> [--gitignore] [--dormant]}; shift 2
+    GI=0 DORMANT=0
+    for a in "$@"; do case $a in --gitignore) GI=1 ;; --dormant) DORMANT=1 ;; *) die "unknown option: $a" ;; esac; done
+    python3 -I "$CODE/scripts/discover.py" --json | python3 -I -c '
+import json, sys
+items, sel = json.load(sys.stdin), sys.argv[1].strip()
+if sel == "all": pick = items
+elif sel == "ready": pick = [x for x in items if x["rules"] and x["trusted"]]
+elif sel.startswith("recent:"): pick = items[: int(sel.split(":")[1])]
+else:
+    want = [w.strip() for w in sel.split(",") if w.strip()]
+    pick = []
+    for w in want:
+        m = [x for x in items if str(x["n"]) == w or x["name"] == w]
+        if not m: sys.exit(f"no unregistered candidate matches {w!r}; see scripts/discover.py")
+        pick += m
+for x in pick: print(x["name"] + "\t" + x["path"])' "$SEL" > "$UNIGENT/.pick.tmp" || { rm -f "$UNIGENT/.pick.tmp"; exit 1; }
+    N=0
+    while IFS=$'\t' read -r NAME P; do
+      ( register "$NAME" "$P" "" claude "$GI" "$DORMANT" ) || echo "  skipped $NAME"
+      N=$((N + 1))
+    done < "$UNIGENT/.pick.tmp"
+    rm -f "$UNIGENT/.pick.tmp"
+    echo "picked $N project(s). Dormant ones are prepared on first use (onboard.sh --activate)."
+    exit 0 ;;
+esac
+
+[ $# -ge 2 ] || { sed -n '2,15p' "$0"; exit 1; }
+NAME=$1 P=$2; shift 2
+GROUP="" TOOL=claude GI=0 DORMANT=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --group) GROUP=$2; shift 2 ;;
+    --tool) TOOL=$2; shift 2 ;;
+    --gitignore) GI=1; shift ;;
+    --dormant) DORMANT=1; shift ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+register "$NAME" "$P" "$GROUP" "$TOOL" "$GI" "$DORMANT"

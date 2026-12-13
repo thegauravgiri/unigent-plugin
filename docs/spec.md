@@ -1,0 +1,524 @@
+# unigent Orchestrator: Spec
+
+Dec 10, 2026 · @Gaurav
+
+## Purpose and goals
+
+A single global orchestrator, run from a folder called unigent, takes the owner's work requests, hands each to a Claude Code session scoped to the right project, and reports back, while staying free to chat.
+
+**Goals**
+
+- One entry point: the owner talks only to the orchestrator.
+- Per-project context: every project keeps its own CLAUDE.md and memory, and project work runs inside that project's folder.
+- Reuse: an unfinished task continues its session if it was active within about an hour, otherwise a new session starts from the task workspace, and project continuity comes from files.
+- Always available: the orchestrator never blocks on project work.
+- Accumulating knowledge: reviewed skills, patterns and lessons live in unigent and are available to every project session.
+- Visibility: running and finished work shows up in VS Code for that project.
+
+**Non-goals**
+
+- Agent teams, which are experimental and have known limits around session resumption.
+- Pushes, deploys or deletions without the owner's approval.
+- Agents writing to the shared knowledge base unreviewed.
+- Replacing project CLAUDE.md files. The orchestrator holds routing rules only.
+
+## Requirements
+
+Ten requirements came from the owner. R4 needs design, R7 is unverified, and R3, R6, R8 and R9 are assumed until their tests pass.
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| R1 | A folder named unigent where the global orchestrator always runs | Supported |
+| R2 | Each project has its own CLAUDE.md with project detail | Supported |
+| R3 | The orchestrator creates an agent for a new project or reuses the existing one | Assumed: background sessions plus a registry (T1, T7) |
+| R4 | Skills, patterns and knowledge accumulate in unigent and are reusable by project agents | Needs design: reviewed promotion loop (see Persistence) |
+| R5 | The orchestrator only orchestrates, stays available for chat, and reports on completion | Supported |
+| R6 | Conversation history is deposited in the folder | Assumed: hooks (T4) |
+| R7 | Next day, opening a project in VS Code shows its agent session in the conversation list and shows when it is actively working | Unverified: needs the test in Validation |
+| R8 | MCP servers can be toggled per agent, including servers that are off in the orchestrator | Documented for inline definitions; unproven until T6 |
+| R9 | Each project session is the lead for its tasks and escalates to role subagents (researcher, verifier, builder, designer) only when justified; see the escalation ladder | Assumed: see Escalation ladder (T9 to T11) |
+| R10 | Token use stays inside the plan's session and weekly limits | Supported by design; needs calibration (see Usage control) |
+
+## Architecture
+
+The orchestrator holds routing state and nothing else; each project session does the work in its own folder with its own context.
+
+| Component | Responsibility | Where it runs |
+| --- | --- | --- |
+| Orchestrator | Receives requests, picks the project, writes the brief, dispatches, summarizes results | Interactive Claude Code session in unigent |
+| Registry | Maps each project to its path, status, session IDs and last result | registry.md in unigent |
+| Dispatcher scripts | Start, resume and poll background sessions | scripts/ in unigent |
+| Project sessions | Do the work as one agent by default, escalating to helpers only when justified, using the project's CLAUDE.md, memory and MCP config | Background sessions whose working folder is the project |
+| Knowledge base | Reviewed patterns and cross-project skills | knowledge/ and .claude/skills/ in unigent |
+| Hooks | Log each turn, archive transcripts, notify on completion | User-level settings, with scripts stored in unigent |
+
+Design rule: keep project folders outside unigent. CLAUDE.md files in parent directories load at launch, so a project nested under unigent would inherit the orchestrator's instructions.
+
+&#91;embedded content: architecture · orchestrator, 3 project sessions, hooks\]
+
+The owner talks to the orchestrator, which dispatches one background session per project, while hooks record what every session does.
+
+## Folder structure
+
+unigent holds routing rules, state, scripts and reviewed knowledge. Raw history is gitignored.
+
+```
+unigent/
+  CLAUDE.md               orchestrator rules, under 200 lines
+  registry.md             project -> path, status, session IDs
+  usage-mode              green, amber, red or freeze (set by the owner)
+  ledger.md               one row per task: level, model, times, outcome
+  queue.md                refused or waiting tasks
+  groups/<group>/         group CLAUDE.md, skills and notes (client, community, personal)
+  .claude/
+    settings.json         orchestrator permissions
+    agents/               master role definitions: researcher, verifier, builder, designer (L2 and L3 only); the lead is the project session itself
+    skills/               promoted cross-project skills (curated)
+  scripts/
+    dispatch.sh           cd <project> and run claude --model <model> --bg
+    status.sh             claude agents --json into registry
+    watchdog.sh           stops sessions past their wall-clock budget
+    install-roles.sh      installs role files when no session is running
+    sync-groups.sh        copies group rules and skills into projects
+    hooks/                log-turn.sh, archive-transcript.sh, notify.sh
+  knowledge/
+    patterns/             reviewed, dated lessons
+    inbox.md              agent proposals awaiting review
+  projects/
+    <name>/log.md         per-project turn summaries
+  history/                raw transcripts, gitignored
+  templates/
+    task-brief.md
+    task-result.md
+    handoff.md
+```
+
+**Registry columns**
+
+| Column | Meaning |
+| --- | --- |
+| Project | Short name used in requests |
+| Path | Absolute path to the project folder |
+| Status | idle, working, needs-input, failed, stopped or queued |
+| Session | Short ID of the latest background session |
+| Last task | One line, from the result file |
+| Updated | Date of the last change |
+| Task ID | Folder name under .agent/tasks/ for the latest task |
+| Level | L0 to L3, chosen at dispatch |
+| Group | The client, community or personal group, or none |
+| Tool | claude (default) or antigravity |
+
+The registry holds no credentials, tokens or client data.
+
+## Repository setup
+
+The folder is named `unigent`, lives at `~/Developer/unigent` as a sibling of the project folders, and is a private GitHub repository. It holds client names and project paths, so it is never public and never shared beyond the owner.
+
+Before the first commit, the repository's `.gitignore` contains:
+
+```text
+history/
+projects/*/log.md
+usage-mode
+queue.md
+.env
+.env.*
+*.local.*
+.claude/settings.local.json
+```
+
+- The registry, ledger, knowledge and groups folders are committed only after a review for credentials, personal data and client data.
+- Project repositories gitignore `.agent/` (task folders) separately, with the owner's approval at onboarding.
+- If a sanitized, generic part (role files, templates, skills) is shared later, it goes in a separate repository, for example `unigent-template`, never this one.
+
+## Project groups
+
+Projects live in different places and fall into categories: a client, the community, personal work. Each project belongs to exactly one group, or to none for a one-off project, recorded in a new registry column. A group holds what its projects share, so a client's design skill is written once and only that client's projects see it.
+
+| Layer | Lives in | Holds | Loaded for |
+| --- | --- | --- | --- |
+| Global | unigent | Cross-group patterns and skills that have been reviewed and sanitized | Every project |
+| Group | `unigent/groups/<group>/` | Group CLAUDE.md (conventions, tone, design rules), group skills, group notes | Only projects in that group |
+| Project | The project's own folder | The project's CLAUDE.md, memory and MCP config | That project |
+
+Precedence is project over group over global. A group's CLAUDE.md is imported from the project's CLAUDE.md by one line, and group skills are delivered to each project by the onboarding script, so projects can sit anywhere on disk.
+
+**Why it helps:** only the relevant skills load for a task, so descriptions from other clients' skills never spend tokens in that session. Shared client rules stay consistent across that client's projects.
+
+**Hard rules**
+
+- Client isolation: nothing learned in one client group is promoted to global or to another group unless the owner approves a sanitized version. Names, data and credentials never cross groups.
+- Credentials and MCP servers are configured per group or per project, never globally, so a client's tools are not on in an unrelated session.
+- One level only: a project has one group. Cross-cutting needs such as community plus personal are handled by promoting a skill to global, not by tags.
+- Group assets are edited only in unigent and re-synced to projects when no session is running. Edits are never made inside a project copy, which would drift.
+- A group is created when a second project needs the same rules, not before. A single project keeps everything in its own CLAUDE.md.
+
+**Delivery to projects.** The preferred route is one plugin per group, enabled in each project's settings, if testing confirms project-level plugin enabling works across folders (T16). The fallback is a sync script that copies group skills into each project's `.claude/skills/` and keeps them out of git. The dispatch step reads the registry's group column and starts the session in the project folder as before.
+
+The orchestrator keeps only the registry, with group names, and routing state. It does not read group knowledge. Group notes are read by the session that works in that group.
+
+Global skills and patterns reach projects outside unigent in the same way: skills through the sync script and knowledge files through --add-dir, both covered by T5 and T16. Antigravity is not known to read Claude plugins (to be confirmed in T16), so for any project that may be worked on in Antigravity, the sync script is required. It writes group rules into the project's AGENTS.md and group skills into both skill folders.
+
+## Dispatch mechanism
+
+Project work runs as background sessions (`claude --bg`) started inside the project folder. Subagents are kept for short helpers inside one session.
+
+| Option | Working folder | Project CLAUDE.md | Own conversation in VS Code | Fit |
+| --- | --- | --- | --- | --- |
+| Subagent (Agent tool) | The orchestrator's, unigent | Loads on demand, once it reads files in the project | No; visible through /tasks in the parent session | Short helpers, verifiers |
+| Background session (claude --bg) | The project folder | Yes, at launch | Expected, not yet verified | Project work |
+| Agent teams | Varies | Varies | Not assessed | Out of scope: experimental |
+
+**Dispatch flow**
+
+1. The orchestrator reads registry.md and matches the request to a project. An unknown project is added only after the owner confirms its path.
+2. It writes a task brief from the template.
+3. New task: `cd <path> && claude --bg --model <model> --name "<project>-<task>" "<brief>"`.
+4. Continuing earlier work: `claude --resume <session-id> --bg "<brief>"`.
+5. It records the short ID, sets the status to working, and tells the owner the task is dispatched.
+6. Status comes from `claude agents --cwd <path> --json`; output from `claude logs <id>`.
+7. On completion the notify hook fires. The orchestrator reads the result, updates the registry and summarizes for the owner.
+
+Steps 2 to 4 run through `scripts/dispatch.sh <project> <level> <brief>`. In order, it reads the usage-mode file and refuses or queues the task if the mode does not allow the level, checks the concurrency and daily caps, verifies the path against the registry, adds the knowledge folder with --add-dir, starts the session with the chosen --model, writes the ledger row and starts the watchdog. The commands above are what the script runs.
+
+**Behavior to design around**
+
+- Background sessions need no open terminal and survive sleep.
+- A finished or waiting session left unattended for about an hour has its process stopped; the conversation stays on disk and replying resumes it. Ctrl+T pins a session so it keeps running.
+- A reboot stops running sessions. Those that had progressed within 48 hours show as failed, and attaching or replying restarts them. The registry must record this.
+- In a git repository, a background session moves into its own worktree before editing.
+- `--bg` cannot be combined with `-p`.
+- Each session uses subscription quota independently.
+- Agent view is a research preview, so commands and shortcuts may change.
+
+## Escalation ladder and project sessions
+
+Every task starts at the cheapest level that can do it and moves up only on evidence. Anthropic reports that multi-agent systems use roughly 3x to 15x the tokens of a single agent, and that a well-prompted single agent often matches them, so a team is the exception, not the default.
+
+| Level | What runs | Allowed when | Approval |
+| --- | --- | --- | --- |
+| L0 | The orchestrator answers directly, or starts one short low-effort run that is not an escalation | Questions, lookups, one-file edits of about 10 tool calls or fewer | None |
+| L1 (default) | One project session with one agent: plan, build, then self-check against written criteria. No subagents | One project, clear scope, one coherent context | Automatic; the orchestrator logs the level |
+| L2 | L1 plus at most one read-only helper: a researcher on a cheaper model, or a verifier | Reading would flood the main context, or the result needs independent verification | Orchestrator, with a one-line reason in the ledger |
+| L3 | The project session as lead, plus up to 3 subagents chosen from researcher, verifier, builder and designer, with parallel worktrees for independent parts | Large, parallelizable or high-risk work, after L1 or L2 showed a real constraint | The owner, shown the expected 3x to 15x cost multiplier |
+
+Escalation evidence: the context overflows, verification fails twice, or the work splits into independent parts. After each task, the next one starts again at L0 or L1.
+
+&#91;embedded content: escalation ladder · L0 to L3\]
+
+The default is one agent; helpers and teams are added one step at a time, each needing evidence and, at L3, the owner's approval.
+
+**Roles**
+
+Anthropic advises splitting work by context boundary, not by job title, and names planner, implementer and tester splits as a poor fit. The role set is therefore small, with critic and tester duties placed in the verifier.
+
+| Role | Job | Levels | Suggested model tier |
+| --- | --- | --- | --- |
+| Lead | The project session itself: does the work at L1, coordinates at L3 | L1 to L3 | Sonnet for well-scoped work, a stronger model for complex tasks |
+| Researcher | Reads large material and returns a short, sourced brief so the lead's context stays small | L2, L3 | Lighter |
+| Verifier | Checks the result against written criteria that include a negative test, without the builder's reasoning | L2, L3 | Middle |
+| Builder | A separate writer, used only for independent parts in their own worktrees | L3 | Middle |
+| Designer | UI or structure proposals, added only to UI projects, with a design MCP server inline | L3 | Middle |
+
+**Rules**
+
+- One writer per folder. Parallel builders run only in separate worktrees (`isolation: worktree`) and the lead merges. All other parallel work is read-only.
+- A short plan.md comes before any build at L1 and above. The lead saves it before editing, so a restart resumes instead of redoing.
+- The verifier gets the brief, the criteria and the diff. At most two verify-fix rounds, then the lead stops and asks the owner. For a bug fix, the criteria must include reproducing the failing case first and rerunning it after the fix.
+- Briefs state the objective, output format, tools, boundaries and criteria. Vague briefs cause duplicated work.
+- Handoffs go through the task workspace, the files in `<project>/.agent/tasks/<id>/` (brief, plan, research, verify, result and handoff), passed as references, not copies. The folder is gitignored, added once at onboarding with the owner's approval, and holds no credentials or client data.
+- Subagents started from a main conversation run in the background by default and report in a later turn, so the lead waits for results before any dependent step. If a background session does not pick up results reliably (test T9), set `CLAUDE_CODE_FORK_SUBAGENT` to 0 for those sessions.
+- Master role definitions live in unigent and a script installs them into \~/.claude/agents/. Every role file sets its own model, because subagents otherwise inherit the session's model. Role files omit the Agent tool; only the lead session spawns subagents, and only at L3. Files are versioned in git and installed only when no session is working, never edited mid-task.
+- One session per task. Resume only within about an hour of the last activity or when the context is small; otherwise start fresh from the task workspace, because an idle session reprocesses its whole context.
+
+## Persistence, history and knowledge
+
+Files are the source of truth. The orchestrator's conversation can be compacted or restarted, so nothing important lives only there.
+
+| Layer | Location | Written by | Retention |
+| --- | --- | --- | --- |
+| Registry | registry.md | Orchestrator and status.sh | Kept in git |
+| Turn log | projects/\<name>/log.md | Stop and SubagentStop hooks, using last\_assistant\_message | Gitignored, because model output can contain client data |
+| Raw transcripts | history/ (gitignored) | SessionEnd hook copying transcript\_path | Short-lived archive |
+| Harness sessions | \~/.claude/projects/ | Claude Code | 30 days by default |
+
+**History rules**
+
+- The transcript file is written asynchronously, so archive it at SessionEnd, not mid-session.
+- A copy in history/ is a record, not a resumable session. Resuming reads from \~/.claude/projects/.
+- Set cleanupPeriodDays to a large value such as 3650 in user-level settings only. Avoid 0, because reports conflict on whether it keeps transcripts or stops writing them. A project-level value has been reported to apply machine-wide.
+- Transcripts are plaintext and can contain credentials. Keep history/ out of git and shared drives, and have a monthly job delete history/ copies older than 90 days. Because retained transcripts may hold secrets, prefer a shorter cleanupPeriodDays such as 90 unless long retention is needed.
+
+**Knowledge loop**
+
+1. A project agent appends a candidate lesson to knowledge/inbox.md with the date, project and evidence.
+2. The owner reviews the inbox weekly and promotes an item to knowledge/patterns/ or .claude/skills/, or discards it.
+3. Promoted patterns are indexed in the orchestrator's CLAUDE.md and referenced from project CLAUDE.md files that need them.
+4. Stale entries are pruned in the same review, because contradictory instructions make Claude pick one arbitrarily.
+
+Project-specific skills stay inside their project. Descriptions of global skills load in every session, so the global set stays small.
+
+Project sessions start outside unigent, so the brief names the relevant pattern files by absolute path, and the dispatcher adds the knowledge folder with `--add-dir`. Whether `--add-dir` works with `--bg` is to be validated.
+
+## MCP, permissions and security
+
+The orchestrator carries almost no MCP servers. Each server is attached only where it is needed.
+
+**MCP rules**
+
+| Scenario | How |
+| --- | --- |
+| Server needed by one project | Define it in that project's .mcp.json (background sessions) or inline in a subagent's mcpServers |
+| Server is off in the orchestrator but a subagent needs it | Inline mcpServers definition on that subagent. A by-name reference shares the parent's connection and probably fails when the parent has it off (unverified) |
+| Withhold a server from a subagent | disallowedTools: mcp\_\_\<server>, or mcp\_\_\* for all |
+| Give a subagent every tool of one server | tools: mcp\_\_\<server>\_\_\* |
+
+Managed policy still applies: --strict-mcp-config, enterprise MCP configuration and allowedMcpServers/deniedMcpServers can block a server, which is then skipped with a warning. Inline servers in a project's .claude/agents/ load only after the folder is trusted. The mcpServers field is ignored for plugin subagents.
+
+**Permissions**
+
+- Orchestrator: allow only the dispatcher scripts and read-only claude subcommands (agents, logs). It does not edit project code.
+- Project sessions: a tools allowlist per project, and deny rules for reading .env files and secrets paths.
+- Background sessions surface permission prompts to the owner, so safe repetitive commands are pre-allowed. Otherwise sessions wait in needs-input.
+
+**Security**
+
+- No credentials, API keys, tokens, private keys, personal data or client data in the registry, logs, knowledge base, templates or briefs. Use placeholders such as YOUR\_API\_KEY and environment variables.
+- If a secret appears in a transcript, rotate it.
+- Prefer synthetic or anonymized data in tests, screenshots and reports.
+- history/ and projects/\*/log.md stay gitignored. The registry, ledger, knowledge and groups folders are reviewed before any commit, and the git remote for unigent is private and never shared, because it holds client names and paths.
+
+## Usage control
+
+Subscription usage is a rolling five-hour window plus a weekly window, shared with claude.ai chat, and every subagent request counts against it. Anthropic reports that agents use about 4x the tokens of chat and multi-agent setups about 15x, measured against chat; against a single agent the figure is 3x to 10x or more. The design therefore spends tokens only where the task justifies it, and enforces what it can mechanically. Instruction-only controls are marked as such, because the model can ignore them.
+
+**1. Admission: what gets to run**
+
+| Control | How | Enforcement |
+| --- | --- | --- |
+| Escalation ladder | Level chosen per task, default L1, written to the ledger | Instruction |
+| Usage mode | A one-word file, `usage-mode`, that the owner sets from `/usage`: green, amber, red or freeze. dispatch.sh refuses levels the mode does not allow | Mechanical, pending T15 |
+| Queue | Refused work is appended to queue.md and dispatched when the mode allows | Mechanical, pending T15 |
+| Brief quality | Objective, output format, tools, boundaries and success criteria, from the template | Instruction |
+
+**2. Caps: how much can run at once**
+
+| Control | Initial value | Enforcement |
+| --- | --- | --- |
+| Concurrent project sessions | 2, and only 1 at L3. Checked by dispatch.sh using `claude agents --json` | Mechanical, pending T12 |
+| Subagents per session | 3 maximum, depth 1 (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=3`) | Mechanical, pending T10 (depth 1 comes from omitting the Agent tool in role files) |
+| Wall-clock budget | L1 30 min, L2 45 min, L3 90 min; a watchdog calls `claude stop` | Mechanical, pending T13 |
+| Review rounds | 2 verify-fix rounds, then ask the owner | Instruction |
+| Daily dispatch cap | About 6 tasks at L1 or above, counted from the ledger | Mechanical, pending T15 |
+| Idle burn off | `CLAUDE_CODE_GOAL_CHECKIN_MINUTES=0`, `crossSessionInbound` set to hold, `autoContinueAtUsageLimit` off, prompt suggestions off, no loops or scheduled tasks inside project sessions | Settings, pending T14 |
+
+Parallel sessions save wall-clock time, not tokens, which is why the starting caps are low.
+
+**3. Per-request cost: making each token count**
+
+- Route models by level through `--model` and each role's own `model:` line. Use the lighter tier for researchers and simple work, and a stronger model only where the task needs it.
+- Use lower effort for simple work, since thinking cannot be turned off.
+- Start a fresh session per task. Every request resends the whole context, and an idle session past the cache lifetime pays to reload it.
+- Run related work in one burst while the cache is warm.
+- Keep each CLAUDE.md under about 200 lines and move rarely used rules into skills, which load on demand.
+- MCP hygiene: orchestrator near zero, project sessions only the servers the project uses, and extra servers inline on the one role that needs them. Prefer CLI tools over MCP servers where they exist.
+- A PreToolUse hook trims noisy command output, for example test runs, to the last 100 lines.
+- Plan before build, so a wrong direction is caught while it is cheap.
+- Pass handoffs as file references, not pasted content.
+- The orchestrator never polls sessions or reads transcripts in its own context; scripts do that. It `/clear`s between unrelated requests, which is free.
+
+**4. Measurement: learning what things cost**
+
+- A Stop and SubagentStop hook appends one ledger row per task: project, level, model, start, end and outcome. It records counts and times only, never token figures or content.
+- A weekly audit with `/usage` (which attributes usage to skills, subagents, plugins and MCP servers) and `/insights`.
+- A calibration fortnight: for L2 and L3 tasks, note the plan percentage before and after, so the usage-mode thresholds come from real data.
+
+**Usage modes**
+
+| Mode | Allowed | Initial trigger (to be tuned) |
+| --- | --- | --- |
+| Green | Up to L3, with approval | Below about 50% of the five-hour window and 70% of the weekly one |
+| Amber | L0 and L1 only, no new parallel sessions | Above about 50% five-hour or 70% weekly |
+| Red | Finish running work and queue everything new in queue.md | Above about 80% five-hour or 90% weekly |
+| Freeze | Nothing is dispatched | Set by the owner at any time |
+
+**Limits of this design:** no programmatic quota readout has been confirmed, so the owner sets the mode by hand from `/usage`. Dollar figures and `--max-budget-usd` are not meaningful on a subscription, so budgets are in minutes, subagents and daily tasks instead. The thresholds above are starting guesses.
+
+## Switching tools
+
+Sometimes the Claude subscription is about to end or the usage mode is red, and the work has to continue in Google Antigravity. The design makes every project resumable from its files alone, so either tool can pick up any task.
+
+**Tool-neutral files**
+
+| Need | Claude Code | Antigravity | Approach |
+| --- | --- | --- | --- |
+| Project rules | CLAUDE.md | AGENTS.md or GEMINI.md, read from the workspace and parent folders up to the repository root | Keep the real rules in AGENTS.md; CLAUDE.md is a one-line import of it (import behavior unverified, see T18); the sync script inlines group rules into AGENTS.md |
+| Skills | `.claude/skills/` | `.agents/skills/` (older `.agent/skills/` still read) | Same SKILL.md format; the sync script writes group skills to both |
+| Task state | `.agent/tasks/<id>/` | Same files, read as plain Markdown | No change needed |
+| MCP servers | Project MCP config | `mcp_config.json` under the Antigravity config folder | Configured separately, per project, never globally |
+
+**Handover steps**
+
+1. At the end of every task the lead writes `handoff.md` in the task folder. On request, it also writes one when you are running low on usage.
+2. Handoff contents: goal, what is done, what is next, files touched, how to verify, decisions made and open questions. It holds no credentials or client data; use placeholders such as YOUR\_API\_KEY.
+3. Switch at a task boundary when possible: finish or park the task and commit work in progress locally to a task branch, with no push.
+4. Start the other tool with: read AGENTS.md and handoff.md, then continue.
+5. The registry gains a Tool column. When the usage mode is red, new tasks wait in queue.md by default. Moving a task to Antigravity is an owner decision per task, because it sends project content to another vendor; check the client's contract first.
+6. The verification criteria in the brief stay identical in either tool, including the reproduce-first check, so quality does not depend on which tool built the work.
+
+**What does not carry over**
+
+- Claude-only parts: hooks, role subagents, `/usage` tracking and the dispatch script. In Antigravity the task is run by hand from the brief, and the ledger row is written by the owner.
+- MCP servers and credentials need their own setup in Antigravity, under the same client-isolation rule.
+- A different model behaves differently, so briefs stay explicit and do not rely on Claude-specific conventions.
+- Antigravity's folder layout has changed over time and several global paths are documented, so confirm the paths for the installed version before relying on them.
+- `.agent/tasks/` stays gitignored when a project is opened in Antigravity. Antigravity's older skills folder is `.agent/skills/`, so skills never go under `.agent/tasks/`.
+
+## Templates
+
+Project sessions start with no memory of the orchestrator's conversation, so every brief is self-contained. The result comes back as the session's final message, which the Stop hook copies into the project's log.md.
+
+**Task brief** (templates/task-brief.md)
+
+```markdown
+# Task brief
+Project: <name>
+Path: <absolute path>
+Goal: <one sentence>
+Done when: <checkable criteria>
+Context: <files, issues, constraints>
+Read first: the project's CLAUDE.md and <pattern files, absolute paths>
+Out of bounds: <what not to touch>
+Needs owner approval for: push, deploy, delete, production changes
+Final message: use the task result format
+```
+
+**Task result** (templates/task-result.md)
+
+```markdown
+# Task result
+Status: done | blocked | needs input
+Summary: <three lines at most>
+Evidence: <test output, diff summary or command run>
+Files changed: <list>
+Open questions: <list>
+Next step: <one line>
+Lesson candidate: <optional, one line for knowledge/inbox.md>
+```
+
+**Handoff** (templates/handoff.md)
+
+```markdown
+# Handoff
+Goal: <one sentence>
+Done: <list>
+Next: <list>
+Files touched: <list>
+How to verify: <command or steps, including the negative test>
+Decisions: <list, with reasons>
+Open questions: <list>
+```
+
+Placeholders only: a handoff never holds credentials, tokens or client data.
+
+## Visibility in VS Code
+
+The VS Code sessions list shows past and running conversations for the folder that is open, so the design depends on background sessions appearing there. That one point is unverified.
+
+| Question | Answer | Status |
+| --- | --- | --- |
+| Does the list show running conversations for the open folder? | Yes | Documented |
+| Which status filters exist? | Needs input, Working, Completed; a blue dot on a tab means Claude waits for permission | Documented |
+| Do subagents appear as their own conversations? | No; they show in the agent map via /tasks inside the parent session | Documented |
+| Do sessions started with claude --bg appear in the project's list? | Expected, since each is a full session rooted in the project | Unverified |
+| Do they still appear when they run in a worktree under .claude/worktrees? | Unknown | Unverified |
+| Can a running background session be opened in VS Code without conflict? | Unknown; Claude resumes an interrupted step unless another process holds the session | Unverified |
+| How long do sessions stay listed? | Archived after 14 days idle by default; deleted after 30 days by default | Documented |
+| Can the owner watch the lead delegate? | The lead's conversation shows each delegation, and /tasks lists running subagents. With Claude Code v2.1.286 or later, background subagents keep running when a turn is stopped | Documented for interactive sessions; unverified for a background session opened from VS Code |
+
+Fallback if the sessions do not appear: run `claude agents --cwd <project>` in a VS Code terminal pane for the live view, and rely on the registry for the orchestrator's own view.
+
+## Risks and open questions
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Background sessions do not appear in VS Code | R7 fails | Run test T1 first; fall back to claude agents in a terminal pane |
+| The orchestrator's context grows and compacts | Routing memory is lost | Files are the source of truth; results return as short summaries |
+| Work lands in the wrong project or on a stale CLAUDE.md | Wrong context | The dispatcher checks that the path and CLAUDE.md exist; new projects need owner confirmation |
+| Parallel sessions write shared \~/.claude state | Corrupted memory or skills | Low concurrency; only the owner promotes skills; worktrees for same-repo work |
+| Knowledge rot | Contradictory guidance | Weekly review, dates on every entry, pruning |
+| A reboot stops running sessions | Lost progress | Registry marks them failed; resume with --resume |
+| Quota burn | Throttling | Concurrency cap of 2, wall-clock and daily caps, and the usage mode |
+| Research-preview features change | Scripts break | Keep all claude commands inside one dispatcher script |
+| Secrets in transcripts | Exposure | gitignored history, environment variables, rotate on exposure |
+| Role overhead: multi-agent work used by default | Token and quota burn, slow delivery | L1 is the default; escalate only on evidence; the usage mode gates dispatch |
+| Parallel writers collide | Conflicting edits | One writer per folder; worktree isolation; the lead merges |
+| Builder and verifier ping-pong | Endless loops and spend | Two-round cap, then ask the owner |
+| A background lead does not wake when a subagent finishes | The task stalls | Test T9; fallback: set CLAUDE\_CODE\_FORK\_SUBAGENT to 0 so the lead waits for results |
+| Lossy handoffs between roles | Rework | Task workspace files, not summaries alone |
+| Client content leaks between groups | Confidentiality breach | One group per project, owner-approved sanitized promotion, per-group MCP and credentials; test T17 |
+| Switching to Antigravity sends client content to another vendor | Contract or data-protection breach | Owner decision per task, check the client's contract; test T18 |
+| Ledger, watchdog or usage-mode gate fails silently | Unnoticed overspend | Tests T12, T13 and T15, and the weekly /usage audit |
+| Synced group copies drift from the originals | Stale rules in a project | Edit only in unigent and re-sync when no session is running; test T16 |
+
+**Open questions**
+
+- Does `--add-dir` work with `--bg` for sharing the knowledge folder? (T5)
+- Does `--max-budget-usd` apply to `--bg` sessions? (T8; not meaningful on a subscription)
+- Do Stop and SessionEnd hooks fire for background sessions as they do for interactive ones? (T4)
+- Does a by-name MCP reference work when the parent session has that server off? (T6)
+
+## Validation tests and rollout
+
+Run test T1 before building anything else; its result decides whether R7 is met as designed.
+
+**Validation tests**
+
+- [ ] T1 Visibility: from a real project folder run `claude --bg --name test "list the files and wait"`, open that folder in VS Code, and check that the session appears with its Working state.
+- [ ] T2 Safe open: open that session from VS Code, send a message, and check that nothing conflicts with the background process.
+- [ ] T3 CLAUDE.md: ask the session to state its project rules and confirm the project's CLAUDE.md loaded.
+- [ ] T4 Hooks: confirm the Stop and SessionEnd hooks fire for a background session and write log.md and history/.
+- [ ] T5 Knowledge access: confirm `--add-dir` with `--bg` lets the session read knowledge/patterns.
+- [ ] T6 MCP: with a server off in the orchestrator, confirm a subagent with an inline definition lists that server's tools, and check whether a by-name reference also works.
+- [ ] T7 Restart: stop the supervisor or reboot, confirm the status shows failed, and confirm `--resume` restarts the session.
+- [ ] T8 Budget: confirm `--max-budget-usd` takes effect with `--bg`.
+
+* [ ] T9 Lead wake-up: start `claude --model <model> --bg` with a task that dispatches a researcher subagent and needs its result, and confirm the lead continues on its own when the researcher finishes.
+* [ ] T10 Role limits: confirm the lead can spawn only the listed roles, never more than 3 at once, and that a role cannot spawn further agents.
+* [ ] T11 Parallel and worktrees: run a builder with `isolation: worktree` inside a background L3 session, run a read-only verifier in parallel, and confirm there are no file collisions and the lead can merge.
+
+- [ ] T12 Concurrency gate: confirm `claude agents --json` exposes each session's status, so dispatch.sh can count running sessions and refuse a third.
+- [ ] T13 Watchdog: confirm `claude stop` ends a background session that has run past its wall-clock budget, with its work saved in the task workspace.
+- [ ] T14 Flags and idle settings: confirm `--model` and the idle-burn settings (goal check-ins, `crossSessionInbound`, `autoContinueAtUsageLimit`) take effect in `--bg` sessions.
+- [ ] T15 Usage mode: set amber and confirm dispatch.sh refuses L2 and above and writes the task to queue.md.
+
+* [ ] T16 Group delivery: confirm a group plugin (or the sync script) makes a group skill and the group CLAUDE.md import available in a project in another folder, and that a project in a different group does not see them.
+* [ ] T17 Isolation: confirm the knowledge-promotion step refuses to move group-specific notes into global without owner approval, and that no group's credentials or MCP servers are active in another group's session.
+
+- [ ] T18 Tool switch: finish a small task halfway in Claude Code, write handoff.md, open the project in Antigravity, and confirm it picks up the rules from AGENTS.md, the skills from `.agents/skills`, and the task state, then completes the task with the same verification criteria.
+
+**Rollout**
+
+1. Build the unigent skeleton: orchestrator CLAUDE.md, registry, templates, dispatch.sh, usage-mode, ledger.md and queue.md, the watchdog, the role installer and the group sync script. Run T1. If it fails, choose the terminal-pane fallback before continuing.
+2. Onboard two real projects at levels L0 and L1 only, and run T2 to T8 and T12 to T15.
+3. Run one week of real tasks with the concurrency cap at 2, and review the inbox at the end.
+4. Gate: promote the first patterns, and loosen caps only if there were no runaway spawns or quota throttling.
+5. Enable L2 and L3 on one sandbox project only, run T9 to T11, and enable them for real projects only if those pass.
+6. Add the first group with its sync script, and run T16 and T17 before adding a second client.
+7. Run the tool-switch test T18 before the first subscription change.
+8. Onboard the remaining projects once the stages above pass.
+
+## Sources
+
+Read in full (December 2026):
+
+- [Subagents](https://code.claude.com/docs/en/sub-agents): resuming, background execution, nesting, per-agent memory, MCP servers in subagents.
+- [How Claude remembers your project](https://code.claude.com/docs/en/memory): CLAUDE.md loading from parent and sub directories, --add-dir, auto memory.
+- [Hooks](https://code.claude.com/docs/en/hooks): events, transcript\_path, the transcript archiving example.
+- [Agent view](https://code.claude.com/docs/en/agent-view): background sessions, claude --bg, supervisor behavior, listing per project.
+- [Use the VS Code extension](https://code.claude.com/docs/en/vs-code-guide): sessions list, status filters, background tasks, archiving.
+- Anthropic Claude Code costs documentation (read in full)
+- Anthropic engineering: how we built our multi-agent research system (read in full)
+- Anthropic engineering post on when and how to use multi-agent systems (read in full)
+
+Read only as search excerpts, so verify before relying on them: the agent teams page (experimental status), session retention and cleanupPeriodDays reports, the --max-budget-usd fix noted in release reports, the Antigravity rules and skills documentation, and the pstack write-ups.

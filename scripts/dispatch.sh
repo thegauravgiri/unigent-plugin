@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# dispatch.sh <project> <L0|L1|L2|L3> <brief-file> [options]
+#
+# Starts (or resumes) one background Claude Code session in the project's folder.
+# Order: usage mode -> L3 approval -> caps -> path checks -> task folder -> launch -> registry + ledger -> watchdog.
+#
+# Options:
+#   --model <m>      override the level's model (L0 haiku, L1/L2 sonnet, L3 opus)
+#   --effort <e>     override the level's effort (low … max)
+#   --resume         continue the project's latest session (registry Session) instead of starting fresh;
+#                    refused if it was last active more than 60 minutes ago, unless --force-resume
+#   --force-resume   resume even if idle for longer
+#   --approved       the owner approved this L3 task (required for L3)
+#   --budget <min>   override the level's wall-clock budget
+#   --slug <s>       short task name used in the task ID (default: from the brief's Goal line)
+#   --bootstrap      for a dormant project with no CLAUDE.md: write one (L1). Brief "-" uses templates/bootstrap-brief.md
+#   --dry-run        run every check and print the command; launch nothing, write nothing
+#
+# Exit codes: 0 dispatched, 2 queued (mode or cap), 1 refused or error.
+set -euo pipefail
+source "$(dirname "$0")/lib.sh"
+
+[ $# -ge 3 ] || { sed -n '2,20p' "$0"; exit 1; }
+PROJECT=$1 LEVEL=$2 BRIEF=$3; shift 3
+BOOTSTRAP=0 MODEL="" EFFORT="" BUDGET_O="" RESUME=0 FORCE_RESUME=0 APPROVED=0 DRY=0 SLUG=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --model) MODEL=$2; shift 2 ;;
+    --effort) EFFORT=$2; shift 2 ;;
+    --resume) RESUME=1; shift ;;
+    --force-resume) RESUME=1; FORCE_RESUME=1; shift ;;
+    --approved) APPROVED=1; shift ;;
+    --slug) SLUG=$2; shift 2 ;;
+    --budget) BUDGET_O=$2; shift 2 ;;
+    --dry-run) DRY=1; shift ;;
+    --bootstrap) BOOTSTRAP=1; shift ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+
+read -r D_MODEL D_EFFORT BUDGET < <(level_defaults "$LEVEL") || die "level must be L0, L1, L2 or L3"
+MODEL=${MODEL:-$D_MODEL}; EFFORT=${EFFORT:-$D_EFFORT}; BUDGET=${BUDGET_O:-$BUDGET}
+PROJ_STATUS=$(reg get "$PROJECT" Status 2>/dev/null || true)
+if [ $BOOTSTRAP = 1 ]; then
+  [ "$LEVEL" = L1 ] || die "--bootstrap runs at L1"
+  if [ "$BRIEF" = "-" ]; then
+    BRIEF="$UNIGENT/briefs/$PROJECT-bootstrap.md"
+    [ $DRY = 1 ] && BRIEF="$(mktemp -t unigent-brief)"
+    sed -e "s#<name>#$PROJECT#" -e "s#<path>#$(reg get "$PROJECT" Path)#" "$CODE/templates/bootstrap-brief.md" > "$BRIEF"
+  fi
+  SLUG=${SLUG:-bootstrap-claude-md}
+elif [ "$PROJ_STATUS" = dormant ]; then
+  die "$PROJECT is dormant. Prepare it first: scripts/onboard.sh --activate $PROJECT (or, with no CLAUDE.md yet, dispatch with --bootstrap and brief '-')"
+fi
+[ -f "$BRIEF" ] || die "brief not found: $BRIEF"
+BRIEF=$(cd "$(dirname "$BRIEF")" && pwd)/$(basename "$BRIEF")
+PROJ_PATH=$(reg get "$PROJECT" Path) || die "unknown project '$PROJECT'. Onboard it first (scripts/onboard.sh), after the owner confirms the path."
+GROUP=$(reg get "$PROJECT" Group)
+
+queue() { # queue <reason>
+  if [ $DRY = 1 ]; then echo "DRY RUN: would queue ($1)"; exit 2; fi
+  [ -f "$UNIGENT/queue.md" ] || printf '# Queue\n\n| Date | Project | Level | Brief | Reason |\n| --- | --- | --- | --- | --- |\n' > "$UNIGENT/queue.md"
+  printf '| %s %s | %s | %s | %s | %s |\n' "$(today)" "$(date +%H:%M)" "$PROJECT" "$LEVEL" "$BRIEF" "$1" >> "$UNIGENT/queue.md"
+  ledger "-" "$PROJECT" "$LEVEL" "$MODEL" queued "$1"
+  echo "queued: $PROJECT $LEVEL ($1). See queue.md."
+  exit 2
+}
+
+# 1. Usage mode (owner sets it from /usage).
+MODE=$(tr -d '[:space:]' < "$UNIGENT/usage-mode" 2>/dev/null || true)
+case "$MODE" in green|amber|red|freeze) ;; *) die "usage-mode is '$MODE'; set it to green, amber, red or freeze" ;; esac
+case "$MODE:$LEVEL" in
+  green:*|amber:L0|amber:L1) ;;
+  *) queue "usage mode $MODE does not allow $LEVEL" ;;
+esac
+
+# 2. L3 needs the owner, who has seen the 3x-15x cost multiplier.
+if [ "$LEVEL" = L3 ] && [ $APPROVED = 0 ]; then
+  die "L3 needs the owner's approval (expected 3x-15x the tokens of L1). Re-run with --approved once they agree."
+fi
+
+# 3. Caps.
+RUNNING=$(running_sessions)
+N=$(printf '%s\n' "$RUNNING" | awk '$4 == "working"' | grep -c . || true)   # waiting sessions use no tokens: not counted
+[ "$N" -lt 2 ] || queue "concurrency cap: $N sessions running"
+if [ "$MODE" = amber ] && [ "$N" -ge 1 ]; then queue "amber: no parallel sessions"; fi
+CUR=$(reg get "$PROJECT" Session)
+if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk '{print $1}' | grep -qx "$CUR"; then
+  queue "project busy: session $CUR is still running (one session per project)"
+fi
+if [ "$LEVEL" = L3 ] && printf '%s\n' "$RUNNING" | awk '{print $2}' | grep -q -- '-L3$'; then queue "an L3 task is already running"; fi
+if [ "$LEVEL" != L0 ]; then
+  TODAY_N=$(grep -c "^| $(today) |.*| L[123] | [^|]* | dispatched |" "$UNIGENT/ledger.md" || true)
+  [ "$TODAY_N" -lt 6 ] || queue "daily cap: $TODAY_N tasks at L1+ today"
+fi
+
+# 4. Path checks.
+[ -d "$PROJ_PATH" ] || die "registry path does not exist: $PROJ_PATH"
+if [ $BOOTSTRAP = 0 ]; then has_rules "$PROJ_PATH" || die "no CLAUDE.md or AGENTS.md in $PROJ_PATH (or its workspace folder)"; fi
+case "$(cd "$PROJ_PATH" && pwd -P)/" in "$(cd "$UNIGENT" && pwd -P)"/*) die "project is inside unigent; it would inherit the orchestrator's CLAUDE.md" ;; esac
+NESTED=$(nested_repos "$PROJ_PATH")
+[ -z "$NESTED" ] || die "$PROJECT is a folder holding git repos ($(printf '%s' "$NESTED" | xargs -n1 basename | paste -sd, -)); a session would edit them in place with no branch or commit. Register each repo as its own project: scripts/onboard.sh --split $PROJECT"
+is_trusted "$PROJ_PATH" || die "$PROJECT is not trusted by Claude Code yet. The owner runs \`claude\` in $PROJ_PATH once and accepts the trust prompt."
+
+# 5. Task folder.
+if [ $RESUME = 1 ]; then
+  SHORT=$(reg get "$PROJECT" Session); TASK_ID=$(reg get "$PROJECT" "Task ID")
+  [ "$SHORT" != "-" ] && [ "$TASK_ID" != "-" ] || die "nothing to resume for $PROJECT"
+  SID=$(full_session_id "$SHORT"); [ -n "$SID" ] || die "session $SHORT not found by claude agents"
+  case "$(state_of "$SHORT")" in
+    working) die "session $SHORT is still working; resume it once it has finished or is waiting" ;;
+  esac
+  STOP_FIRST=1   # a waiting or idle session is stopped before resuming, else --resume starts a copy and the
+                 # original stays listed as blocked, holding a concurrency slot
+  if [ $FORCE_RESUME = 0 ]; then
+    T=$(find "$HOME/.claude/projects" -name "$SID.jsonl" -mmin -60 2>/dev/null | head -1)
+    [ -n "$T" ] || die "session $SHORT was idle for over 60 minutes; start fresh from the task folder (handoff.md) or use --force-resume"
+  fi
+  BRIEF_NAME="brief-$(date +%H%M).md"
+else
+  if [ -z "$SLUG" ]; then
+    SLUG=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1)
+  fi
+  SLUG=$(printf '%s' "${SLUG:-task}" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | cut -c1-24 | sed 's/^-*//; s/-*$//')
+  TASK_ID="$(date +%Y%m%d-%H%M)-${SLUG:-task}"
+  BRIEF_NAME="brief.md"
+fi
+TASK_DIR=$(task_home "$PROJ_PATH" "$TASK_ID")
+
+case $LEVEL in
+  L0) RULES="Quick run: answer or make one small change. No subagents and no plan file." ;;
+  L1) RULES="Work alone; no subagents. Plan, build, then check your work against the brief's 'Done when' criteria." ;;
+  L2) RULES="You may use at most one read-only helper (the unigent:researcher or unigent:verifier subagent; no other agent types), and only if reading would flood your context or the result needs independent checking. At most two verify-fix rounds, then stop and ask the owner." ;;
+  L3) RULES="You lead up to 3 subagents chosen from unigent:researcher, unigent:verifier, unigent:builder and unigent:designer. One writer per folder: builders work in their own worktrees and you merge. Wait for a helper's result before any step that depends on it. At most two verify-fix rounds, then stop and ask the owner." ;;
+esac
+
+if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
+  FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
+else
+  WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."
+  FILES_AT="the task folder"
+fi
+PROMPT="You are the lead session for task $TASK_ID in project $PROJECT, at escalation level $LEVEL.
+Task folder (brief and context): $TASK_DIR
+1. Read $TASK_DIR/$BRIEF_NAME and this project's CLAUDE.md before anything else. Reviewed patterns (and group notes, if any) are in $TASK_DIR/context/; read the ones the brief names.
+2. Level rules: $RULES
+3. Workspace: $WORKSPACE
+4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing.
+5. Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as "Reply from the owner" counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking.
+6. When you finish or get blocked, write result.md and handoff.md in $FILES_AT, following the formats in $TASK_DIR/context/, then end with the task result as your final message.
+7. Put any reusable lesson on the 'Lesson candidate:' line; do not edit files under $UNIGENT yourself.
+8. Commit messages carry no AI attribution: no Co-Authored-By trailer and no generated-by footer.
+No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY."
+
+# Subagent limits: none at L0/L1, one at L2, three at L3 (and role files have no Agent tool, so depth stays 1).
+NAME="$PROJECT-$TASK_ID-$LEVEL"
+session_args "$LEVEL"   # sets SESSION_ARGS (settings, subagent limits); shared with reply.sh
+ARGS=(--bg --model "$MODEL" --effort "$EFFORT" --name "$NAME" "${SESSION_ARGS[@]}")
+if [ $RESUME = 1 ]; then ARGS=(--resume "$SID" "${ARGS[@]}"); fi
+
+if [ $DRY = 1 ]; then
+  echo "DRY RUN: checks passed (mode $MODE, $N running)."
+  echo "task folder: $TASK_DIR ($BRIEF_NAME)"
+  printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
+  echo "watchdog: $BUDGET min"
+  exit 0
+fi
+
+mkdir -p "$TASK_DIR/context"
+cp "$BRIEF" "$TASK_DIR/$BRIEF_NAME"
+# Context is copied into the task folder rather than shared with --add-dir: a background session refuses an
+# added folder whose repository is not trusted (T5), and copies are readable by Antigravity too.
+cp "$CODE/templates/task-result.md" "$CODE/templates/handoff.md" "$TASK_DIR/context/"
+find "$UNIGENT/knowledge/patterns" -maxdepth 1 -name '*.md' -exec cp {} "$TASK_DIR/context/" \;
+if [ "$GROUP" != "-" ] && [ -d "$UNIGENT/groups/$GROUP/notes" ]; then cp -R "$UNIGENT/groups/$GROUP/notes" "$TASK_DIR/context/group-notes"; fi
+
+if [ "${STOP_FIRST:-0}" = 1 ] && [ "$(state_of "$SHORT")" != stopped ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
+OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; if [ $RESUME = 0 ]; then rm -rf "$TASK_DIR"; fi; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"; die "claude --bg failed"; }
+SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
+[ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }
+
+reg set "$PROJECT" Status=working "Session=$SHORT_ID" "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
+ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" dispatched "$SHORT_ID"
+nohup "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT_ID" "$BUDGET" >/dev/null 2>&1 &
+disown || true
+
+echo "dispatched: $PROJECT · task $TASK_ID · session $SHORT_ID · $LEVEL $MODEL/$EFFORT · budget ${BUDGET}m"

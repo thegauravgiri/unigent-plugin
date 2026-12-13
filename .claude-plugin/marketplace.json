@@ -1,0 +1,11 @@
+{
+  "name": "unigent",
+  "owner": { "name": "thegauravgiri" },
+  "plugins": [
+    {
+      "name": "unigent",
+      "source": "./",
+      "description": "Orchestrate background Claude Code sessions across your projects from one session."
+    }
+  ]
+}
