@@ -15,7 +15,7 @@ check() { if eval "$2" >/tmp/out 2>&1; then ok "$1"; else bad "$1"; sed 's/^/   
 mkdir -p $HOME/stub && cat > $HOME/stub/claude <<'S'
 #!/usr/bin/env bash
 case "$*" in
-  *"agents --json"*) echo '[]' ;;
+  *"agents --json"*) cat "$HOME/stub/agents.json" 2>/dev/null || echo '[]' ;;
   *--version*) echo "2.1.346 (Claude Code)" ;;
   *--bg*) echo "backgrounded · deadbeef · stub"; ;;
   *) echo "stub: $*" ;;
@@ -81,6 +81,17 @@ check "sync-home idempotent"       "bash $P/scripts/hooks/sync-home.sh && bash $
 check "bootstrap brief (portable mktemp)" "$U dispatch bare L1 - --bootstrap --dry-run 2>&1 | grep -qE 'checks passed|not trusted'"
 check "folder with spaces"         "mkdir -p '$HOME/dev/my app' && cd '$HOME/dev/my app' && git init -q && echo r > CLAUDE.md && git add -A && git commit -qm i && cd ~ && $U onboard spaced '$HOME/dev/my app' && $U reg get spaced Path | grep -q 'my app'"
 check "reply --sent records"       "$U reg set app Session=deadbeef Level=L0 && $U reply --sent app | grep -q recorded && grep -q 'message, in place' ~/uhome/ledger.md"
+# --resume on a session whose process is still alive: no launch, follow-up printed for SendMessage (exit 3)
+mkdir -p ~/.claude/projects/stub && touch ~/.claude/projects/stub/deadbeef-0000.jsonl
+echo '[{"kind":"background","id":"deadbeef","sessionId":"deadbeef-0000","pid":4242,"status":"idle","state":"done","name":"app-T-L0"}]' > ~/stub/agents.json
+check "resume live -> exit 3"      "$U reg set app Status=idle Session=deadbeef 'Task ID=20260101-0000-t' Level=L0 >/dev/null; $U dispatch app L0 ~/uhome/briefs/x.md --resume > /tmp/live; rc=\$?; cat /tmp/live; test \$rc -eq 3 && grep -q 'to: app-T-L0' /tmp/live && grep -q 'dispatch --sent app L0' /tmp/live && ! grep -q 'dispatched:' /tmp/live"
+check "resume live copies brief"   "ls \$($U home app)/brief-*.md"
+check "dispatch --sent records"    "$U dispatch --sent app L0 | grep -q recorded && grep -q 'followup | deadbeef (message, in place)' ~/uhome/ledger.md && $U reg get app Status | grep -q working"
+check "resume live dry-run"        "$U reg set app Status=idle >/dev/null; $U dispatch app L0 ~/uhome/briefs/x.md --resume --dry-run | grep -q 'would print a follow-up'"
+check "resume restart override"    "UNIGENT_RESUME_RESTART=1 $U dispatch app L0 ~/uhome/briefs/x.md --resume | grep -q 'dispatched: app'"
+echo '[{"kind":"background","id":"deadbeef","sessionId":"deadbeef-0000","status":"idle","state":"done","name":"app-T-L0"}]' > ~/stub/agents.json
+check "resume exited -> launches"  "$U reg set app Status=idle Session=deadbeef >/dev/null; $U dispatch app L0 ~/uhome/briefs/x.md --resume | grep -q 'dispatched: app'"
+rm -f ~/stub/agents.json
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"

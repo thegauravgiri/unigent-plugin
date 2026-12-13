@@ -8,7 +8,12 @@
 #   --model <m>      override the level's model (L0 haiku, L1/L2 sonnet, L3 opus)
 #   --effort <e>     override the level's effort (low … max)
 #   --resume         continue the project's latest session (registry Session) instead of starting fresh;
-#                    refused if it was last active more than 60 minutes ago, unless --force-resume
+#                    refused if it was last active more than 60 minutes ago, unless --force-resume.
+#                    If that session's process is still alive and idle, nothing is launched: the brief is
+#                    copied into the task folder and the follow-up message is printed (exit 3) for the
+#                    orchestrator to send in place with SendMessage, then `dispatch.sh --sent <project> <level>`.
+#                    A resume would otherwise fork a copy while the original keeps its worktree locked.
+#                    UNIGENT_RESUME_RESTART=1 forces the stop-and-resume path.
 #   --force-resume   resume even if idle for longer
 #   --approved       the owner approved this L3 task (required for L3)
 #   --budget <min>   override the level's wall-clock budget
@@ -16,9 +21,24 @@
 #   --bootstrap      for a dormant project with no CLAUDE.md: write one (L1). Brief "-" uses templates/bootstrap-brief.md
 #   --dry-run        run every check and print the command; launch nothing, write nothing
 #
-# Exit codes: 0 dispatched, 2 queued (mode or cap), 1 refused or error.
+# Exit codes: 0 dispatched, 2 queued (mode or cap), 3 live session: send the printed follow-up in place, 1 refused or error.
+#
+# dispatch.sh --sent <project> <level>: record a follow-up the orchestrator delivered in place with SendMessage.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+
+if [ "${1:-}" = --sent ]; then
+  PROJECT=${2:?usage: dispatch.sh --sent <project> <level>}; LEVEL=${3:?usage: dispatch.sh --sent <project> <level>}
+  read -r _ _ BUDGET < <(level_defaults "$LEVEL") || die "level must be L0, L1, L2 or L3"
+  SHORT=$(reg get "$PROJECT" Session); TASK_ID=$(reg get "$PROJECT" "Task ID")
+  [ "$SHORT" != "-" ] || die "$PROJECT has no session"
+  reg set "$PROJECT" Status=working "Level=$LEVEL"
+  ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" followup "$SHORT (message, in place)"
+  nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT" "$BUDGET" >/dev/null 2>&1 &
+  disown || true
+  echo "recorded: $PROJECT session $SHORT working on the follow-up in place (budget ${BUDGET}m)"
+  exit 0
+fi
 
 [ $# -ge 3 ] || { sed -n '2,20p' "$0"; exit 1; }
 PROJECT=$1 LEVEL=$2 BRIEF=$3; shift 3
@@ -120,6 +140,17 @@ if [ $RESUME = 1 ]; then
   # A session still holding a dialog open (blocked) is stopped first, else --resume starts a copy and the
   # original stays listed, holding a slot. An exited one (done, stopped) resumes in place under its own ID.
   if [ "$(state_of "$SHORT")" = blocked ]; then STOP_FIRST=1; fi
+  # A session whose process is still alive (idle after its turn) takes the follow-up in place: same ID,
+  # same worktree, warm context. Resuming it instead forks a copy and leaves the original holding the lock.
+  LIVE_NAME=$(agents_json --all | pyx -I -c '
+import json, sys
+for s in json.load(sys.stdin):
+    if s.get("id") == sys.argv[1]:
+        print(s.get("name", "") if s.get("pid") and s.get("status") == "idle" else ""); break' "$SHORT")
+  if [ "${UNIGENT_RESUME_RESTART:-0}" = 1 ]; then
+    [ -z "$LIVE_NAME" ] || STOP_FIRST=1
+    LIVE_NAME=""
+  fi
   if [ $FORCE_RESUME = 0 ]; then
     T=$(find "$HOME/.claude/projects" -name "$SID.jsonl" -mmin -60 2>/dev/null | head -1)
     [ -n "$T" ] || die "session $SHORT was idle for over 60 minutes; start fresh from the task folder (handoff.md) or use --force-resume"
@@ -170,6 +201,7 @@ if [ $RESUME = 1 ]; then ARGS=(--resume "$SID" "${ARGS[@]}"); fi
 
 if [ $DRY = 1 ]; then
   echo "DRY RUN: checks passed (mode $MODE, $N running)."
+  if [ -n "${LIVE_NAME:-}" ]; then echo "live session $SHORT ($LIVE_NAME): would print a follow-up to send in place (exit 3)"; exit 0; fi
   echo "task folder: $TASK_DIR ($BRIEF_NAME)"
   printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
   echo "watchdog: $BUDGET min"
@@ -178,6 +210,15 @@ fi
 
 mkdir -p "$TASK_DIR/context"
 cp "$BRIEF" "$TASK_DIR/$BRIEF_NAME"
+if [ -n "${LIVE_NAME:-}" ]; then
+  ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" followup-ready "$SHORT (live, in place)"
+  echo "live: session $SHORT is still open; send the follow-up in place with SendMessage now"
+  echo "  to: $LIVE_NAME"
+  echo "  message: Follow-up from the owner (relayed by the orchestrator): read $TASK_DIR/$BRIEF_NAME and do it in this same session and workspace, under the same rules. Write result.md and handoff.md again when done."
+  echo "then, once SendMessage succeeded: unigent dispatch --sent $PROJECT $LEVEL"
+  echo "(or rerun with UNIGENT_RESUME_RESTART=1 to stop it and resume a copy instead)"
+  exit 3
+fi
 # Context is copied into the task folder rather than shared with --add-dir: a background session refuses an
 # added folder whose repository is not trusted (T5), and copies are readable by Antigravity too.
 cp "$CODE/templates/task-result.md" "$TASK_DIR/context/result-format.md"; cp "$CODE/templates/handoff.md" "$TASK_DIR/context/handoff-format.md"

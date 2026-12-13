@@ -26,6 +26,7 @@ unigent: route work to background Claude Code sessions, one per project.
 
   unigent status                         every project's state, usage, queue
   unigent dispatch <project> <L0-L3> <brief> [--resume] [--approved] [--bootstrap] [--dry-run]
+  unigent dispatch --sent <project> <level>   record a follow-up sent in place to a live session
   unigent questions                      what waiting sessions are asking
   unigent reply <project> "<answer>"     continue a waiting session with your words
   unigent push <project> [branch] [--dry-run]
