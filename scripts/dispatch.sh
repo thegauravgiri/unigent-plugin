@@ -147,7 +147,7 @@ Task folder (brief and context): $TASK_DIR
 2. Level rules: $RULES
 3. Workspace: $WORKSPACE
 4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing.
-5. Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as "Reply from the owner" counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking.
+5. Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as 'Reply from the owner' counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking.
 6. When you finish or get blocked, write result.md and handoff.md in $FILES_AT, following the formats in $TASK_DIR/context/, then end with the task result as your final message.
 7. Put any reusable lesson on the 'Lesson candidate:' line; do not edit files under $UNIGENT yourself.
 8. Commit messages carry no AI attribution: no Co-Authored-By trailer and no generated-by footer.
