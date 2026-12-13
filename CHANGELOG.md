@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
 - **Follow-ups go to the live session**: `unigent dispatch --resume` on a session whose process is still alive and idle no longer forks a copy (which left the original holding its worktree lock). It copies the brief into the task folder and exits 3 with the message to send in place; `unigent dispatch --sent <project> <level>` records it and restarts the time budget. `UNIGENT_RESUME_RESTART=1` keeps the old stop-and-resume path. Orchestrator rules updated.
 - **One watchdog per project**: a new watchdog (dispatch, reply, follow-up) retires the older ones, which used to stop a session on the first budget counted from the original dispatch, minutes after a follow-up restarted it.
