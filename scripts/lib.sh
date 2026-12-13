@@ -40,13 +40,14 @@ for s in data:
 print(json.dumps(data))'
 }
 
-# Background sessions that are working or waiting for input: "<id> <name> <cwd>" per line.
+# Background sessions that are working or waiting for input, one per line, tab-separated:
+# <id> <state> <name> <cwd>  (names and folders may contain spaces)
 running_sessions() {
   agents_json | pyx -I -c '
 import json, sys
 for s in json.load(sys.stdin):
     if s.get("kind") == "background" and s.get("state") in ("working", "blocked"):
-        print(s.get("id", ""), s.get("name", ""), s.get("cwd", ""), s.get("state"))'
+        print("\t".join([s.get("id", ""), s.get("state", ""), s.get("name", ""), s.get("cwd", "")]))'
 }
 
 # state_of <short-id>: the session state from `claude agents` (working, blocked, stopped, …), or "unknown".

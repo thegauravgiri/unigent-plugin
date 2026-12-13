@@ -9,8 +9,22 @@ DEADLINE=$(( $(date +%s) + MIN * 60 ))
 
 # Only working time past the budget ends a session. A session waiting for the owner uses no tokens, so it is
 # left alone however long the owner takes; the watchdog keeps watching in case it starts working again.
+# raw_state: like state_of, but a session whose process is alive and idle counts as waiting ("blocked"):
+# after asking a question it may be listed as done while it still waits for the answer.
+raw_state() {
+  { claude agents --json --all 2>/dev/null || echo '[]'; } | pyx -I -c '
+import json, sys
+for s in json.load(sys.stdin):
+    if s.get("id") == sys.argv[1]:
+        st = s.get("state", "unknown")
+        print("blocked" if s.get("pid") and s.get("status") in ("idle", "waiting") and st != "working" else
+              ("blocked" if st == "working" and s.get("status") in ("idle", "waiting") else st)); break
+else:
+    print("unknown")' "$1"
+}
+
 while :; do
-  case "$(state_of "$SID")" in
+  case "$(raw_state "$SID")" in
     working) [ "$(date +%s)" -ge "$DEADLINE" ] && break; sleep 60 ;;
     blocked) sleep 60 ;;
     *) exit 0 ;;   # finished, stopped or gone
@@ -26,7 +40,7 @@ if [ -n "$T" ] && [ "$(pyx -c 'import os,sys,time;print(int(time.time()-os.path.
   exit 0
 fi
 
-case "$(state_of "$SID")" in
+case "$(raw_state "$SID")" in
   working)
     claude stop "$SID" >/dev/null 2>&1 || true
     ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" watchdog-stop "over ${MIN}m"

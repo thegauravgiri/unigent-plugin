@@ -8,7 +8,7 @@ you ──▶ unigent (orchestrator) ──▶ project-a session   (background, 
                                └─▶ project-c           (idle, ready)
 ```
 
-Requires Claude Code with background sessions (`claude --bg`, agent view), git, and Python 3.8+. Works on macOS, Linux, WSL and Windows (with Git for Windows, whose Git Bash runs the scripts and hooks).
+Requires Claude Code with background sessions (`claude --bg`, agent view), git, and Python 3.8+. Works on macOS and Linux (a 40-check suite runs on both, including bash 3.2), and is built for WSL and Windows with Git for Windows (its Git Bash runs the scripts and hooks); Windows has been reviewed but not yet run on a Windows machine, so reports are welcome.
 
 **What it adds to Claude Code's own agent view.** Agent view lists and steers background sessions. unigent is the layer that decides *which* session, *how much* it may spend, and *what it may never do*: one conversation across all your projects, cost levels tied to your real usage limits, client isolation, guard rails enforced by hooks, and task records that travel with the repo.
 

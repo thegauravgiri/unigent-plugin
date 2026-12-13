@@ -74,6 +74,10 @@ def fmt_reset(ts):
     return f"{mins // 60}h{mins % 60:02d}m" if mins < 48 * 60 else f"{mins // 1440}d"
 
 
+def is_ours(cmd):
+    return any(x in (cmd or "") for x in ("usage-tap.sh", "usage.py"))
+
+
 def tap():
     raw = sys.stdin.read()
     try:
@@ -84,7 +88,7 @@ def tap():
     if rl.get("five_hour") or rl.get("seven_day"):
         save(SNAP, {"five_hour": rl.get("five_hour"), "seven_day": rl.get("seven_day"), "updated_at": int(time.time())})
     nxt = load(NEXT)
-    if nxt and nxt.get("command"):
+    if nxt and nxt.get("command") and not is_ours(nxt["command"]):
         try:
             r = subprocess.run(nxt["command"], input=raw, shell=True, capture_output=True, text=True, timeout=10)
             sys.stdout.write(r.stdout)
@@ -103,11 +107,11 @@ def tap():
 def install(undo=False):
     d = load(SETTINGS, {}) or {}
     me = os.path.realpath(__file__)
-    ours = d.get("statusLine", {}).get("command", "").find("usage.py") >= 0
+    ours = is_ours((d.get("statusLine") or {}).get("command", ""))
     if undo:
         prev = load(NEXT)
         if ours:
-            if prev and prev.get("command"):
+            if prev and prev.get("command") and not is_ours(prev["command"]):
                 d["statusLine"] = prev
             else:
                 d.pop("statusLine", None)
@@ -116,7 +120,7 @@ def install(undo=False):
         print("status line restored")
     else:
         if not ours:
-            if d.get("statusLine"):
+            if d.get("statusLine") and not is_ours(d["statusLine"].get("command", "")):
                 save(NEXT, d["statusLine"])
             d["statusLine"] = {"type": "command", "command": f'bash "{os.path.join(os.path.dirname(me), "hooks", "usage-tap.sh")}"'}
             print("status line now records usage for unigent" + (" (your previous one still shows)" if os.path.exists(NEXT) else ""))
@@ -125,7 +129,12 @@ def install(undo=False):
     if os.path.exists(SETTINGS):
         import shutil
         shutil.copy(SETTINGS, SETTINGS + ".bak-unigent-" + time.strftime("%Y%m%d%H%M%S"))
-    save(SETTINGS, d)
+    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(d, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, SETTINGS)
 
 
 def main(argv):

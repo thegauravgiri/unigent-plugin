@@ -44,6 +44,6 @@ CLEAN=$("$CODE/scripts/cleanup.sh" --auto 2>/dev/null || true)
 if [ -n "$CLEAN" ]; then printf '%s\n' "$CLEAN" | sed 's/^/cleanup: /'; fi
 pyx -I "$CODE/scripts/usage.py" 2>/dev/null || true
 echo "usage-mode: $(cat "$UNIGENT/usage-mode" 2>/dev/null || echo unset)   running: $(running_sessions | grep -c . || true)"
-sed -n '/^| Project |/,/^$/p' "$UNIGENT/registry.md" | awk -F'|' '{printf "%-14s %-12s %-9s %-6s %s\n", $2, $4, $5, $9, $6}'
+tr -d '\r' < "$UNIGENT/registry.md" | sed -n '/^| Project |/,/^$/p' | awk -F'|' '{printf "%-14s %-12s %-9s %-6s %s\n", $2, $4, $5, $9, $6}'
 if [ -f "$UNIGENT/queue.md" ]; then echo "queued: $(grep -c '^| 20' "$UNIGENT/queue.md" || true) (queue.md)"; fi
 exit 0

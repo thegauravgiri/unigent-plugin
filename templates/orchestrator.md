@@ -37,7 +37,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 ## Questions from task sessions
 - Task sessions never open question dialogs (nobody watches their terminal). When one needs the owner, it ends its turn with `Status: needs input` and a `Question:` block with options; the project shows `needs-input`, and the owner gets a desktop notification.
 - The question reaches you through a hook on the owner's next message, or `unigent questions`. Show every NEW item first, word for word with its options, before anything else; list still-waiting ones in one line.
-- Answer only with the owner's own words, never for them, and never guess an option. Run `unigent reply <project> "<their words>"`. If it says the session is live (exit 3), send exactly the message it prints with `SendMessage` to the name it prints: the session continues in place with its context warm. Otherwise it has already resumed the session.
+- Answer only with the owner's own words, never for them, and never guess an option. Run `unigent reply <project> "<their words>"`. If it says the session is live (exit 3), send exactly the message it prints with `SendMessage` to the name it prints, then run `unigent reply --sent <project>` (records it and restarts the time budget): the session continues in place with its context warm. Otherwise it has already resumed the session.
 - A permission prompt cannot be granted by a message: tell the owner to run `claude attach <id>` (or open `claude agents`) and decide there.
 
 ## Rules

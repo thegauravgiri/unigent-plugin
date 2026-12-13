@@ -61,7 +61,7 @@ register() { # register <name> <path> <group> <tool> <gi> <dormant>
   local name=$1 p=$2 group=$3 tool=$4 gi=$5 dormant=$6 status=idle
   [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "project name '$name': lowercase letters, digits and dashes"
   p=$(native_path "$p") || die "path does not exist: $2"
-  case "$p/" in "$(cd "$UNIGENT" && pwd -P)"/*) die "keep projects outside unigent: it would load the orchestrator's CLAUDE.md" ;; esac
+  case "$p/" in "$(native_path "$UNIGENT")"/*) die "keep projects outside unigent: it would load the orchestrator's CLAUDE.md" ;; esac
   [ -z "$group" ] || [ -d "$UNIGENT/groups/$group" ] || die "group '$group' does not exist under groups/"
   if [ -n "$(nested_repos "$p")" ]; then
     die "$p is a folder holding git repos; register each repo as its own project (they still load this folder's CLAUDE.md): $(nested_repos "$p" | xargs -n1 basename | paste -sd' ' -)"
@@ -102,7 +102,7 @@ case "${1:-}" in
     NAME=${2:?usage: onboard.sh --split <project>}; GI=0; [ "${3:-}" = --gitignore ] && GI=1
     P=$(reg get "$NAME" Path); G=$(reg get "$NAME" Group); [ "$G" = "-" ] && G=""
     REPOS=$(nested_repos "$P"); [ -n "$REPOS" ] || die "$NAME holds no git repos"
-    [ -z "$(running_sessions | awk '{print $3}' | grep -F "$P")" ] || die "a session is running in $P; split when none is"
+    [ -z "$(running_sessions | awk -F'\t' '{print $4}' | grep -iF "$P")" ] || die "a session is running in $P; split when none is"
     reg rm "$NAME"
     while read -r R; do
       ( register "$NAME-$(basename "$R" | tr '[:upper:]_. ' '[:lower:]---')" "$R" "$G" claude "$GI" 0 ) || echo "  skipped $R"

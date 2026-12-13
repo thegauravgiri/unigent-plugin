@@ -14,7 +14,7 @@ for t in claude git; do command -v "$t" >/dev/null || die "$t is not installed";
 [ -n "${UNIGENT_PY:-}" ] || die "needs Python 3.8 or later (python3, python or py)"
 H=${H:-${UNIGENT:-$HOME/unigent}}; H=${H/#\~/$HOME}
 mkdir -p "$H" && H=$(native_path "$H")
-case "$H/" in "$CODE"/*) die "keep the home outside the plugin folder" ;; esac
+case "$H/" in "$(native_path "$CODE")"/*) die "keep the home outside the plugin folder" ;; esac
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) echo "Windows (Git Bash) detected: keep Git for Windows installed; hooks and scripts run in Git Bash." ;;
 esac
@@ -27,19 +27,19 @@ for f in registry.md ledger.md; do [ -f "$H/$f" ] || cp "$T/$f" "$H/$f"; done
 [ -f "$H/.gitignore" ] || cp "$T/gitignore" "$H/.gitignore"
 [ -f "$H/.claude/settings.json" ] || cp "$T/settings.json" "$H/.claude/settings.json"
 if [ ! -f "$H/CLAUDE.md" ]; then cp "$T/CLAUDE.md" "$H/CLAUDE.md"
-elif ! grep -q '^@templates/orchestrator.md' "$H/CLAUDE.md"; then
-  echo "note: $H/CLAUDE.md does not import @templates/orchestrator.md, so it misses plugin rule updates"
+elif ! grep -qE '^@(\.unigent|templates)/orchestrator.md' "$H/CLAUDE.md"; then
+  echo "note: $H/CLAUDE.md does not import @.unigent/orchestrator.md, so it misses the orchestrator rules"
 fi
 [ -f "$H/usage-mode" ] || echo green > "$H/usage-mode"
-if [ -n "$ROOTS" ]; then (cd "${ROOTS/#\~/$HOME}" && pwd) > "$H/roots"
+if [ -n "$ROOTS" ]; then native_path "${ROOTS/#\~/$HOME}" > "$H/roots" || die "no such folder: $ROOTS"
 elif [ ! -f "$H/roots" ]; then
-  if [ -d "$HOME/Developer" ]; then echo "$HOME/Developer" > "$H/roots"; else dirname "$H" > "$H/roots"; fi
+  if [ -d "$HOME/Developer" ]; then native_path "$HOME/Developer" > "$H/roots"; else native_path "$(dirname "$H")" > "$H/roots"; fi
 fi
 pyx -I "$CODE/scripts/sync_home.py"   # rules copy, start script, permissions
 [ -d "$H/.git" ] || git -C "$H" init -q -b main
 
 # Keep transcripts long enough for the history archive (user-level setting, backed up first).
-S="$HOME/.claude/settings.json"; [ -f "$S" ] || echo '{}' > "$S"
+mkdir -p "$HOME/.claude"; S="$HOME/.claude/settings.json"; [ -f "$S" ] || echo '{}' > "$S"
 pyx -I - "$S" <<'PY'
 import json, shutil, sys, time
 p = sys.argv[1]; d = json.load(open(p))

@@ -5,7 +5,8 @@
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 cd "$UNIGENT"
-PROJ_DIR="$HOME/.claude/projects/$(pwd -P | sed 's#[^A-Za-z0-9]#-#g')"
+NATIVE=$(pwd -P); if command -v cygpath >/dev/null 2>&1; then NATIVE=$(cygpath -w "$NATIVE"); fi
+PROJ_DIR="$HOME/.claude/projects/$(printf '%s' "$NATIVE" | sed 's#[^A-Za-z0-9]#-#g')"
 if [ "${1:-}" != --new ] && ls "$PROJ_DIR"/*.jsonl >/dev/null 2>&1; then
   exec claude --continue
 fi

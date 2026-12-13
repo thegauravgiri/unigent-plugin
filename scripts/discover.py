@@ -29,7 +29,8 @@ def roots():
         rs = [os.path.expanduser(l.strip()) for l in open(f) if l.strip() and not l.startswith("#")]
     else:
         rs = [os.path.expanduser("~/Developer")]
-    return [os.path.realpath(r) for r in rs if os.path.isdir(r)]
+    rs = [canon(r) for r in rs]
+    return [r for r in rs if os.path.isdir(r)]
 
 
 def last_commit(p):
@@ -109,7 +110,7 @@ def main():
         if rp in registered and not include_all:
             continue
         b = slug(os.path.basename(p))
-        top = os.path.realpath(os.path.dirname(p)) in roots()
+        top = canon(os.path.dirname(p)) in roots()
         parent = os.path.dirname(p)
         in_workspace = not top and os.path.isfile(os.path.join(parent, "CLAUDE.md")) and not os.path.isdir(os.path.join(parent, ".git"))
         name = (slug(os.path.basename(parent)) + "-" + b) if in_workspace else (

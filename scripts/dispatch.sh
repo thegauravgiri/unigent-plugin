@@ -45,7 +45,7 @@ if [ $BOOTSTRAP = 1 ]; then
   [ "$LEVEL" = L1 ] || die "--bootstrap runs at L1"
   if [ "$BRIEF" = "-" ]; then
     BRIEF="$UNIGENT/briefs/$PROJECT-bootstrap.md"
-    [ $DRY = 1 ] && BRIEF="$(mktemp -t unigent-brief)"
+    [ $DRY = 1 ] && BRIEF="$(mktemp "${TMPDIR:-/tmp}/unigent-brief.XXXXXX")"
     sed -e "s#<name>#$PROJECT#" -e "s#<path>#$(reg get "$PROJECT" Path)#" "$CODE/templates/bootstrap-brief.md" > "$BRIEF"
   fi
   SLUG=${SLUG:-bootstrap-claude-md}
@@ -88,11 +88,11 @@ fi
 
 # 3. Caps.
 RUNNING=$(running_sessions)
-N=$(printf '%s\n' "$RUNNING" | awk '$4 == "working"' | grep -c . || true)   # waiting sessions use no tokens: not counted
+N=$(printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working"' | grep -c . || true)   # waiting sessions use no tokens: not counted
 [ "$N" -lt 2 ] || queue "concurrency cap: $N sessions running"
 if [ "$MODE" = amber ] && [ "$N" -ge 1 ]; then queue "amber: no parallel sessions"; fi
 CUR=$(reg get "$PROJECT" Session)
-if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk '{print $1}' | grep -qx "$CUR"; then
+if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
   queue "project busy: session $CUR is still running (one session per project)"
 fi
 if [ "$LEVEL" = L3 ] && printf '%s\n' "$RUNNING" | awk '{print $2}' | grep -q -- '-L3$'; then queue "an L3 task is already running"; fi
@@ -191,7 +191,7 @@ SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | aw
 
 reg set "$PROJECT" Status=working "Session=$SHORT_ID" "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" dispatched "$SHORT_ID"
-nohup "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT_ID" "$BUDGET" >/dev/null 2>&1 &
+nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT_ID" "$BUDGET" >/dev/null 2>&1 &
 disown || true
 
 echo "dispatched: $PROJECT · task $TASK_ID · session $SHORT_ID · $LEVEL $MODEL/$EFFORT · budget ${BUDGET}m"

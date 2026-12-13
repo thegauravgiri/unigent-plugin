@@ -11,7 +11,7 @@ source "$(dirname "$0")/lib.sh"
 
 sync_project() { # sync_project <name> <path> <group>
   local name=$1 p=$2 g=$3 src="$UNIGENT/groups/$3"
-  if running_sessions | awk '{print $3}' | grep -q "^$p"; then echo "skip $name: a session is running"; return; fi
+  if running_sessions | awk -F'\t' '{print $4}' | grep -qiF "$p"; then echo "skip $name: a session is running"; return; fi
   for dest in .claude/skills .agents/skills; do
     mkdir -p "$p/$dest"
     # remove skills we synced before (so deleted group skills disappear), then copy fresh

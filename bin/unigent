@@ -6,6 +6,7 @@ set -euo pipefail
 CODE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && cd .. && pwd)"
 S="$CODE/scripts"
 . "$S/py.sh"
+[ -n "${UNIGENT_PY:-}" ] || { echo "unigent: needs Python 3.8 or later (python3, python or the py launcher)" >&2; exit 127; }
 cmd=${1:-help}; [ $# -gt 0 ] && shift
 case "$cmd" in
   status|dispatch|onboard|cleanup|push|reply|setup|start|sync-groups|dev-mode|watchdog|usage)

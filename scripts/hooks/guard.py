@@ -9,65 +9,114 @@ A plain push of the task's own branch stays possible: the owner can ask for it.
 Reads the hook JSON on stdin; prints a deny decision or nothing. Never blocks on its own errors.
 """
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
 
-SHARED = re.compile(r"^(refs/heads/)?(main|master|dev|develop|development|staging|production|prod|release(/.*|-.*)?)$")
+SHARED = re.compile(r"^(refs/heads/)?(main|master|dev|develop|development|staging|production|prod|trunk"
+                    r"|release/.+|release-\d.*|release)$", re.I)
+WRAPPERS = {"command", "env", "sudo", "exec", "time", "nohup", "nice", "xargs", "eval", "builtin", "doas"}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+
+
+def strip_heredocs(cmd):
+    """Drop heredoc bodies (commit messages and the like) so their text is not read as commands."""
+    out, lines, i = [], cmd.split("\n"), 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        m = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
+        if m:
+            end = m.group(1)
+            i += 1
+            while i < len(lines) and lines[i].strip() != end:
+                i += 1
+        i += 1
+    return "\n".join(out)
 
 
 def split_commands(cmd):
-    # good enough for shell one-liners: split on ; && || | and newlines, keep each simple command
-    return [c.strip() for c in re.split(r"(?:&&|\|\||;|\||\n)", cmd) if c.strip()]
+    return [c.strip() for c in re.split(r"(?:&&|\|\||;|\||\n|\$\(|`)", strip_heredocs(cmd)) if c.strip()]
+
+
+def current_branch(cwd):
+    try:
+        return subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd or None,
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        return ""
 
 
 def check_push(args, cwd=None):
     opts = [a for a in args if a.startswith("-")]
     pos = [a for a in args if not a.startswith("-")]
     for o in opts:
-        if o in ("-f", "--force", "--mirror", "--all", "--tags", "--delete", "-d", "--prune") or o.startswith("--force"):
+        if o in ("--mirror", "--all", "--tags", "--delete", "--prune") or o.startswith("--force"):
             return f"git push {o} is not allowed in unigent task sessions"
+        if not o.startswith("--") and set(o[1:]) & {"f", "d"}:  # -f, -d, and bundles such as -uf
+            return f"git push {o} (force or delete) is not allowed in unigent task sessions"
     refs = pos[1:]  # pos[0] is the remote
-    if not refs:  # bare `git push [remote]` pushes the current branch
-        try:
-            cur = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd or None,
-                                 capture_output=True, text=True, timeout=5).stdout.strip()
-        except Exception:
-            cur = ""
-        if cur and SHARED.match(cur):
-            return f"this would push the shared branch '{cur}'; push the task branch and let the owner merge"
-    for r in refs:
+    cur = None
+    for r in refs or [""]:
         if r.startswith("+"):
             return "force-pushing a refspec (+ref) is not allowed"
         if r.startswith(":"):
             return "deleting a remote branch is not allowed"
-        dst = r.split(":", 1)[1] if ":" in r else r
-        if SHARED.match(dst):
+        src, _, dst = r.partition(":")
+        dst = dst or src
+        if dst in ("", "HEAD", "@") or src in ("HEAD", "@") and not _:
+            cur = cur if cur is not None else current_branch(cwd)
+            dst = cur if dst in ("", "HEAD", "@") else dst
+        if dst and SHARED.match(dst):
             return f"pushing to the shared branch '{dst}' is not allowed; push the task branch and let the owner merge"
     return None
 
 
-def verdict(cmd, cwd=None):
+def words_of(c):
+    try:
+        w = shlex.split(c, posix=True)
+    except ValueError:
+        w = c.split()
+    w = [x.lstrip("({").rstrip(")}") for x in w]
+    w = [x for x in w if x]
+    while w and (re.match(r"^\w+=", w[0]) or w[0] in WRAPPERS or w[0] in ("timeout",) or
+                 (w[0].startswith("-") and len(w) > 1)):
+        if w[0] == "timeout" and len(w) > 1:
+            w = w[1:]
+            while w and (w[0].startswith("-") or re.match(r"^\d+[smhd]?$", w[0])):
+                w = w[1:]
+            continue
+        w = w[1:]
+    return w
+
+
+def verdict(cmd, cwd=None, depth=0):
     for c in split_commands(cmd):
-        try:
-            words = shlex.split(c, posix=True)
-        except ValueError:
-            words = c.split()
-        # drop leading env assignments and wrappers
-        while words and (re.match(r"^\w+=", words[0]) or words[0] in ("command", "env", "sudo", "exec", "time")):
-            words = words[1:]
+        words = words_of(c)
         if not words:
             continue
-        if words[0] == "git":
-            rest = words[1:]
+        name = words[0].rsplit("/", 1)[-1]
+        if name in SHELLS and depth < 3:
+            for k, w in enumerate(words[1:-1], 1):
+                if w == "-c" or (w.startswith("-") and "c" in w and not w.startswith("--")):
+                    why = verdict(words[k + 1], cwd, depth + 1)
+                    if why:
+                        return why
+                    break
+            continue
+        if name == "git":
+            rest, here = words[1:], cwd
             while rest and rest[0].startswith("-"):  # git -C path, -c k=v
+                if rest[0] == "-C" and len(rest) > 1:
+                    here = rest[1] if os.path.isabs(rest[1]) or not cwd else os.path.join(cwd, rest[1])
                 rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
             if rest and rest[0] == "push":
-                why = check_push(rest[1:], cwd)
+                why = check_push(rest[1:], here)
                 if why:
                     return why
-        if words[0] == "gh" and words[1:3] in (["pr", "merge"], ["repo", "delete"]):
+        if name == "gh" and words[1:3] in (["pr", "merge"], ["repo", "delete"]):
             return f"`gh {' '.join(words[1:3])}` is the owner's call, not a task session's"
     return None
 

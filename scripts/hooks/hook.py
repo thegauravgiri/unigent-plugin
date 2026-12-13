@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-from paths import home, canon, inside  # noqa: E402
+from paths import home, canon, inside, locked  # noqa: E402
 from notify import notify as _notify  # noqa: E402
 try:
     ROOT = home()
@@ -78,9 +78,7 @@ def outcome(msg):
 
 def set_registry(name, **cols):
     args = ["reg.py", "set", name] + [f"{k.replace('_', ' ')}={v}" for k, v in cols.items()]
-    with open(reg.LOCK, "w") as lk:
-        import fcntl
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with locked(reg.LOCK):
         lines, hi, end, rows = reg.load()
         r = reg.find(rows, name)
         if not r:
@@ -132,7 +130,7 @@ def sync_task(row):
             if os.path.isfile(a) and (not os.path.isfile(b) or os.path.getmtime(a) > os.path.getmtime(b)):
                 shutil.copy2(a, b)
         if wt:
-            with open(os.path.join(home, "worktree.txt"), "w") as f:
+            with open(os.path.join(home, "worktree.txt"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(wt + "\n")
 
 
@@ -147,7 +145,7 @@ def log_turn(data):
     d = os.path.join(ROOT, "projects", name)
     os.makedirs(d, exist_ok=True)
     body = msg if len(msg) <= MAX_LOG else msg[:MAX_LOG] + "\n…(truncated)"
-    with open(os.path.join(d, "log.md"), "a", encoding="utf-8") as f:
+    with open(os.path.join(d, "log.md"), "a", encoding="utf-8", newline="\n") as f:
         f.write(f"\n## {now:%Y-%m-%d %H:%M} · {event} · {sid}\n\n{body or '(no message)'}\n")
 
     if row["Session"] == sid:
@@ -155,7 +153,7 @@ def log_turn(data):
     if event != "Stop" or not is_result(msg) or row["Session"] != sid:
         return
     out = outcome(msg)
-    with open(os.path.join(ROOT, "ledger.md"), "a", encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "ledger.md"), "a", encoding="utf-8", newline="\n") as f:
         f.write(f"| {now:%Y-%m-%d} | {now:%H:%M} | {row['Task ID']} | {name} | {row['Level']} | - | finished | {out} |\n")
     summary = field(msg, "Summary")[:80] or row["Last task"]
     up = os.path.dirname(row["Path"])
@@ -165,7 +163,7 @@ def log_turn(data):
     set_registry(name, Status=status, Last_task=summary)
     lesson = field(msg, "Lesson candidate")
     if lesson and not re.match(r"^(<|none|n/?a|-|—)", lesson, re.I):
-        with open(os.path.join(ROOT, "knowledge", "inbox.md"), "a", encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "knowledge", "inbox.md"), "a", encoding="utf-8", newline="\n") as f:
             f.write(f"- [ ] {now:%Y-%m-%d} · {name} · {row['Task ID']} · {lesson} "
                     f"(evidence: {task_home(row['Path'], row['Task ID'])}/result.md)\n")
 

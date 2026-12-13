@@ -10,6 +10,7 @@
 - **Usage guard**: `unigent usage --install` makes the status line record Claude Code's `rate_limits` (keeping any status line you had). Dispatch applies the stricter of your set mode and real usage: 80% of the 5-hour or weekly limit is amber, 95% is red.
 - **Git guard hook** in every task session: denies force pushes, delete and `+` refspecs, `--mirror/--all/--tags`, pushes to shared branches (also a bare push from one), `gh pr merge` and `gh repo delete`.
 - **Secret scrubbing** in turn logs, the registry summary and the lessons inbox.
+- Review fixes: usage tap install is idempotent and never calls itself; portable registry locking (Windows has no fcntl); LF-only writes; guard catches bundled flags (-uf), HEAD/@, wrappers (bash -c, timeout, env, subshells, $(...)), case variants, and ignores heredoc bodies; session lists survive folder names with spaces; in-place replies get a time budget (`unigent reply --sent`); Windows-native roots, start and home checks; GNU-compatible mktemp; setup on a machine without ~/.claude.
 - Watchdog tells a session that is idle after its last turn from one that is over budget; results with markdown in the `Status:` line are recognized.
 
 ## 0.1.x

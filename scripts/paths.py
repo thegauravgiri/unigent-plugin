@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Where unigent's code and the owner's private home live (shared by the Python scripts)."""
+import contextlib
 import os
 
 CODE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -28,3 +29,34 @@ def home():
     if not h or not os.path.isfile(os.path.join(h, "registry.md")):
         raise SystemExit("unigent: no home folder set up yet; run /unigent:setup")
     return h
+
+
+@contextlib.contextmanager
+def locked(path):
+    """Exclusive lock on a lock file, on Unix (fcntl) and Windows (msvcrt)."""
+    with open(path, "a+") as f:
+        if os.name == "nt":
+            import msvcrt
+            import time
+            f.seek(0)
+            for _ in range(600):
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                f.seek(0)
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)

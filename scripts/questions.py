@@ -152,7 +152,8 @@ def main():
     ctx = ("Task sessions are waiting for the owner. Before anything else in your reply, show each NEW item to "
            "the owner word for word (with its options), and list the still-waiting ones in one line. Answer only "
            "after the owner does, with their words, never for them: for a [live] session call SendMessage to its "
-           "name with the message 'Reply from the owner (relayed by the orchestrator): <their words, verbatim>'; "
+           "name with the message 'Reply from the owner (relayed by the orchestrator): <their words, verbatim>', then run "
+           "unigent reply --sent <project>; "
            "otherwise run unigent reply <project> \"<their words>\". A permission prompt is approved with "
            "`claude attach <id>`.\n" + "\n".join(parts))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}))

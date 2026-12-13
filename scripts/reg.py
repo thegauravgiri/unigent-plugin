@@ -11,12 +11,11 @@
 Run with `python3 -I`. Writes are locked and atomic, so hooks and scripts can call it concurrently.
 """
 import datetime
-import fcntl
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from paths import home  # noqa: E402
+from paths import home, locked  # noqa: E402
 ROOT = home()
 REG = os.path.join(ROOT, "registry.md")
 LOCK = os.path.join(ROOT, ".registry.lock")
@@ -49,7 +48,7 @@ def save(lines, hi, end, rows):
     out += ["| " + " | ".join(clean(r.get(c, "-")) for c in COLS) + " |" for r in rows]
     text = "\n".join(lines[:hi] + out + lines[end:])
     tmp = REG + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     os.replace(tmp, REG)
 
@@ -70,8 +69,7 @@ def main(argv):
     if len(argv) < 2:
         die(__doc__)
     cmd, args = argv[1], argv[2:]
-    with open(LOCK, "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with locked(LOCK):
         lines, hi, end, rows = load()
         if cmd == "get":
             r = find(rows, args[0]) or die(f"unknown project: {args[0]}")

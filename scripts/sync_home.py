@@ -59,6 +59,12 @@ def main():
     write_if_changed(os.path.join(home, ".unigent", "orchestrator.md"), rules)
     write_if_changed(os.path.join(home, "start"), START, stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
+    gi = os.path.join(home, ".gitignore")
+    lines = read(gi).splitlines()
+    missing = [x for x in (".unigent/", "start") if x not in lines]
+    if os.path.isdir(os.path.join(home, ".git")) and missing:
+        write_if_changed(gi, "\n".join(lines + missing) + "\n")
+
     # 0.1 layout: scripts/ and templates/ were links into the plugin cache or a checkout
     for d in ("scripts", "templates"):
         p = os.path.join(home, d)
