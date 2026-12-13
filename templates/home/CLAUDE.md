@@ -1,6 +1,6 @@
 # unigent home
 
-@templates/orchestrator.md
+@.unigent/orchestrator.md
 
 ## Owner notes
 Add your own standing instructions for the orchestrator here. Keep client data out of this file.

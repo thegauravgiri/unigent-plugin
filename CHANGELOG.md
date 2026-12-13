@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.2.0
+
+- **One `unigent` command** on the Bash tool's PATH (the plugin's `bin/`), used by the orchestrator, the slash commands and the docs. No more `scripts/` links in the home folder.
+- **Cross-platform**: macOS, Linux, WSL and Windows with Git for Windows. Python is found as `python3`, `python` or `py -3`; desktop notifications use osascript, notify-send or a PowerShell balloon; paths are stored in a form bash and Python both read (`C:/Users/...` on Windows) and compared case-insensitively there; LF line endings are pinned in `.gitattributes`.
+- **Home sync instead of symlinks**: a SessionStart hook copies the orchestrator rules into `<home>/.unigent/`, writes `<home>/start`, merges new permission rules, and migrates 0.1 homes.
+- **Questions without dialogs**: task sessions cannot use AskUserQuestion; they end their turn with `Status: needs input` and a `Question:` block. `unigent reply` continues the session in place (same ID) instead of stopping and copying it.
+- **Native finish notices**: after dispatching, the orchestrator subscribes with `SendMessage(notify_when_idle)`; the polling watcher is the fallback.
+- **Usage guard**: `unigent usage --install` makes the status line record Claude Code's `rate_limits` (keeping any status line you had). Dispatch applies the stricter of your set mode and real usage: 80% of the 5-hour or weekly limit is amber, 95% is red.
+- **Git guard hook** in every task session: denies force pushes, delete and `+` refspecs, `--mirror/--all/--tags`, pushes to shared branches (also a bare push from one), `gh pr merge` and `gh repo delete`.
+- **Secret scrubbing** in turn logs, the registry summary and the lessons inbox.
+- Watchdog tells a session that is idle after its last turn from one that is over budget; results with markdown in the `Status:` line are recognized.
+
+## 0.1.x
+
+First plugin release: orchestrator rules, dispatch with escalation levels and caps, registry and ledger, hooks, role subagents, onboarding with dormant projects and multi-repo workspaces, push on request, dev mode.

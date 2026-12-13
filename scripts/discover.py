@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from paths import home, CODE  # noqa: E402
+from paths import home, CODE, canon  # noqa: E402
 ROOT = home()
 import reg  # noqa: E402
 
@@ -98,14 +98,14 @@ def slug(s):
 def main():
     as_json, include_all = "--json" in sys.argv, "--all" in sys.argv
     _, _, _, rows = reg.load()
-    registered = {os.path.realpath(r["Path"]): r["Project"] for r in rows}
+    registered = {canon(r["Path"]): r["Project"] for r in rows}
     paths = scan()
     base_count = {}
     for p in paths:
         base_count[slug(os.path.basename(p))] = base_count.get(slug(os.path.basename(p)), 0) + 1
     out = []
     for p in paths:
-        rp = os.path.realpath(p)
+        rp = canon(p)
         if rp in registered and not include_all:
             continue
         b = slug(os.path.basename(p))

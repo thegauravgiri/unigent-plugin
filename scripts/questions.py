@@ -14,11 +14,12 @@ Run with `python3 -I`.
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from paths import home  # noqa: E402
+from paths import home, inside  # noqa: E402
 try:
     ROOT = home()
 except SystemExit:
@@ -82,7 +83,7 @@ def pending(path):
             return "question", t["id"], "\n".join(lines)
         detail = inp.get("command") or inp.get("file_path") or json.dumps(inp)[:200]
         return "permission", t["id"], f"wants to run {t.get('name')}: {detail}"
-    return "message", last_key, last_text.strip()[-1500:]
+    return "message", last_key, last_text.strip()[-8000:]
 
 
 def waiting():
@@ -102,10 +103,18 @@ def waiting():
         if not path:
             continue
         kind, key, text = pending(path)
-        if state == "done" and kind == "message":
-            continue  # finished normally: that is a result, not a question
+        if kind == "message":
+            status = re.search(r"^[ \t>*_-]*Status[*_]*\s*:[*_`\s]*(needs[ -]input|blocked)", text, re.M | re.I)
+            if not status:
+                if state == "done":
+                    continue  # finished normally: that is a result, not a question
+            kind = "question"
+            q = re.search(r"^[ \t>*_-]*Question[*_]*\s*:[*_]*\s*([\s\S]*?)(?=^[ \t>*_-]*(?:Lesson candidate|Next step|Evidence|Files changed|Branch)[*_]*\s*:|\Z)",
+                          text, re.M | re.I)
+            text = (q.group(1).strip() if q else text)[:3000]
+        live = bool(s.get("pid")) and s.get("status") == "idle"
         out.append({"project": row["Project"], "id": s["id"], "task": row["Task ID"], "kind": kind,
-                    "key": f"{s['id']}:{key}", "text": text})
+                    "key": f"{s['id']}:{key}", "text": text, "name": s.get("name", ""), "live": live})
     return out
 
 
@@ -115,8 +124,7 @@ def main():
             cwd = json.load(sys.stdin).get("cwd") or os.getcwd()
         except ValueError:
             cwd = os.getcwd()
-        root = os.path.realpath(ROOT)
-        if not (os.path.realpath(cwd) == root or os.path.realpath(cwd).startswith(root + os.sep)):
+        if not inside(cwd, ROOT):
             return  # only the orchestrator session gets task questions
     items = waiting()
     if "--hook" not in sys.argv:
@@ -124,7 +132,8 @@ def main():
             print("No session is waiting for you.")
         for x in items:
             label = {"question": "asks", "permission": "needs permission", "message": "is waiting"}[x["kind"]]
-            print(f"## {x['project']} (session {x['id']}, task {x['task']}) {label}:\n{x['text']}\n")
+            how = (f"answer: SendMessage to {x['name']}" if x["live"] else f"answer: unigent reply {x['project']} \"<answer>\"")
+            print(f"## {x['project']} (session {x['id']}, task {x['task']}) {label} [{how}]:\n{x['text']}\n")
         return
     if not items:
         return
@@ -134,16 +143,18 @@ def main():
         if x["key"] in seen:
             parts.append(f"- Still waiting: {x['project']} (session {x['id']}).")
         else:
-            parts.append(f"- NEW from {x['project']} (session {x['id']}, task {x['task']}), {x['kind']}:\n{x['text']}")
+            tag = f" [live: {x['name']}]" if x["live"] else ""
+            parts.append(f"- NEW from {x['project']} (session {x['id']}, task {x['task']}){tag}, {x['kind']}:\n{x['text']}")
             seen.add(x["key"])
     os.makedirs(os.path.dirname(SEEN), exist_ok=True)
     with open(SEEN, "w") as f:
         f.write("\n".join(sorted(seen)))
     ctx = ("Task sessions are waiting for the owner. Before anything else in your reply, show each NEW item to "
-           "the owner word for word (with its options), and list the still-waiting ones in one line. "
-           "To answer, run scripts/reply.sh <project> \"<the owner's answer, verbatim>\" only after the owner "
-           "answers; never answer for them. A permission request is approved with `claude attach <id>`.\n"
-           + "\n".join(parts))
+           "the owner word for word (with its options), and list the still-waiting ones in one line. Answer only "
+           "after the owner does, with their words, never for them: for a [live] session call SendMessage to its "
+           "name with the message 'Reply from the owner (relayed by the orchestrator): <their words, verbatim>'; "
+           "otherwise run unigent reply <project> \"<their words>\". A permission prompt is approved with "
+           "`claude attach <id>`.\n" + "\n".join(parts))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}))
 
 

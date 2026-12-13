@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# unigent <command> [args]: one entry point for every unigent script. Claude Code puts the plugin's bin/
+# folder on the Bash tool's PATH, so the orchestrator runs `unigent status` on macOS, Linux, WSL and
+# Windows (Git Bash) alike. From a terminal, run it by its full path or add an alias (see `unigent help`).
+set -euo pipefail
+CODE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && cd .. && pwd)"
+S="$CODE/scripts"
+. "$S/py.sh"
+cmd=${1:-help}; [ $# -gt 0 ] && shift
+case "$cmd" in
+  status|dispatch|onboard|cleanup|push|reply|setup|start|sync-groups|dev-mode|watchdog|usage)
+    exec bash "$S/$cmd.sh" "$@" ;;
+  discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
+  reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;
+  questions)  exec $UNIGENT_PY -I "$S/questions.py" "$@" ;;
+  home)       exec $UNIGENT_PY -I "$S/hooks/hook.py" home "$@" ;;
+  sync)       exec $UNIGENT_PY -I "$S/hooks/hook.py" sync "$@" ;;
+  template)   f="$CODE/templates/${1:?usage: unigent template <task-brief|task-result|handoff|bootstrap-brief>}.md"
+              [ -f "$f" ] || { echo "unigent: no template $1" >&2; exit 1; }; cat "$f" ;;
+  version)    sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$CODE/.claude-plugin/plugin.json" ;;
+  path)       echo "$CODE" ;;
+  help|-h|--help)
+    cat <<'HELP'
+unigent: route work to background Claude Code sessions, one per project.
+
+  unigent status                         every project's state, usage, queue
+  unigent dispatch <project> <L0-L3> <brief> [--resume] [--approved] [--bootstrap] [--dry-run]
+  unigent questions                      what waiting sessions are asking
+  unigent reply <project> "<answer>"     continue a waiting session with your words
+  unigent push <project> [branch] [--dry-run]
+  unigent onboard ... | discover | cleanup [project] [--dry-run]
+  unigent usage [--json]                 5-hour and weekly usage, and the mode it implies
+  unigent reg get|set|list|rm ...        registry rows
+  unigent home <project>                 folder of the project's latest task
+  unigent template <name>                print a brief or result template
+  unigent setup [home] [--roots <dir>]   one-time setup;  unigent start [--new]  open the orchestrator
+  unigent dev-mode on|off|status         run the local plugin checkout instead of the published one
+  unigent version | path
+
+In a terminal, alias it once:  alias unigent="$(unigent path)/bin/unigent"  (run from Claude Code to print it)
+HELP
+    ;;
+  *) echo "unigent: unknown command '$cmd' (try: unigent help)" >&2; exit 2 ;;
+esac

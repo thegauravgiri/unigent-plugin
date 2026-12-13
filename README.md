@@ -8,16 +8,18 @@ you ──▶ unigent (orchestrator) ──▶ project-a session   (background, 
                                └─▶ project-c           (idle, ready)
 ```
 
-Requires Claude Code with background sessions (`claude --bg`), git and python3. Built and tested on macOS.
+Requires Claude Code with background sessions (`claude --bg`, agent view), git, and Python 3.8+. Works on macOS, Linux, WSL and Windows (with Git for Windows, whose Git Bash runs the scripts and hooks).
+
+**What it adds to Claude Code's own agent view.** Agent view lists and steers background sessions. unigent is the layer that decides *which* session, *how much* it may spend, and *what it may never do*: one conversation across all your projects, cost levels tied to your real usage limits, client isolation, guard rails enforced by hooks, and task records that travel with the repo.
 
 ## Why you might want it
 
 - **You stay free.** Ask for a change in project A, then keep chatting about project B. Work runs in the background; you get a notification and a short report when it lands.
 - **Every project keeps its own brain.** Each session runs in the project's folder with that project's `CLAUDE.md`, tools and settings. Nothing leaks from one client's project into another's.
 - **Work never lands on your branch by surprise.** In a git repo every task runs in its own worktree on its own branch. You review and merge; your working copy is untouched.
-- **Nothing leaves your machine unless you say so.** Sessions never push, deploy or delete on their own. When you say "push it", unigent shows you the branch, remote and commits first, never force-pushes, and refuses shared branches such as `main` or `dev`.
-- **It spends tokens like they are yours.** Each request gets the cheapest level that can do it, with caps and time budgets enforced by scripts rather than good intentions.
-- **Questions find you.** When a background session needs a decision, it appears in your orchestrator conversation word for word, with its options. You answer there; your words are passed on unchanged.
+- **Nothing leaves your machine unless you say so.** Sessions never push, deploy or delete on their own. When you say "push it", unigent shows you the branch, remote and commits first. A hook in every task session blocks force pushes and pushes to shared branches such as `main` or `dev`, so this holds even if a model ignores its instructions.
+- **It spends tokens like they are yours.** Each request gets the cheapest level that can do it, with caps and time budgets enforced by scripts rather than good intentions. With the usage guard on, it reads your real 5-hour and weekly limits and slows down on its own at 80% and stops starting new work at 95%.
+- **Questions find you.** A background session that needs a decision ends its turn with the question and its options; you get a desktop notification and the question appears in your orchestrator conversation word for word. You answer there; your words are passed on unchanged and the session continues where it stopped.
 - **Context survives a new laptop.** Briefs, plans, results and handoffs are committed with the work in each repo (`.agent/tasks/<id>/`), so a fresh clone, a teammate or another tool can pick up where a task stopped.
 
 ## Features
@@ -27,6 +29,7 @@ Requires Claude Code with background sessions (`claude --bg`), git and python3. 
 - Resumes a task's own session if it was active within the hour; otherwise starts fresh from the task's handoff, so long-dead conversations never bloat new work.
 - Ledger of every event (dispatched, finished, replied, pushed, stopped), with counts and times only, no content.
 - A watchdog stops a session that keeps working past its time budget. Waiting for you never counts against the budget.
+- The orchestrator asks Claude Code to tell it when a session goes idle (native cross-session messaging), so it reports results without polling.
 
 ### Escalation ladder (cost control)
 | Level | What runs | Used for | Budget |
@@ -38,7 +41,7 @@ Requires Claude Code with background sessions (`claude --bg`), git and python3. 
 
 Role subagents ship with the plugin: `unigent:researcher` (read-only, sourced briefs), `unigent:verifier` (checks the result against the brief, including a negative test), `unigent:builder` (writes in its own worktree) and `unigent:designer` (UI and structure options). Subagents cannot spawn more subagents.
 
-**Usage modes** you set from your plan's usage: green (everything, L3 with approval), amber (L0 and L1 only, one at a time), red (queue new work), freeze (dispatch nothing). Caps: 2 working sessions at once, 1 at L3, about 6 tasks a day at L1 and above.
+**Usage modes**: green (everything, L3 with approval), amber (L0 and L1 only, one at a time), red (queue new work), freeze (dispatch nothing). You set one; with the usage guard on (`unigent usage --install`, which keeps any status line you already have), your real 5-hour and weekly usage can make it stricter, never looser: 80% means amber, 95% means red. Caps: 2 working sessions at once (sessions waiting for you do not count), 1 at L3, about 6 tasks a day at L1 and above.
 
 ### Onboarding your projects
 - Scans your projects folder and shows each candidate's last commit, whether it is a git repo, whether it has rules (`CLAUDE.md` or `AGENTS.md`), and whether Claude Code trusts it.
@@ -48,6 +51,11 @@ Role subagents ship with the plugin: `unigent:researcher` (read-only, sourced br
 
 ### Knowledge that accumulates, under review
 Each result can carry a "lesson candidate". These collect in an inbox you review weekly; only what you promote becomes a pattern that later briefs hand to sessions. Agents never write to shared knowledge themselves.
+
+### Guard rails
+- A PreToolUse hook in every task session denies force pushes, `+ref` and delete refspecs, `--mirror`/`--all`/`--tags`, pushes to `main`, `master`, `dev`, `develop`, `staging`, `production` and `release*`, a bare `git push` from those branches, and `gh pr merge` / `gh repo delete`.
+- Task sessions cannot open question dialogs nobody would see, cannot spawn general-purpose agents, and hold messages from other sessions.
+- Credential-shaped strings (GitHub, OpenAI-style, Slack, AWS and Google keys, JWTs, private keys, `password=`/`token=` values) are masked before anything is written to logs, the registry or the lessons inbox.
 
 ### Hygiene
 - Finished sessions, merged worktrees and merged task branches are cleaned up automatically, but only unigent's own. Never your sessions, never unmerged work.
@@ -62,11 +70,13 @@ Each result can carry a "lesson candidate". These collect in an inbox you review
 /unigent:setup            # creates ~/unigent (or pass a folder) and links it to the plugin
 ```
 
-Then open the orchestrator with `~/unigent/scripts/start.sh`, accept the trust prompt, and run `/unigent:onboard`. For each project, run `claude` in its folder once and accept the trust prompt; only you can grant that.
+Then open the orchestrator with `~/unigent/start` (or `cd ~/unigent && claude`), accept the trust prompt, and run `/unigent:onboard`. For each project, run `claude` in its folder once and accept the trust prompt; only you can grant that. Optional: `unigent usage --install` turns on the usage guard.
+
+Windows: install Git for Windows first (Claude Code uses its Git Bash for the Bash tool and hooks) and Python 3.8+ (`python`, `python3` or the `py` launcher all work). WSL works like Linux.
 
 ## Everyday use
 
-Talk to the orchestrator in plain words ("fix the failing login test in api", "push api", "what's running?"), or use the commands:
+Talk to the orchestrator in plain words ("fix the failing login test in api", "push api", "what's running?"), or use the slash commands. Inside Claude Code every step is also a `unigent <command>` on the Bash tool's PATH (`unigent help`).
 
 | Command | Does |
 | --- | --- |
@@ -82,7 +92,7 @@ Talk to the orchestrator in plain words ("fix the failing login test in api", "p
 ## How it is split
 
 - **This plugin (public):** scripts, hooks, role subagents, templates, the orchestrator's rules (`templates/orchestrator.md`) and the commands. No data.
-- **Your home folder (private):** `registry.md`, `ledger.md`, `briefs/`, `knowledge/`, `groups/`, `history/`. It holds project names and paths, so keep it in a private repo if you version it. Its `scripts/` and `templates/` are links into the installed plugin, refreshed at every session start, so plugin updates reach you without copying anything.
+- **Your home folder (private):** `registry.md`, `ledger.md`, `briefs/`, `knowledge/`, `groups/`, `history/`. It holds project names and paths, so keep it in a private repo if you version it. At every session start the plugin copies its current rules into the home's `.unigent/` (no links, so it works the same on Windows), so plugin updates reach you on their own.
 
 ## Other tools: Antigravity, Codex and friends
 
@@ -98,11 +108,11 @@ Test a change before publishing it:
 
 ```
 cd ~/Developer/unigent-plugin          # your local checkout
-scripts/dev-mode.sh on                 # Claude Code now runs this checkout, unpushed edits included
+bin/unigent dev-mode on                # Claude Code now runs this checkout, unpushed edits included
 # edit, restart the orchestrator, try a small task on a sandbox project
-scripts/dev-mode.sh off                # back to the published GitHub version
+bin/unigent dev-mode off               # back to the published GitHub version
 ```
 
-To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `scripts/dev-mode.sh status` shows which copy is active.
+To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `unigent dev-mode status` shows which copy is active.
 
 Design and rationale: `docs/spec.md`.

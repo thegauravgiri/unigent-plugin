@@ -50,11 +50,11 @@ if [ $BOOTSTRAP = 1 ]; then
   fi
   SLUG=${SLUG:-bootstrap-claude-md}
 elif [ "$PROJ_STATUS" = dormant ]; then
-  die "$PROJECT is dormant. Prepare it first: scripts/onboard.sh --activate $PROJECT (or, with no CLAUDE.md yet, dispatch with --bootstrap and brief '-')"
+  die "$PROJECT is dormant. Prepare it first: unigent onboard --activate $PROJECT (or, with no CLAUDE.md yet, dispatch with --bootstrap and brief '-')"
 fi
 [ -f "$BRIEF" ] || die "brief not found: $BRIEF"
 BRIEF=$(cd "$(dirname "$BRIEF")" && pwd)/$(basename "$BRIEF")
-PROJ_PATH=$(reg get "$PROJECT" Path) || die "unknown project '$PROJECT'. Onboard it first (scripts/onboard.sh), after the owner confirms the path."
+PROJ_PATH=$(reg get "$PROJECT" Path) || die "unknown project '$PROJECT'. Onboard it first (unigent onboard), after the owner confirms the path."
 GROUP=$(reg get "$PROJECT" Group)
 
 queue() { # queue <reason>
@@ -66,9 +66,16 @@ queue() { # queue <reason>
   exit 2
 }
 
-# 1. Usage mode (owner sets it from /usage).
+# 1. Usage mode: the owner's setting, made stricter by real usage when the status line records it
+#    (5-hour or weekly window at 80% -> amber, 95% -> red). Work in flight is never stopped by this.
 MODE=$(tr -d '[:space:]' < "$UNIGENT/usage-mode" 2>/dev/null || true)
 case "$MODE" in green|amber|red|freeze) ;; *) die "usage-mode is '$MODE'; set it to green, amber, red or freeze" ;; esac
+REAL=$(pyx -I "$CODE/scripts/usage.py" --mode 2>/dev/null || echo unknown)
+rank() { case "$1" in green) echo 0 ;; amber) echo 1 ;; red) echo 2 ;; freeze) echo 3 ;; *) echo -1 ;; esac; }
+if [ "$(rank "$REAL")" -gt "$(rank "$MODE")" ]; then
+  echo "note: real usage implies $REAL ($(pyx -I "$CODE/scripts/usage.py" | sed 's/^usage: //')); using it over the set mode $MODE"
+  MODE=$REAL
+fi
 case "$MODE:$LEVEL" in
   green:*|amber:L0|amber:L1) ;;
   *) queue "usage mode $MODE does not allow $LEVEL" ;;
@@ -99,7 +106,7 @@ fi
 if [ $BOOTSTRAP = 0 ]; then has_rules "$PROJ_PATH" || die "no CLAUDE.md or AGENTS.md in $PROJ_PATH (or its workspace folder)"; fi
 case "$(cd "$PROJ_PATH" && pwd -P)/" in "$(cd "$UNIGENT" && pwd -P)"/*) die "project is inside unigent; it would inherit the orchestrator's CLAUDE.md" ;; esac
 NESTED=$(nested_repos "$PROJ_PATH")
-[ -z "$NESTED" ] || die "$PROJECT is a folder holding git repos ($(printf '%s' "$NESTED" | xargs -n1 basename | paste -sd, -)); a session would edit them in place with no branch or commit. Register each repo as its own project: scripts/onboard.sh --split $PROJECT"
+[ -z "$NESTED" ] || die "$PROJECT is a folder holding git repos ($(printf '%s' "$NESTED" | xargs -n1 basename | paste -sd, -)); a session would edit them in place with no branch or commit. Register each repo as its own project: unigent onboard --split $PROJECT"
 is_trusted "$PROJ_PATH" || die "$PROJECT is not trusted by Claude Code yet. The owner runs \`claude\` in $PROJ_PATH once and accepts the trust prompt."
 
 # 5. Task folder.
@@ -110,8 +117,9 @@ if [ $RESUME = 1 ]; then
   case "$(state_of "$SHORT")" in
     working) die "session $SHORT is still working; resume it once it has finished or is waiting" ;;
   esac
-  STOP_FIRST=1   # a waiting or idle session is stopped before resuming, else --resume starts a copy and the
-                 # original stays listed as blocked, holding a concurrency slot
+  # A session still holding a dialog open (blocked) is stopped first, else --resume starts a copy and the
+  # original stays listed, holding a slot. An exited one (done, stopped) resumes in place under its own ID.
+  if [ "$(state_of "$SHORT")" = blocked ]; then STOP_FIRST=1; fi
   if [ $FORCE_RESUME = 0 ]; then
     T=$(find "$HOME/.claude/projects" -name "$SID.jsonl" -mmin -60 2>/dev/null | head -1)
     [ -n "$T" ] || die "session $SHORT was idle for over 60 minutes; start fresh from the task folder (handoff.md) or use --force-resume"
@@ -148,7 +156,8 @@ Task folder (brief and context): $TASK_DIR
 3. Workspace: $WORKSPACE
 4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing.
 5. Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as 'Reply from the owner' counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking.
-6. When you finish or get blocked, write result.md and handoff.md in $FILES_AT, following the formats in $TASK_DIR/context/, then end with the task result as your final message.
+6. When you finish or get blocked, write files named exactly result.md and handoff.md in $FILES_AT, following result-format.md and handoff-format.md in $TASK_DIR/context/, then end with the task result as your final message.
+6b. Nobody watches this session's terminal, so never use AskUserQuestion. When you need the owner (a decision, missing access, an ambiguity), save your work and task files, then end your turn with the task result with 'Status: needs input' and a 'Question:' block: the question, then one line per option as '- <label>: <what it means>'. The owner's answer arrives as your next message, beginning 'Reply from the owner'.
 7. Put any reusable lesson on the 'Lesson candidate:' line; do not edit files under $UNIGENT yourself.
 8. Commit messages carry no AI attribution: no Co-Authored-By trailer and no generated-by footer.
 No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY."
@@ -171,11 +180,11 @@ mkdir -p "$TASK_DIR/context"
 cp "$BRIEF" "$TASK_DIR/$BRIEF_NAME"
 # Context is copied into the task folder rather than shared with --add-dir: a background session refuses an
 # added folder whose repository is not trusted (T5), and copies are readable by Antigravity too.
-cp "$CODE/templates/task-result.md" "$CODE/templates/handoff.md" "$TASK_DIR/context/"
+cp "$CODE/templates/task-result.md" "$TASK_DIR/context/result-format.md"; cp "$CODE/templates/handoff.md" "$TASK_DIR/context/handoff-format.md"
 find "$UNIGENT/knowledge/patterns" -maxdepth 1 -name '*.md' -exec cp {} "$TASK_DIR/context/" \;
 if [ "$GROUP" != "-" ] && [ -d "$UNIGENT/groups/$GROUP/notes" ]; then cp -R "$UNIGENT/groups/$GROUP/notes" "$TASK_DIR/context/group-notes"; fi
 
-if [ "${STOP_FIRST:-0}" = 1 ] && [ "$(state_of "$SHORT")" != stopped ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
+if [ "${STOP_FIRST:-0}" = 1 ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
 OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; if [ $RESUME = 0 ]; then rm -rf "$TASK_DIR"; fi; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"; die "claude --bg failed"; }
 SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
 [ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }

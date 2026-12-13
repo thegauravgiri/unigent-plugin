@@ -23,7 +23,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-from paths import home  # noqa: E402
+from paths import home, canon, inside  # noqa: E402
+from notify import notify as _notify  # noqa: E402
 try:
     ROOT = home()
 except SystemExit:  # unigent not set up on this machine: hooks do nothing
@@ -34,17 +35,30 @@ MAX_LOG = 4000
 
 
 def project_for(cwd):
-    cwd = os.path.realpath(cwd)
-    root = os.path.realpath(ROOT)
-    if cwd == root or cwd.startswith(root + os.sep):
+    if inside(cwd, ROOT):
         return "_orchestrator", None
     _, _, _, rows = reg.load()
     best = None
     for r in rows:
-        p = os.path.realpath(r["Path"])
-        if (cwd == p or cwd.startswith(p + os.sep)) and (best is None or len(p) > len(os.path.realpath(best["Path"]))):
+        if inside(cwd, r["Path"]) and (best is None or len(canon(r["Path"])) > len(canon(best["Path"]))):
             best = r
     return (best["Project"], best) if best else (None, None)
+
+
+SECRET = re.compile(
+    r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}"
+    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+    r"|(?i:(?:password|passwd|secret|api[_-]?key|token|client[_-]?secret)\s*[:=]\s*)[\"']?[^\s\"']{8,})")
+
+
+def scrub(text):
+    """Mask credential-shaped strings before anything is written to logs, the registry or the inbox."""
+    def mask(m):
+        s = m.group(0)
+        k = re.match(r"(?i)(password|passwd|secret|api[_-]?key|token|client[_-]?secret)\s*[:=]\s*", s)
+        return (k.group(0) if k else "") + "[REDACTED]"
+    return SECRET.sub(mask, text or "")
 
 
 def field(text, name):
@@ -79,6 +93,7 @@ def set_registry(name, **cols):
 
 
 TASK_FILES = ("plan.md", "research.md", "verify.md", "design.md", "result.md", "handoff.md")
+ALIASES = {"result.md": ("task-result.md", "result-format.md"), "handoff.md": ("handoff-format.md",)}
 
 
 def task_home(path, tid):
@@ -112,6 +127,8 @@ def sync_task(row):
         os.makedirs(home, exist_ok=True)
         for name in TASK_FILES:
             a, b = os.path.join(src, name), os.path.join(home, name)
+            if not os.path.isfile(a) and name in ALIASES:  # a session that named it after the template
+                a = next((os.path.join(src, x) for x in ALIASES[name] if os.path.isfile(os.path.join(src, x))), a)
             if os.path.isfile(a) and (not os.path.isfile(b) or os.path.getmtime(a) > os.path.getmtime(b)):
                 shutil.copy2(a, b)
         if wt:
@@ -123,7 +140,7 @@ def log_turn(data):
     name, row = project_for(data.get("cwd") or os.getcwd())
     if not row:
         return
-    msg = (data.get("last_assistant_message") or "").strip()
+    msg = scrub((data.get("last_assistant_message") or "").strip())
     event = data.get("hook_event_name", "Stop")
     sid = (data.get("session_id") or "")[:8]
     now = datetime.datetime.now()
@@ -175,8 +192,7 @@ def notify(data):
             waiting(data)
         return
     text = f"{name}: task {outcome(msg)}".replace('"', "")
-    subprocess.run(["osascript", "-e", f'display notification "{text}" with title "unigent"'],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    _notify("unigent", text)
 
 
 def waiting(data):
@@ -186,8 +202,7 @@ def waiting(data):
         return
     set_registry(name, Status="needs-input")
     text = f"{name} is waiting for you. Answer it in the unigent session.".replace('"', "")
-    subprocess.run(["osascript", "-e", f'display notification "{text}" with title "unigent"'],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    _notify("unigent", text)
 
 
 def main():

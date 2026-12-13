@@ -4,7 +4,7 @@
 #   on      this local checkout, including unpushed edits (to test a change before publishing it)
 #   off     the published version on GitHub (normal use)
 #   status  which one is active
-# Re-points the unigent home's scripts/ and templates/ links at once. Run it when no task is working;
+# Copies the switched rules into the unigent home at once. Run it when no task is working;
 # restart the orchestrator session afterwards so it loads the switched plugin.
 set -euo pipefail
 export UNIGENT_SETUP=1
@@ -13,7 +13,7 @@ GITHUB=thegauravgiri/unigent-plugin
 CHECKOUT="$CODE"   # this script's own repo; run it from the local checkout for "on"
 
 current() {
-  python3 -I -c 'import json,os
+  pyx -I -c 'import json,os
 d=json.load(open(os.path.expanduser("~/.claude/settings.json")))
 s=d.get("extraKnownMarketplaces",{}).get("unigent",{}).get("source",{})
 print(s.get("path") or s.get("repo") or s.get("url") or "none")'
@@ -25,17 +25,9 @@ switch() {   # <marketplace source>
   claude plugin marketplace remove unigent >/dev/null 2>&1 || true
   claude plugin marketplace add "$1" >/dev/null
   claude plugin install unigent@unigent >/dev/null
-  local root
-  if [ -d "$1/.claude-plugin" ]; then
-    root="$1"   # a local marketplace is installed from a copy; link the home to the live checkout instead
-  else
-    root=$(ls -d "$HOME"/.claude/plugins/cache/unigent/unigent/*/ | sort -V | tail -1); root=${root%/}
-  fi
-  if [ -n "$UNIGENT" ] && [ -f "$UNIGENT/registry.md" ]; then
-    for d in scripts templates; do ln -sfn "$root/$d" "$UNIGENT/$d"; done
-  fi
-  echo "unigent plugin now from: $(current)   (home links -> $root)"
-  echo "restart the orchestrator session (scripts/start.sh) to load it"
+  pyx -I "$CODE/scripts/sync_home.py"   # copies the rules from the switched copy into the home
+  echo "unigent plugin now from: $(current)   (rules from $(cat "$HOME/.config/unigent/code" 2>/dev/null))"
+  echo "restart the orchestrator session (./start in the home folder) to load it"
 }
 
 case "${1:-status}" in
@@ -49,6 +41,6 @@ case "${1:-status}" in
     switch "$GITHUB" ;;
   status)
     echo "unigent plugin from: $(current)"
-    [ -z "$UNIGENT" ] || echo "home links -> $(readlink "$UNIGENT/scripts" 2>/dev/null || echo none)" ;;
+    echo "rules and scripts from: $(cat "$HOME/.config/unigent/code" 2>/dev/null || echo unknown)" ;;
   *) die "usage: dev-mode.sh on|off|status" ;;
 esac

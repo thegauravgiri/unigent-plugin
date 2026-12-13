@@ -27,7 +27,7 @@ sync_project() { # sync_project <name> <path> <group>
     fi
   done
   if [ -f "$p/AGENTS.md" ] && [ -f "$src/CLAUDE.md" ]; then
-    python3 -I - "$p/AGENTS.md" "$src/CLAUDE.md" "$g" <<'PY'
+    pyx -I - "$p/AGENTS.md" "$src/CLAUDE.md" "$g" <<'PY'
 import re, sys
 agents, rules, g = sys.argv[1:]
 a, r = open(agents).read(), open(rules).read().strip()

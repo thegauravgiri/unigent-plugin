@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # reply.sh <project> "<answer>"
-# Passes the owner's answer, verbatim, to the project's waiting session and lets it continue in the
-# background. A waiting background session cannot take a message while its process runs, so it is stopped
-# (its conversation is kept) and resumed with the answer as the next message. The resumed session gets a
-# new short ID, which is recorded; a fresh watchdog covers it. Use only with the owner's own words.
+# Passes the owner's answer, verbatim, to the project's waiting session, which continues in the background
+# from its saved conversation (same session ID where Claude Code allows; a new ID is recorded if not).
+# A fresh watchdog covers it. Use only with the owner's own words.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 [ $# -eq 2 ] || die 'usage: reply.sh <project> "<answer>"'
@@ -20,7 +19,24 @@ esac
 SID=$(full_session_id "$SHORT"); [ -n "$SID" ] || die "cannot resolve session $SHORT"
 read -r MODEL EFFORT BUDGET < <(level_defaults "$LEVEL") || die "registry level for $PROJECT is '$LEVEL'"
 
-if [ "$STATE" != stopped ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
+# A waiting session whose process is still alive is answered in place with SendMessage by the orchestrator
+# (no restart, same ID, warm cache): print what to send and exit 3. --restart forces the resume path.
+LIVE=$(agents_json --all | pyx -I -c '
+import json, sys
+for s in json.load(sys.stdin):
+    if s.get("id") == sys.argv[1]:
+        print(s.get("name", "") if s.get("pid") and s.get("status") == "idle" else ""); break' "$SHORT")
+if [ -n "$LIVE" ] && [ "${UNIGENT_REPLY_RESTART:-0}" != 1 ]; then
+  echo "live: answer in place with SendMessage"
+  echo "  to: $LIVE"
+  echo "  message: Reply from the owner (relayed by the orchestrator): $ANSWER"
+  echo "(or rerun with UNIGENT_REPLY_RESTART=1 to stop and resume it instead)"
+  exit 3
+fi
+
+# A session that ended its turn with a question has exited (state done): `--resume <id> --bg` continues it
+# under the same ID. One still holding a dialog open (blocked) is stopped first, or resume would fork a copy.
+if [ "$STATE" = blocked ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
 session_args "$LEVEL"
 MSG="Reply from the owner (relayed by the orchestrator) to your last question or request:
 
@@ -30,7 +46,7 @@ Continue the task under the same brief and rules."
 OUT=$(cd "$P" && claude --resume "$SID" --bg --model "$MODEL" --effort "$EFFORT" --name "$PROJECT-$TASK_ID-$LEVEL" "${SESSION_ARGS[@]}" -- "$MSG" 2>&1) \
   || { echo "$OUT" >&2; die "could not resume $SHORT"; }
 NEW=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
-[ -n "$NEW" ] || { echo "$OUT" >&2; die "could not read the new session id"; }
+[ -n "$NEW" ] || NEW=$SHORT
 
 reg set "$PROJECT" Status=working "Session=$NEW"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" replied "$SHORT->$NEW"

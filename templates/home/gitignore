@@ -3,8 +3,8 @@ projects/*/log.md
 usage-mode
 queue.md
 briefs/
-scripts
-templates
+.unigent/
+start
 .env
 .env.*
 *.local.*

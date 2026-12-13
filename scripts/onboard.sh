@@ -28,7 +28,7 @@ ensure_ignored() { # ensure_ignored <path> <add:0|1>: optional, cosmetic. Hides 
   local p=$1 ex rel line
   [ "$2" = 1 ] || return 0
   git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
-  rel=$(python3 -I -c 'import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$(cd "$p" && pwd -P)" "$(cd "$(git -C "$p" rev-parse --show-toplevel)" && pwd -P)")
+  rel=$(pyx -I -c 'import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$(cd "$p" && pwd -P)" "$(cd "$(git -C "$p" rev-parse --show-toplevel)" && pwd -P)")
   line="/"; if [ "$rel" != "." ]; then line="/$rel/"; fi
   ex=$(exclude_file "$p"); mkdir -p "$(dirname "$ex")"; touch "$ex"
   grep -qxF "# unigent" "$ex" || echo "# unigent" >> "$ex"
@@ -46,7 +46,7 @@ wire_group() { # wire_group <project>: import the group's rules via CLAUDE.local
   import="@$UNIGENT/groups/$g/CLAUDE.md"
   touch "$p/CLAUDE.local.md"
   # one group only: drop any other unigent group import first
-  python3 -I - "$p/CLAUDE.local.md" "$import" <<'PY'
+  pyx -I - "$p/CLAUDE.local.md" "$import" <<'PY'
 import sys
 f, imp = sys.argv[1], sys.argv[2]
 lines = [l for l in open(f).read().splitlines() if not (l.startswith("@") and "/unigent/groups/" in l)]
@@ -60,7 +60,7 @@ PY
 register() { # register <name> <path> <group> <tool> <gi> <dormant>
   local name=$1 p=$2 group=$3 tool=$4 gi=$5 dormant=$6 status=idle
   [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "project name '$name': lowercase letters, digits and dashes"
-  p=$(cd "$p" 2>/dev/null && pwd -P) || die "path does not exist: $2"
+  p=$(native_path "$p") || die "path does not exist: $2"
   case "$p/" in "$(cd "$UNIGENT" && pwd -P)"/*) die "keep projects outside unigent: it would load the orchestrator's CLAUDE.md" ;; esac
   [ -z "$group" ] || [ -d "$UNIGENT/groups/$group" ] || die "group '$group' does not exist under groups/"
   if [ -n "$(nested_repos "$p")" ]; then
@@ -88,7 +88,7 @@ case "${1:-}" in
     if [ "$3" = "-" ]; then
       f="$(reg get "$2" Path)/CLAUDE.local.md"
       if [ -f "$f" ]; then
-        python3 -I -c 'import sys;f=sys.argv[1];open(f,"w").write("\n".join(l for l in open(f).read().splitlines() if not (l.startswith("@") and "/unigent/groups/" in l))+"\n")' "$f"
+        pyx -I -c 'import sys;f=sys.argv[1];open(f,"w").write("\n".join(l for l in open(f).read().splitlines() if not (l.startswith("@") and "/unigent/groups/" in l))+"\n")' "$f"
       fi
       echo "$2 has no group now"
     elif [ "$(reg get "$2" Status)" != dormant ]; then
@@ -113,7 +113,7 @@ case "${1:-}" in
   --activate)
     NAME=${2:?usage: onboard.sh --activate <project> [--gitignore]}; GI=0; [ "${3:-}" = --gitignore ] && GI=1
     P=$(reg get "$NAME" Path)
-    has_rules "$P" || die "$NAME has no CLAUDE.md or AGENTS.md yet. Write one first: scripts/dispatch.sh $NAME L1 <brief> --bootstrap"
+    has_rules "$P" || die "$NAME has no CLAUDE.md or AGENTS.md yet. Write one first: unigent dispatch $NAME L1 <brief> --bootstrap"
     ensure_ignored "$P" "$GI"
     reg set "$NAME" Status=idle
     wire_group "$NAME"
@@ -124,7 +124,7 @@ case "${1:-}" in
     SEL=${2:?usage: onboard.sh --pick <selection> [--gitignore] [--dormant]}; shift 2
     GI=0 DORMANT=0
     for a in "$@"; do case $a in --gitignore) GI=1 ;; --dormant) DORMANT=1 ;; *) die "unknown option: $a" ;; esac; done
-    python3 -I "$CODE/scripts/discover.py" --json | python3 -I -c '
+    pyx -I "$CODE/scripts/discover.py" --json | pyx -I -c '
 import json, sys
 items, sel = json.load(sys.stdin), sys.argv[1].strip()
 if sel == "all": pick = items

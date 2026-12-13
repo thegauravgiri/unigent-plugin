@@ -9,8 +9,15 @@ if [ -z "$UNIGENT" ] || [ ! -f "$UNIGENT/registry.md" ]; then
   if [ "${UNIGENT_SETUP:-0}" != 1 ]; then echo "unigent: no home folder set up yet; run /unigent:setup" >&2; exit 1; fi
 fi
 
-reg() { python3 -I "$CODE/scripts/reg.py" "$@"; }
+. "$CODE/scripts/py.sh"
+reg() { pyx -I "$CODE/scripts/reg.py" "$@"; }
 die() { echo "unigent: $*" >&2; exit 1; }
+# native_path <path>: absolute path in a form both bash and Python understand. On Windows (Git Bash)
+# /c/Users/x becomes C:/Users/x; elsewhere it is the resolved path.
+native_path() {
+  local p; p=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$p"; else printf '%s\n' "$p"; fi
+}
 today() { date +%Y-%m-%d; }
 
 # ledger <task-id> <project> <level> <model> <event> <outcome>
@@ -21,7 +28,7 @@ ledger() {
 # A background session whose process is idle but whose state still says "working" has finished its last
 # turn; the CLI just never updated the state. Report it as "done" so status, caps and cleanup agree.
 agents_json() {
-  { claude agents --json "$@" 2>/dev/null || echo '[]'; } | python3 -I -c '
+  { claude agents --json "$@" 2>/dev/null || echo '[]'; } | pyx -I -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -35,7 +42,7 @@ print(json.dumps(data))'
 
 # Background sessions that are working or waiting for input: "<id> <name> <cwd>" per line.
 running_sessions() {
-  agents_json | python3 -I -c '
+  agents_json | pyx -I -c '
 import json, sys
 for s in json.load(sys.stdin):
     if s.get("kind") == "background" and s.get("state") in ("working", "blocked"):
@@ -44,7 +51,7 @@ for s in json.load(sys.stdin):
 
 # state_of <short-id>: the session state from `claude agents` (working, blocked, stopped, …), or "unknown".
 state_of() {
-  agents_json --all | python3 -I -c '
+  agents_json --all | pyx -I -c '
 import json, sys
 sid = sys.argv[1]
 for s in json.load(sys.stdin):
@@ -56,7 +63,7 @@ else:
 
 # full_session_id <short-id>
 full_session_id() {
-  agents_json --all | python3 -I -c '
+  agents_json --all | pyx -I -c '
 import json, sys
 sid = sys.argv[1]
 for s in json.load(sys.stdin):
@@ -79,14 +86,16 @@ level_defaults() {
 # own acceptance (a trusted parent folder is not enough); a plain folder inherits a trusted ancestor's.
 # Read-only; trust is only ever granted by the owner running `claude` there once.
 is_trusted() {
-  python3 -I - "$1" <<'PY'
+  pyx -I - "$1" <<'PY'
 import json, os, subprocess, sys
+norm = lambda x: os.path.normcase(os.path.realpath(x)).replace("\\", "/")
 p = os.path.realpath(sys.argv[1])
 try:
-    proj = json.load(open(os.path.expanduser("~/.claude.json"))).get("projects", {})
+    raw = json.load(open(os.path.expanduser("~/.claude.json"))).get("projects", {})
 except Exception:
     sys.exit(0)  # cannot tell: let claude decide
-def ok(x): return proj.get(x, {}).get("hasTrustDialogAccepted") is True
+proj = {norm(k): v for k, v in raw.items()}
+def ok(x): return proj.get(norm(x), {}).get("hasTrustDialogAccepted") is True
 top = subprocess.run(["git", "-C", p, "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
 if top:
     top = os.path.realpath(top)
@@ -130,16 +139,31 @@ has_rules() {
 }
 
 # session_args <level>: sets the array SESSION_ARGS with the settings every unigent session runs with.
-# Idle-burn and subagent limits (T14): no prompt suggestions, away summaries, goal check-ins or auto-continue
-# at the usage limit; messages from other sessions are held; subagents cannot spawn subagents; no co-author
-# trailer. Subagents: none at L0/L1, one at L2, three at L3, and only the unigent roles (T10).
+# - Idle-burn limits: no prompt suggestions, away summaries, goal check-ins or auto-continue at the usage
+#   limit; subagents cannot spawn subagents; no co-author trailer. Messages from the owner's other sessions are
+#   accepted, so the orchestrator can answer a waiting session in place (SendMessage) without restarting it.
+# - A PreToolUse guard (hooks/guard.py) that denies force pushes and pushes to shared branches.
+# - No AskUserQuestion: nobody watches a background terminal; questions end the turn instead (rule 6b).
+# - Subagents: none at L0/L1, one at L2, three at L3, and only the unigent roles.
 session_args() {
   local n=0
   case "$1" in L2) n=1 ;; L3) n=3 ;; esac
-  SESSION_ARGS=(--settings "{\"env\":{\"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS\":\"$((n > 0 ? n : 1))\",\"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH\":\"1\",\"CLAUDE_CODE_GOAL_CHECKIN_MINUTES\":\"0\"},\"promptSuggestionEnabled\":false,\"awaySummaryEnabled\":false,\"autoContinueAtUsageLimit\":false,\"crossSessionInbound\":\"hold\",\"includeCoAuthoredBy\":false}")
+  local settings
+  settings=$(pyx -I -c '
+import json, sys
+n, guard = int(sys.argv[1]), sys.argv[2]
+cmd = "bash \"" + guard + "\""
+print(json.dumps({
+  "env": {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": str(max(n, 1)), "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
+          "CLAUDE_CODE_GOAL_CHECKIN_MINUTES": "0"},
+  "promptSuggestionEnabled": False, "awaySummaryEnabled": False, "autoContinueAtUsageLimit": False,
+  "crossSessionInbound": "accept", "includeCoAuthoredBy": False,
+  "hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]}]},
+}))' "$n" "$CODE/scripts/hooks/guard.sh")
+  SESSION_ARGS=(--settings "$settings")
   if [ $n = 0 ]; then
-    SESSION_ARGS+=(--disallowedTools Agent)
+    SESSION_ARGS+=(--disallowedTools Agent AskUserQuestion)
   else
-    SESSION_ARGS+=(--disallowedTools "Agent(general-purpose)" "Agent(Explore)" "Agent(Plan)" "Agent(fork)" "Agent(claude)" "Agent(statusline-setup)" "Agent(claude-code-guide)" "Agent(web-fetch)")
+    SESSION_ARGS+=(--disallowedTools AskUserQuestion "Agent(general-purpose)" "Agent(Explore)" "Agent(Plan)" "Agent(fork)" "Agent(claude)" "Agent(statusline-setup)" "Agent(claude-code-guide)" "Agent(web-fetch)")
   fi
 }

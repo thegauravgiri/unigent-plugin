@@ -13,7 +13,7 @@ P=$(reg get "$PROJECT" Path) || die "unknown project: $PROJECT"
 git -C "$P" rev-parse --git-dir >/dev/null 2>&1 || die "$PROJECT is not a git repository"
 
 if [ -z "$BRANCH" ]; then
-  H=$(python3 -I "$CODE/scripts/hooks/hook.py" home "$PROJECT" 2>/dev/null || true)
+  H=$(pyx -I "$CODE/scripts/hooks/hook.py" home "$PROJECT" 2>/dev/null || true)
   [ -f "$H/result.md" ] || die "no result.md for $PROJECT; name the branch: push.sh $PROJECT <branch>"
   for cand in $(grep -m1 -i '^Branch:' "$H/result.md" | tr -c 'A-Za-z0-9/._-' ' '); do
     if git -C "$P" show-ref --verify --quiet "refs/heads/$cand"; then BRANCH=$cand; break; fi

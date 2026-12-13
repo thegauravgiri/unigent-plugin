@@ -20,7 +20,7 @@ done
 # Claude Code can keep listing a session as working after its last turn. If its transcript has not changed for
 # 10 minutes it is idle, not over budget: stop it quietly (nothing is lost) without an alarm.
 FULL=$(full_session_id "$SID"); T=$(ls "$HOME"/.claude/projects/*/"$FULL".jsonl 2>/dev/null | head -1)
-if [ -n "$T" ] && [ $(( $(date +%s) - $(stat -f %m "$T" 2>/dev/null || stat -c %Y "$T") )) -gt 600 ]; then
+if [ -n "$T" ] && [ "$(pyx -c 'import os,sys,time;print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$T")" -gt 600 ]; then
   claude stop "$SID" >/dev/null 2>&1 || true
   ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" watchdog-stop "idle after its last turn"
   exit 0
@@ -31,6 +31,6 @@ case "$(state_of "$SID")" in
     claude stop "$SID" >/dev/null 2>&1 || true
     ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" watchdog-stop "over ${MIN}m"
     if [ "$(reg get "$PROJECT" Session)" = "$SID" ]; then reg set "$PROJECT" Status=stopped; fi
-    osascript -e "display notification \"$PROJECT stopped after ${MIN} min budget\" with title \"unigent watchdog\"" >/dev/null 2>&1 || true
+    pyx -I "$CODE/scripts/notify.py" "unigent watchdog" "$PROJECT stopped after ${MIN} min budget"
     ;;
 esac

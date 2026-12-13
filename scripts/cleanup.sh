@@ -43,7 +43,7 @@ merged() { # merged <repo-main> <worktree-path>: 0 if the worktree's HEAD is in 
 # sessions <project-path> <mode> <project-name>: "<id> <sessionId> <name>" for background sessions started in the project.
 #   mode finished: done/stopped/failed only; mode any: every listed session
 sessions() {
-  agents_json --all | python3 -I -c '
+  agents_json --all | pyx -I -c '
 import json, os, sys
 p, mode = os.path.realpath(sys.argv[1]), sys.argv[2]
 for s in json.load(sys.stdin):
