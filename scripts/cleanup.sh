@@ -4,8 +4,9 @@
 # worktrees, but only when nothing would be lost: the worktree's branch is merged into the main checkout's
 # HEAD and has no uncommitted changes to tracked files. Unmerged work is listed and left alone.
 # Then, once a project has no unigent sessions left in the list, removes merged leftover worktrees (L3
-# helpers) and deletes fully merged worktree-* branches. Only unigent's own: sessions named <project>-…,
-# and branches created after onboarding. The owner's own sessions, branches and worktrees are never touched.
+# helpers) and deletes fully merged task branches. Only unigent's own: sessions named <project>-…, and
+# branches that a task folder recorded in branch.txt (or legacy worktree-* names) and that were created
+# after onboarding. A branch with no record is never touched, whatever its name. The owner's own sessions, branches and worktrees are never touched.
 #
 # --auto (run by status.sh): quiet, and a finished session is removed only after 24 hours without
 #   activity, so it stays visible in VS Code for a day. Merged leftovers go right away.
@@ -32,6 +33,16 @@ ours() { # ours <repo> <branch> <marker>: 0 if the branch was created after onbo
   [ -f "$log" ] || return 1
   t=$(head -1 "$log" | sed -E 's/^[0-9a-f]+ [0-9a-f]+ .*> ([0-9]+) [-+][0-9]{4}.*/\1/')
   [[ "$t" =~ ^[0-9]+$ ]] && [ "$t" -ge "$3" ]
+}
+
+recorded() { # recorded <repo> <branch>: 0 if a task folder named it in branch.txt, or it is a legacy worktree-* name
+  case "$2" in main|master|dev|develop|development|staging|production|prod|trunk|release|release/*|release-*) return 1 ;; esac
+  case "$2" in worktree-*) return 0 ;; esac
+  local c f; c=$(cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || return 1
+  for f in "$c"/unigent/tasks/*/branch.txt; do
+    [ -f "$f" ] && [ "$(head -1 "$f" | tr -d '\r' | sed 's/[[:space:]]*$//')" = "$2" ] && return 0
+  done
+  return 1
 }
 
 merged() { # merged <repo-main> <worktree-path>: 0 if the worktree's HEAD is in main's HEAD and it is clean
@@ -86,6 +97,7 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
       [ -d "$WT" ] || continue; WT=${WT%/}
       git -C "$P" worktree list --porcelain | grep -qxF "worktree $WT" || continue
       BR=$(git -C "$WT" rev-parse --abbrev-ref HEAD)
+      recorded "$P" "$BR" || continue       # no task recorded this branch: not ours
       ours "$P" "$BR" "$MARK" || continue   # existed before onboarding: not ours
       if merged "$P" "$WT"; then
         if [ $DRY = 1 ]; then say "$NAME: would remove merged worktree $(basename "$WT") and branch $BR"; continue; fi
@@ -96,8 +108,12 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
     done
     if [ $DRY = 0 ]; then git -C "$P" worktree prune; fi
   fi
-  # 3. merged worktree-* branches no worktree uses
-  for BR in $(git -C "$P" for-each-ref --format='%(refname:short)' 'refs/heads/worktree-*'); do
+  # 3. merged task branches no worktree uses: every recorded branch plus legacy worktree-* names
+  RECS=$(for f in "$(cd "$P" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"/unigent/tasks/*/branch.txt; do
+    [ -f "$f" ] && head -1 "$f" | tr -d '\r' | sed 's/[[:space:]]*$//'; done)
+  for BR in $( { git -C "$P" for-each-ref --format='%(refname:short)' 'refs/heads/worktree-*'; printf '%s\n' "$RECS"; } | sort -u); do
+    [ -n "$BR" ] && git -C "$P" show-ref --verify --quiet "refs/heads/$BR" || continue
+    recorded "$P" "$BR" || continue
     ours "$P" "$BR" "$MARK" || continue
     if ! git -C "$P" worktree list --porcelain | grep -qxF "branch refs/heads/$BR" && git -C "$P" merge-base --is-ancestor "$BR" HEAD; then
       if [ $DRY = 1 ]; then say "$NAME: would delete merged branch $BR"; continue; fi

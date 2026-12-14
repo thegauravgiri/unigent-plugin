@@ -90,7 +90,7 @@ def set_registry(name, **cols):
         reg.save(lines, hi, end, rows)
 
 
-TASK_FILES = ("plan.md", "research.md", "verify.md", "design.md", "result.md", "handoff.md")
+TASK_FILES = ("plan.md", "research.md", "verify.md", "design.md", "result.md", "handoff.md", "branch.txt")
 ALIASES = {"result.md": ("task-result.md", "result-format.md"), "handoff.md": ("handoff-format.md",)}
 
 
@@ -129,6 +129,13 @@ def sync_task(row):
                 a = next((os.path.join(src, x) for x in ALIASES[name] if os.path.isfile(os.path.join(src, x))), a)
             if os.path.isfile(a) and (not os.path.isfile(b) or os.path.getmtime(a) > os.path.getmtime(b)):
                 shutil.copy2(a, b)
+        if wt and not os.path.isfile(os.path.join(home, "branch.txt")):
+            # the session did not record its branch: take it from the worktree (never a detached HEAD)
+            r = subprocess.run(["git", "-C", wt, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True)
+            br = r.stdout.strip() if r.returncode == 0 else ""
+            if br and br != "HEAD":
+                with open(os.path.join(home, "branch.txt"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(br + "\n")
         if wt:
             with open(os.path.join(home, "worktree.txt"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(wt + "\n")

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- **Standard task branch names**: sessions rename their worktree branch to `feature/<slug>`, `fix/<slug>`, `chore/<slug>` or `docs/<slug>` (suffix `-2` if taken) instead of Claude Code's `worktree-<name>`, and record it in `branch.txt` in the task folder (the Stop hook fills it in from the worktree if the session forgot). Cleanup now recognises unigent's branches by those records, so it never touches an unrecorded branch even if it starts with `feature/`; old `worktree-*` branches are still cleaned. `unigent push` falls back to the recorded branch.
+
 ## 0.2.3
 
 - **Daily cap is an owner setting**: put a number in `daily-cap` in the home folder to change the 6-tasks-a-day limit at L1 and above (missing or not a number means 6). The queue message shows the count and the cap. The orchestrator never changes it.
