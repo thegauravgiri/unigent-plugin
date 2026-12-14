@@ -99,6 +99,15 @@ sleep 1; UNIGENT_WATCHDOG_INTERVAL=1 nohup bash "$P/scripts/watchdog.sh" app caf
 check "older watchdog retires"     "sleep 3; ! kill -0 $W1 2>/dev/null && kill -0 $W2"
 check "newer watchdog keeps going" "kill -0 $W2 && grep -qx $W2 ~/uhome/.unigent/watchdogs/app.pid"
 kill $W2 2>/dev/null; rm -f ~/stub/agents.json
+# daily cap: 6 by default, owner-set in daily-cap; garbage falls back to 6
+cp ~/uhome/ledger.md /tmp/ledger.bak
+for i in 1 2 3 4 5 6; do echo "| $(date +%Y-%m-%d) | 00:0$i | T$i | app | L1 | sonnet | dispatched | x |" >> ~/uhome/ledger.md; done
+check "daily cap queues at 6"      "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run | grep -q 'daily cap: 6 of 6'; test \${PIPESTATUS[0]} -eq 2"
+echo 8 > ~/uhome/daily-cap
+check "daily-cap 8 allows a 7th"   "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run"
+echo lots > ~/uhome/daily-cap
+check "bad daily-cap falls back"   "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run; test \$? -eq 2"
+rm -f ~/uhome/daily-cap; cp /tmp/ledger.bak ~/uhome/ledger.md
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"

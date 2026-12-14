@@ -118,7 +118,9 @@ fi
 if [ "$LEVEL" = L3 ] && printf '%s\n' "$RUNNING" | awk '{print $2}' | grep -q -- '-L3$'; then queue "an L3 task is already running"; fi
 if [ "$LEVEL" != L0 ]; then
   TODAY_N=$(grep -c "^| $(today) |.*| L[123] | [^|]* | dispatched |" "$UNIGENT/ledger.md" || true)
-  [ "$TODAY_N" -lt 6 ] || queue "daily cap: $TODAY_N tasks at L1+ today"
+  CAP=$(tr -d '[:space:]' < "$UNIGENT/daily-cap" 2>/dev/null || true)   # owner-set; default 6
+  case "$CAP" in ''|*[!0-9]*) CAP=6 ;; esac
+  [ "$TODAY_N" -lt "$CAP" ] || queue "daily cap: $TODAY_N of $CAP tasks at L1+ today (raise it in daily-cap)"
 fi
 
 # 4. Path checks.

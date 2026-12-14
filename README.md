@@ -41,7 +41,7 @@ Requires Claude Code with background sessions (`claude --bg`, agent view), git, 
 
 Role subagents ship with the plugin: `unigent:researcher` (read-only, sourced briefs), `unigent:verifier` (checks the result against the brief, including a negative test), `unigent:builder` (writes in its own worktree) and `unigent:designer` (UI and structure options). Subagents cannot spawn more subagents.
 
-**Usage modes**: green (everything, L3 with approval), amber (L0 and L1 only, one at a time), red (queue new work), freeze (dispatch nothing). You set one; with the usage guard on (`unigent usage --install`, which keeps any status line you already have), your real 5-hour and weekly usage can make it stricter, never looser: 80% means amber, 95% means red. Caps: 2 working sessions at once (sessions waiting for you do not count), 1 at L3, about 6 tasks a day at L1 and above.
+**Usage modes**: green (everything, L3 with approval), amber (L0 and L1 only, one at a time), red (queue new work), freeze (dispatch nothing). You set one; with the usage guard on (`unigent usage --install`, which keeps any status line you already have), your real 5-hour and weekly usage can make it stricter, never looser: 80% means amber, 95% means red. Caps: 2 working sessions at once (sessions waiting for you do not count), 1 at L3, 6 tasks a day at L1 and above (set your own number in `daily-cap` in your home folder).
 
 ### Onboarding your projects
 - Scans your projects folder and shows each candidate's last commit, whether it is a git repo, whether it has rules (`CLAUDE.md` or `AGENTS.md`), and whether Claude Code trusts it.

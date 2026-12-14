@@ -309,7 +309,7 @@ Subscription usage is a rolling five-hour window plus a weekly window, shared wi
 | Subagents per session | 3 maximum, depth 1 (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=3`) | Mechanical, pending T10 (depth 1 comes from omitting the Agent tool in role files) |
 | Wall-clock budget | L1 30 min, L2 45 min, L3 90 min; a watchdog calls `claude stop` | Mechanical, pending T13 |
 | Review rounds | 2 verify-fix rounds, then ask the owner | Instruction |
-| Daily dispatch cap | About 6 tasks at L1 or above, counted from the ledger | Mechanical, pending T15 |
+| Daily dispatch cap | 6 tasks at L1 or above by default (owner-set in `daily-cap`), counted from the ledger | Mechanical, pending T15 |
 | Idle burn off | `CLAUDE_CODE_GOAL_CHECKIN_MINUTES=0`, `crossSessionInbound` set to hold, `autoContinueAtUsageLimit` off, prompt suggestions off, no loops or scheduled tasks inside project sessions | Settings, pending T14 |
 
 Parallel sessions save wall-clock time, not tokens, which is why the starting caps are low.
