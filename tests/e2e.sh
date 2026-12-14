@@ -77,6 +77,29 @@ check "finished recorded"          "grep -q '| app | L0 | - | finished | done |'
 check "push refuses shared"        "! $U push app main --dry-run"
 check "split guard dispatch"       "$U onboard wsx ~/dev/ws 2>/dev/null; true"
 check "cleanup dry-run"            "$U cleanup --dry-run"
+# task branches get standard names: recorded in the task folder, shown on Branch:, and only recorded merged ones are cleaned
+APP=$HOME/dev/app; TID=20261214-0000-demo; CD=$(cd $APP && cd "$(git rev-parse --git-common-dir)" && pwd -P)
+check "dispatch prompt renames branch" "grep -q 'git branch -m <type>/<slug>' $P/scripts/dispatch.sh && grep -q 'branch.txt' $P/scripts/dispatch.sh"
+$U reg set app Session=feedbeef "Task ID=$TID" Level=L1 >/dev/null
+git -C $APP worktree add -q $APP/.claude/worktrees/demo -b feature/demo-slug
+mkdir -p $APP/.claude/worktrees/demo/.agent/tasks/$TID
+printf 'feature/demo-slug\n' > $APP/.claude/worktrees/demo/.agent/tasks/$TID/branch.txt
+printf 'Status: done\nSummary: demo\nEvidence: x\nFiles changed: f1\nBranch: feature/demo-slug\nNext step: review\n' > $APP/.claude/worktrees/demo/.agent/tasks/$TID/result.md
+(cd $APP/.claude/worktrees/demo && echo 1 > f1 && git add f1 && git commit -qm "Add f1") && git -C $APP merge -q --ff-only feature/demo-slug
+check "(a) session branch recorded and shown" "echo '{\"cwd\":\"$APP\",\"session_id\":\"feedbeef-1\",\"last_assistant_message\":\"Status: done\\nSummary: demo\\nBranch: feature/demo-slug\",\"hook_event_name\":\"Stop\"}' | bash $P/scripts/hooks/log-turn.sh; test \"\$(head -1 \$($U home app)/branch.txt)\" = feature/demo-slug && grep -q '^Branch: feature/demo-slug' \$($U home app)/result.md"
+check "push defaults to recorded branch" "$U push app --dry-run 2>&1 | grep -q 'no remote\|feature/demo-slug'"
+check "guard allows feature/ branch" "! (echo '{\"tool_input\":{\"command\":\"git push -u origin feature/demo-slug\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny)"
+check "guard still denies main (new names)" "echo '{\"tool_input\":{\"command\":\"git push origin feature/x:main\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
+# unrecorded merged, unrecorded unmerged, recorded unmerged, legacy merged
+git -C $APP branch feature/manual-work
+for b in feature/unrecorded-wip feature/recorded-wip; do (cd $APP && git checkout -q -b $b && git commit -q --allow-empty -m wip && git checkout -q main); done
+git -C $APP branch worktree-legacy-old
+mkdir -p $CD/unigent/tasks/OTHER && printf 'feature/recorded-wip\n' > $CD/unigent/tasks/OTHER/branch.txt
+check "(b) cleanup removes merged recorded feature/ branch and worktree" "$U cleanup app && ! git -C $APP show-ref --verify --quiet refs/heads/feature/demo-slug && test ! -d $APP/.claude/worktrees/demo"
+check "(b) cleanup deletes legacy worktree-* branch" "! git -C $APP show-ref --verify --quiet refs/heads/worktree-legacy-old"
+check "(c) unrecorded merged feature/ kept"   "git -C $APP show-ref --verify --quiet refs/heads/feature/manual-work"
+check "(c) unrecorded unmerged kept"          "git -C $APP show-ref --verify --quiet refs/heads/feature/unrecorded-wip"
+check "(c) recorded unmerged kept"            "git -C $APP show-ref --verify --quiet refs/heads/feature/recorded-wip"
 check "sync-home idempotent"       "bash $P/scripts/hooks/sync-home.sh && bash $P/scripts/hooks/sync-home.sh"
 check "bootstrap brief (portable mktemp)" "$U dispatch bare L1 - --bootstrap --dry-run 2>&1 | grep -qE 'checks passed|not trusted'"
 check "folder with spaces"         "mkdir -p '$HOME/dev/my app' && cd '$HOME/dev/my app' && git init -q && echo r > CLAUDE.md && git add -A && git commit -qm i && cd ~ && $U onboard spaced '$HOME/dev/my app' && $U reg get spaced Path | grep -q 'my app'"

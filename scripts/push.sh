@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # push.sh <project> [<branch>] [--dry-run]
 # Pushes a task branch to the project's remote, only when the owner asked for it in so many words.
-# Default branch: the one named on the "Branch:" line of the project's latest result.md.
+# Default branch: the one named on the "Branch:" line of the project's latest result.md, else the task's recorded branch.txt.
 # Never forces, never pushes main/master/dev/develop/release/production branches, and refuses a branch with
 # no commits beyond what the remote already has. --dry-run lists what would go out and changes nothing.
 set -euo pipefail
@@ -18,6 +18,10 @@ if [ -z "$BRANCH" ]; then
   for cand in $(grep -m1 -i '^Branch:' "$H/result.md" | tr -c 'A-Za-z0-9/._-' ' '); do
     if git -C "$P" show-ref --verify --quiet "refs/heads/$cand"; then BRANCH=$cand; break; fi
   done
+  if [ -z "$BRANCH" ] && [ -f "$H/branch.txt" ]; then   # the recorded branch, when result.md does not name one
+    cand=$(head -1 "$H/branch.txt" | tr -d '\r ')
+    git -C "$P" show-ref --verify --quiet "refs/heads/$cand" && BRANCH=$cand
+  fi
   [ -n "$BRANCH" ] || die "could not read a local branch from $H/result.md; name it: push.sh $PROJECT <branch>"
 fi
 git -C "$P" show-ref --verify --quiet "refs/heads/$BRANCH" || die "no local branch $BRANCH in $P"

@@ -186,7 +186,7 @@ Steps 2 to 4 run through `scripts/dispatch.sh <project> <level> <brief>`. In ord
 - Background sessions need no open terminal and survive sleep.
 - A finished or waiting session left unattended for about an hour has its process stopped; the conversation stays on disk and replying resumes it. Ctrl+T pins a session so it keeps running.
 - A reboot stops running sessions. Those that had progressed within 48 hours show as failed, and attaching or replying restarts them. The registry must record this.
-- In a git repository, a background session moves into its own worktree before editing.
+- In a git repository, a background session moves into its own worktree before editing, then renames the branch Claude Code gave it (`worktree-<name>`) to `<type>/<slug>` (`fix`, `docs`, `chore`, otherwise `feature`; a numeric suffix if the name is taken; never a shared-branch name) and records it in `branch.txt` in the task folder. Cleanup deletes only branches recorded that way (and legacy `worktree-*` ones) that are merged and were created after onboarding; push defaults to the recorded branch.
 - `--bg` cannot be combined with `-p`.
 - Each session uses subscription quota independently.
 - Agent view is a research preview, so commands and shortcuts may change.

@@ -58,7 +58,7 @@ Each result can carry a "lesson candidate". These collect in an inbox you review
 - Credential-shaped strings (GitHub, OpenAI-style, Slack, AWS and Google keys, JWTs, private keys, `password=`/`token=` values) are masked before anything is written to logs, the registry or the lessons inbox.
 
 ### Hygiene
-- Finished sessions, merged worktrees and merged task branches are cleaned up automatically, but only unigent's own. Never your sessions, never unmerged work.
+- Finished sessions, merged worktrees and merged task branches are cleaned up automatically, but only unigent's own. Never your sessions, never unmerged work. Task branches get standard names (`feature/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`); each task records its branch name, and cleanup only touches branches a task recorded (plus old `worktree-*` ones), never one that merely looks similar.
 - Transcripts are archived to your private home folder; per-project turn logs are kept for you, not fed back into prompts.
 - No AI co-author trailers on commits, ever.
 

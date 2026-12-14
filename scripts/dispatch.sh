@@ -176,7 +176,7 @@ case $LEVEL in
 esac
 
 if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
+  WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. Right after entering the worktree and before your first commit, rename its branch to a standard name with \`git branch -m <type>/<slug>\`: type is fix for bugs, docs for docs-only work, chore for maintenance or bootstrap, otherwise feature; slug is a short kebab-case summary of the goal; if that name already exists locally or on origin (check with \`git branch --list\` and \`git ls-remote --heads origin\`), add a suffix such as -2; never use main, master, dev, develop or a release name. Write the final branch name (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt and put it on the result's Branch: line. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
   FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
 else
   WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."
