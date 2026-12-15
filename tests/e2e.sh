@@ -73,7 +73,7 @@ check "guard denies main"          "echo '{\"tool_input\":{\"command\":\"git pus
 check "guard allows branch"        "! (echo '{\"tool_input\":{\"command\":\"git push -u origin worktree-x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny)"
 check "guard bare push on main"    "echo '{\"cwd\":\"'\$HOME'/dev/app\",\"tool_input\":{\"command\":\"git push\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "notify silent"              "python3 -I $P/scripts/notify.py t m"
-check "usage tap"                  "echo '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":12,\"resets_at\":9999999999}}}' | bash $P/scripts/hooks/usage-tap.sh | grep -q '5h 12%'"
+check "usage tap"                  "echo '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":12,\"resets_at\":'$(( $(date +%s) + 3600 ))'}}}' | bash $P/scripts/hooks/usage-tap.sh | grep -q '5h 12%'"
 check "questions none"             "$U questions | grep -q 'No session'"
 check "questions hook silent elsewhere" "test -z \"\$(echo '{\"cwd\":\"/tmp\"}' | bash $P/scripts/hooks/questions.sh)\""
 check "hook log-turn no crash"     "echo '{\"cwd\":\"'\$HOME'/dev/app\",\"session_id\":\"deadbeef-1\",\"last_assistant_message\":\"Status: done\\nSummary: ok token=abcdefghijklmnop\",\"hook_event_name\":\"Stop\"}' | bash $P/scripts/hooks/log-turn.sh && grep -q REDACTED ~/uhome/projects/app/log.md && ! grep -q abcdefghijklmnop ~/uhome/projects/app/log.md"
@@ -327,6 +327,27 @@ rm -f ~/stub/agents.json ~/.claude/projects/stub/qqqq0001-0000.jsonl; $U reg set
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
+# bug 3: an impossible or stale usage snapshot is "unknown", never a wrong number
+snap() { # snap <resets_at offset seconds or "none"> <age of the snapshot in seconds> [percent]
+  python3 - "$1" "$2" "${3:-12}" <<'EOT'
+import json, os, sys, time
+now = time.time(); w = {"used_percentage": float(sys.argv[3])}
+if sys.argv[1] != "none": w["resets_at"] = now + float(sys.argv[1])
+os.makedirs(os.path.expanduser("~/.config/unigent"), exist_ok=True)
+json.dump({"five_hour": w, "seven_day": None, "updated_at": int(now - float(sys.argv[2]))}, open(os.path.expanduser("~/.config/unigent/usage.json"), "w"))
+EOT
+}
+snap 8200000000 0;  check "reset years ahead -> unknown"    "$U usage > /tmp/u; grep -q '^usage: unknown' /tmp/u && ! grep -q '12%' /tmp/u && test \"\$($U usage --mode)\" = unknown"
+snap -3600 0;       check "reset in the past -> unknown"     "$U usage | grep -q '^usage: unknown' && ! $U usage | grep -q '12%'"
+snap none 0;        check "missing reset time -> unknown"    "$U usage | grep -q '^usage: unknown'"
+snap 3600 0 150;    check "percentage over 100 -> unknown"   "$U usage | grep -q '^usage: unknown'"
+python3 -c 'import json,os;json.dump({"five_hour":{"used_percentage":12,"resets_at":9e9}},open(os.path.expanduser("~/.config/unigent/usage.json"),"w"))'
+check "missing snapshot time -> unknown"                     "$U usage | grep -q '^usage: unknown'"
+snap 3600 0;        check "valid snapshot is shown"          "$U usage > /tmp/u; grep -q '5-hour 12% (resets in [01]h' /tmp/u && grep -q -- '-> green' /tmp/u && test \"\$($U usage --mode)\" = green"
+snap 3600 25200;    check "stale snapshot is marked"         "$U usage > /tmp/u; grep -qE '^usage: unknown \\(snapshot from [0-9-]+ [0-9:]+, stale\\)' /tmp/u && ! grep -q '12%' /tmp/u"
+snap 600000 0;      check "reset 8 days ahead is still valid" "$U usage | grep -q '5-hour 12%'"
+rm -f ~/.config/unigent/usage.json
+check "README documents usage --install" "grep -q 'unigent usage --install' $P/README.md && grep -q 'status line' $P/README.md"
 check "no desktop notification was sent by the suite" "test ! -s $HOME/stub/notify.log"
 check "notify.py sends nothing with UNIGENT_NOTIFY=off, and does without it" "python3 -I $P/scripts/notify.py t m && test ! -s $HOME/stub/notify.log && UNIGENT_NOTIFY= python3 -I $P/scripts/notify.py t m; test -s $HOME/stub/notify.log || test \$(uname) = Linux"
 echo "== $pass passed, $fail failed"

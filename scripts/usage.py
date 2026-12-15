@@ -15,7 +15,12 @@ line (kept in ~/.config/unigent/statusline-next.json) or a short unigent one.
   usage.py --uninstall      restore the previous status line
 
 Thresholds (either window): 95% and up -> red (queue new work), 80% and up -> amber (L0-L1, one at a time).
-A snapshot older than 6 hours, or a window past its reset time, counts as unknown for that window.
+A snapshot older than 6 hours counts as unknown. So does any value that cannot be true: no snapshot time,
+a percentage outside 0-100, a reset time that is missing, already past or more than 8 days ahead.
+
+Where the snapshot comes from: only Claude Code's status line gets the rate limits, so `--install` makes the
+status line command `scripts/hooks/usage-tap.sh` (your previous status line keeps showing, behind it). The tap
+rewrites ~/.config/unigent/usage.json after each reply of a session; without it the usage is always unknown.
 """
 import json
 import os
@@ -28,7 +33,7 @@ CFG = os.path.join(os.path.expanduser("~"), ".config", "unigent")
 SNAP = os.path.join(CFG, "usage.json")
 NEXT = os.path.join(CFG, "statusline-next.json")
 SETTINGS = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
-RED, AMBER, STALE = 95.0, 80.0, 6 * 3600
+RED, AMBER, STALE, MAX_AHEAD = 95.0, 80.0, 6 * 3600, 8 * 86400
 
 
 def load(p, default=None):
@@ -47,18 +52,32 @@ def save(p, data):
     os.replace(tmp, p)
 
 
+def num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x
+
+
 def windows(now=None):
+    """The valid windows of the snapshot, and when it was taken. A value that cannot be true is dropped, so a
+    wrong number is never shown: no snapshot time (or one in the future), a percentage outside 0-100, and a
+    reset time that is missing, already past or more than 8 days away (the longest window is 7)."""
     now = now or time.time()
     s = load(SNAP, {}) or {}
-    if now - s.get("updated_at", 0) > STALE:
-        return {}, s.get("updated_at")
+    if not isinstance(s, dict):
+        return {}, None
+    taken = s.get("updated_at")
+    if not num(taken) or taken > now + 300:
+        return {}, None
+    if now - taken > STALE:
+        return {}, taken
     out = {}
     for k in ("five_hour", "seven_day"):
         w = s.get(k) or {}
+        if not isinstance(w, dict):
+            continue
         pct, reset = w.get("used_percentage"), w.get("resets_at")
-        if isinstance(pct, (int, float)) and (not reset or reset > now):
+        if num(pct) and 0 <= pct <= 100 and num(reset) and now < reset <= now + MAX_AHEAD:
             out[k] = {"used_percentage": float(pct), "resets_at": reset}
-    return out, s.get("updated_at")
+    return out, taken
 
 
 def implied_mode(ws):
@@ -168,7 +187,12 @@ def main(argv):
         print(json.dumps({"windows": ws, "updated_at": updated, "implied_mode": mode}))
         return
     if not ws:
-        print("usage: unknown (no fresh snapshot; `unigent usage --install` records it from the status line)")
+        if updated:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(updated))
+            why = "stale" if time.time() - updated > STALE else "values not valid"
+            print(f"usage: unknown (snapshot from {when}, {why}); `unigent usage --install` keeps it fresh")
+        else:
+            print("usage: unknown (no fresh snapshot; `unigent usage --install` records it from the status line)")
         return
     bits = [f"{'5-hour' if k == 'five_hour' else 'weekly'} {w['used_percentage']:.0f}% (resets in {fmt_reset(w['resets_at'])})"
             for k, w in ws.items()]
