@@ -287,5 +287,23 @@ check "trial guide exists"          "grep -q 'Trial: control' $P/docs/trial.md"
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
+# start: attach to the orchestrator's background session, never to task sessions; fall back to --continue
+HP=~/.claude/projects/$(cd ~/uhome && pwd -P | sed 's#[^A-Za-z0-9]#-#g'); mkdir -p $HP; touch $HP/aaaa.jsonl
+agents "$(sess cccc0101 done busy unigent ~/uhome)"
+check "start attaches to background orchestrator" "$U start | grep -q 'stub: attach cccc0101'"
+agents "$(sess cccc0102 done busy app-T-L1 $APP)"
+check "start ignores task sessions"                "$U start | grep -q 'stub: --continue'"
+agents "$(sess cccc0104 done busy unigent ~/uhome)" "$(sess cccc0105 done busy unigent ~/uhome | sed 's/}$/,"startedAt":"2026-12-15T10:00:00Z"}/')"
+check "start picks most recent of several"        "$U start | grep -q 'stub: attach cccc0105'"
+agents "$(sess cccc0101 done busy unigent ~/uhome)"
+check "start --new starts fresh"                  "$U start --new | grep -q 'stub: --name unigent'"
+rm -f ~/stub/agents.json
+check "start without background continues"        "$U start | grep -q 'stub: --continue'"
+echo 'not json' > ~/stub/agents.json
+check "start with invalid JSON continues"         "$U start | grep -q 'stub: --continue'"
+: > ~/stub/agents.json
+check "start with empty output continues"         "$U start | grep -q 'stub: --continue'"
+rm -f ~/stub/agents.json $HP/aaaa.jsonl
+check "start without earlier conversation is new" "$U start | grep -q 'stub: --name unigent'"
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
