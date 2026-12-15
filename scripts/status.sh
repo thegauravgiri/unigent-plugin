@@ -5,7 +5,12 @@
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
-AGENTS=$(agents_json --all)
+# agents_json turns a failed call into an empty list, so the raw call is checked here: a session may be called
+# gone only when Claude Code really answered without it.
+ANSWERED=1
+RAW=$(claude agents --json --all 2>/dev/null) || ANSWERED=0
+printf '%s' "$RAW" | pyx -I -c 'import json, sys; sys.exit(not isinstance(json.load(sys.stdin), list))' 2>/dev/null || ANSWERED=0
+AGENTS=$(if [ $ANSWERED = 1 ]; then printf '%s' "$RAW"; else echo '[]'; fi | normalize_agents)
 
 reg list | while IFS=$'\t' read -r NAME PATH_ STATUS SID TASK GROUP; do
   [ "$SID" = "-" ] && continue
@@ -21,7 +26,8 @@ for s in json.load(sys.stdin):
     blocked) NEW=needs-input ;;
     failed) NEW=failed ;;
     stopped) if [ "$STATUS" = working ] || [ "$STATUS" = needs-input ]; then NEW=stopped; fi ;;
-    "") ;;                       # not listed (cleaned up): keep what we had
+    "") # not listed (removed or cleaned up): a result file below still decides; otherwise it did not finish
+      if [ $ANSWERED = 1 ] && [ "$STATUS" = working ]; then NEW=stopped; fi ;;
     *) if [ "$STATUS" = working ]; then NEW=idle; fi ;;
   esac
   pyx -I "$CODE/scripts/hooks/hook.py" sync "$NAME"

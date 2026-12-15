@@ -27,8 +27,9 @@ ledger() {
 
 # A background session whose process is idle but whose state still says "working" has finished its last
 # turn; the CLI just never updated the state. Report it as "done" so status, caps and cleanup agree.
-agents_json() {
-  { claude agents --json "$@" 2>/dev/null || echo '[]'; } | pyx -I -c '
+agents_json() { { claude agents --json "$@" 2>/dev/null || echo '[]'; } | normalize_agents; }
+normalize_agents() {
+  pyx -I -c '
 import json, sys
 try:
     data = json.load(sys.stdin)

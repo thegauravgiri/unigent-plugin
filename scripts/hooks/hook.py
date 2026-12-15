@@ -192,6 +192,11 @@ def notify(data):
     if not row:
         return
     if not is_result(msg):
+        # A lead that ends its turn while a subagent runs is not asking anything: it continues by itself when
+        # the helper reports, and this hook runs again then. Only subagents count, because a dev server left
+        # running in the background never ends and must not hide a question.
+        if any(isinstance(t, dict) and t.get("type") == "subagent" for t in data.get("background_tasks") or []):
+            return
         # a unigent task session ending its turn without a result is waiting for the owner
         if row["Session"] == (data.get("session_id") or "")[:8]:
             waiting(data)
@@ -200,7 +205,14 @@ def notify(data):
     _notify("unigent", text)
 
 
+# Notifications that mean the owner has to act. The others include idle_prompt, sent about a minute after any
+# turn ends, which used to mark a finished task as waiting again.
+ASKS = ("permission_prompt", "elicitation_dialog", "elicitation_url_dialog")
+
+
 def waiting(data):
+    if data.get("hook_event_name") == "Notification" and data.get("notification_type") not in ASKS:
+        return
     name, row = project_for(data.get("cwd") or os.getcwd())
     sid = (data.get("session_id") or "")[:8]
     if not row or row["Session"] != sid:

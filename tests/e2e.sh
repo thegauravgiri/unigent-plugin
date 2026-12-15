@@ -167,6 +167,29 @@ check "cleanup keeps waiting session" "$U cleanup app > /tmp/c; nolog && grep -q
 norm; $U reg set app Status=idle >/dev/null; check "cleanup dry-run removes nothing" "$U cleanup app --dry-run | grep -q 'would remove session cccc0001' && nolog"
 norm; check "cleanup removes merged" "$U cleanup app && grep -qx cccc0001 ~/stub/rm.log"
 $U reg set app Session=- >/dev/null; rm -f ~/stub/agents.json
+# the registry tells the truth: helper waits, idle notices, permission prompts and sessions that are gone
+hook() { # hook <wrapper> <event> <message> [extra JSON]: one hook call from app's session
+  printf '{"cwd":"%s","session_id":"dddd0001-0000","hook_event_name":"%s","last_assistant_message":"%s"%s}' "$APP" "$2" "$3" "${4:+,$4}" | bash "$P/scripts/hooks/$1.sh"
+}
+state() { $U reg get app Status; }
+fresh() { $U reg set app Status=working Session=dddd0001 "Task ID=20260103-0000-truth" Level=L2 >/dev/null; }
+HELPER='"background_tasks":[{"id":"t1","type":"subagent","status":"running","description":"d","agent_type":"unigent:verifier"}]'
+SERVER='"background_tasks":[{"id":"t2","type":"shell","status":"running","description":"d","command":"npm run dev"}]'
+fresh; check "helper wait stays working" "hook notify Stop 'The critic is running.' '$HELPER'; test \$(state) = working"
+fresh; check "question beside a server still asks" "hook notify Stop 'Which one do you want?' '$SERVER'; test \$(state) = needs-input"
+fresh; check "result beside a helper still lands" "hook log-turn Stop 'Status: needs input\\nSummary: s\\nQuestion: a or b' '$HELPER'; hook notify Stop 'Status: needs input' '$HELPER'; test \$(state) = needs-input"
+fresh; check "plain question still asks" "hook notify Stop 'Which one?' '\"background_tasks\":[]'; test \$(state) = needs-input && fresh && hook notify Stop 'Which one?'; test \$(state) = needs-input"
+fresh; check "idle notice keeps idle" "hook log-turn Stop 'Status: done\\nSummary: s'; hook notify Stop 'Status: done'; hook waiting Notification '' '\"notification_type\":\"idle_prompt\"'; test \$(state) = idle"
+fresh; check "permission prompt still asks" "hook waiting Notification '' '\"notification_type\":\"permission_prompt\"'; test \$(state) = needs-input"
+fresh; check "question dialog still asks" "hook waiting PreToolUse ''; test \$(state) = needs-input"
+fresh; agents; check "unlisted session stopped" "$U status >/dev/null; test \$(state) = stopped"
+fresh; cp ~/stub/claude ~/stub/claude.ok; printf '#!/usr/bin/env bash\nexit 1\n' > ~/stub/claude
+check "agents failure changes nothing" "$U status >/dev/null; test \$(state) = working"
+printf '#!/usr/bin/env bash\necho oops\n' > ~/stub/claude
+check "agents garbage changes nothing" "$U status >/dev/null; test \$(state) = working"
+mv ~/stub/claude.ok ~/stub/claude; mkdir -p $CD/unigent/tasks/20260103-0000-truth; printf 'Status: done\nSummary: s\n' > $CD/unigent/tasks/20260103-0000-truth/result.md
+check "unlisted session with a result is idle" "$U status >/dev/null; test \$(state) = idle"
+$U reg set app Session=- >/dev/null; rm -f ~/stub/agents.json
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
