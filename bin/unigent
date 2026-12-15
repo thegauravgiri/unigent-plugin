@@ -14,6 +14,7 @@ case "$cmd" in
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
   reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;
   questions)  exec $UNIGENT_PY -I "$S/questions.py" "$@" ;;
+  trial-report) exec $UNIGENT_PY -I "$S/trial_report.py" "$@" ;;
   home)       exec $UNIGENT_PY -I "$S/hooks/hook.py" home "$@" ;;
   sync)       exec $UNIGENT_PY -I "$S/hooks/hook.py" sync "$@" ;;
   template)   f="$CODE/templates/${1:?usage: unigent template <task-brief|task-result|handoff|bootstrap-brief>}.md"
@@ -32,6 +33,7 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent push <project> [branch] [--dry-run]
   unigent onboard ... | discover | cleanup [project] [--dry-run]
   unigent usage [--json]                 5-hour and weekly usage, and the mode it implies
+  unigent trial-report [--since DATE]    plan-critic trial: metrics and the keep/drop rule
   unigent reg get|set|list|rm ...        registry rows
   unigent home <project>                 folder of the project's latest task
   unigent template <name>                print a brief or result template

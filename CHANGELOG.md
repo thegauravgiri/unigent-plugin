@@ -10,6 +10,7 @@
 - **One named helper at L2**: the brief's `Helper: none | plan | diff | research` line decides it, and dispatch puts that helper's rules in the session prompt. `plan` is new: `unigent:verifier` criticises `plan.md` before the build, at most 10 issues and two rounds, and the lead records the outcome in `critique.md`. A helper below L2 is refused.
 - **The last handoff travels along**: a fresh task at L1 or above gets the project's previous `handoff.md` in its context folder.
 - **High-risk plans go to the owner**: sessions stop after the plan when the work touches production, data migrations, authentication or billing.
+- **Trial tooling**: `unigent trial-report [--since DATE]` compares tasks that had a plan critic with control tasks (critic hits, time to done, owner questions, rework within 7 days, usage trend) and applies the keep/drop rule. Briefs take `Fixes: <task-id>` and `Trial: control`. The ledger gains `tags` and `critique` rows, and `usage-log.csv` in the home folder records usage percentages at dispatch and finish. Guide: `docs/trial.md`.
 - **Proposed patterns** for the owner to review: `docs/patterns-proposed.md`.
 
 ## 0.2.4

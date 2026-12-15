@@ -39,6 +39,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
    High-risk work (production, data migrations, authentication, billing): the session stops after its plan and asks the owner. Write `Plan approved by the owner` in the brief only when the owner has approved that plan in this conversation.
 4. **Write the brief** from `unigent template task-brief` into `briefs/<project>-<slug>.md`. It must be self-contained: the session knows nothing of this conversation. Include objective, "Done when" with a negative test (for bugs: reproduce first, rerun after), tools, out-of-bounds, and the pattern files to read by name (dispatch copies knowledge/patterns into the task folder's context/).
    - `dispatch` attaches the project's last `handoff.md` by itself. When the task depends on another project, name that project's latest `handoff.md` in `Context:`, and only if both have the same Group in `registry.md`.
+   - `Fixes: <task ID>` when the task repairs something an earlier task delivered. `Trial: control` only while the owner runs the plan-critic trial (`$(unigent path)/docs/trial.md`); then alternate as that guide says.
    - `Live change: yes` when the result will be deployed. The owner deploys, from the steps the session writes in `handoff.md`.
    - `Time check`: name the slowest step (a render, a full test suite) so the session times a small sample before it commits its budget to it. Give a larger `--budget` when the step alone needs most of it.
 5. **Dispatch**: `unigent dispatch <project> <level> briefs/<file>.md`.
@@ -84,6 +85,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 | `unigent dispatch <project> <L0-L3> <brief> [--resume] [--approved] [--bootstrap] [--model m] [--effort e] [--dry-run]` | start or resume a session |
 | `unigent status` / `unigent usage` | registry, usage and queue / real usage and the mode it implies |
 | `unigent questions` / `unigent reply <project> "<answer>"` | what sessions ask / answer with the owner's words |
+| `unigent trial-report [--since DATE]` | results of the plan-critic trial; show the owner, who decides |
 | `unigent push <project> [branch] [--dry-run]` | push a task branch, only on the owner's request |
 | `unigent discover` / `unigent onboard --pick <sel> [--gitignore]` / `<name> <path>` / `--activate <name>` / `--split <name>` / `--set-group <name> <g>` | find, register, prepare or group projects |
 | `unigent cleanup [<project>] [--dry-run]` | remove finished sessions and merged worktrees |

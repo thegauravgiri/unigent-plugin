@@ -223,6 +223,54 @@ check "no handoff, no mention"      "$U reg set ws-backend Session=- >/dev/null;
 check "verifier has a plan mode"    "grep -q '^## Plan mode' $P/agents/verifier.md && grep -q 'At most 10 issues' $P/agents/verifier.md"
 check "orchestrator picks the helper" "bash $P/scripts/hooks/sync-home.sh; grep -q 'Which helper' ~/uhome/.unigent/orchestrator.md"
 rm -f ~/uhome/daily-cap
+# the trial: what dispatch and the Stop hook record, and what trial-report makes of it
+echo 99 > ~/uhome/daily-cap; FIXED=20260105-0000-last
+mkdir -p ~/.config/unigent; python3 -c 'import json,os,time; json.dump({"five_hour":{"used_percentage":12,"resets_at":time.time()+3600},"seven_day":{"used_percentage":34,"resets_at":time.time()+3600},"updated_at":int(time.time())},open(os.path.expanduser("~/.config/unigent/usage.json"),"w"))'
+brief t1 "Helper: plan, because x
+Fixes: $FIXED"
+check "ledger records helper and fixes" "go L2 t-tags && grep -q \"| app | L2 | sonnet | tags | helper=plan fixes=$FIXED |\" ~/uhome/ledger.md"
+check "usage recorded at dispatch"  "grep -qE ',[0-9]{8}-[0-9]{4}-t-tags,dispatched,12,34$' ~/uhome/usage-log.csv"
+brief t2 'Trial: control'
+check "ledger records trial control" "go L1 t-ctl && grep -q '| app | L1 | sonnet | tags | trial=control |' ~/uhome/ledger.md"
+N0=$(grep -c '| tags |' ~/uhome/ledger.md); cp $P/templates/task-brief.md ~/uhome/briefs/h.md
+check "unedited brief records no tags" "go L1 t-none && test \$(grep -c '| tags |' ~/uhome/ledger.md) -eq $N0"
+brief t3 'Fixes: the login thing'
+check "bad Fixes line refused"      "! go L1 t-badfix > /tmp/h 2>&1; grep -q 'not a task ID' /tmp/h"
+$U reg set app Session=dddd0002 "Task ID=20260106-0000-crit" Level=L2 Status=working >/dev/null; mkdir -p $CD/unigent/tasks/20260106-0000-crit
+printf 'Blocking: 3 · accepted: 2 · plan changed: yes\n\n1. x\n' > $CD/unigent/tasks/20260106-0000-crit/critique.md
+stop2() { printf '{"cwd":"%s","session_id":"dddd0002-0000","hook_event_name":"Stop","last_assistant_message":"Status: done\\nSummary: s"}' "$APP" | bash $P/scripts/hooks/log-turn.sh; }
+check "critique counts reach the ledger" "stop2; grep -q '| 20260106-0000-crit | app | L2 | - | critique | blocking=3 accepted=2 changed=yes |' ~/uhome/ledger.md"
+check "usage recorded at finish"    "grep -q ',20260106-0000-crit,finished,12,34$' ~/uhome/usage-log.csv"
+rm -f ~/.config/unigent/usage.json ~/uhome/daily-cap; $U reg set app Session=- Status=idle >/dev/null
+TH=$HOME/trialhome; mkdir -p $TH; cp ~/uhome/registry.md $TH/; LH=$(cat $P/templates/home/ledger.md)
+row() { printf '| 2026-01-%s | %s | %s | app | %s | - | %s | %s |\n' "$@" >> $TH/ledger.md; }   # row <day> <time> <task> <level> <event> <outcome>
+trial() { # trial <changed yes|no> <control minutes> <critiques>: 40-minute critic tasks (half of them hits when yes) and four control tasks
+  echo "$LH" > $TH/ledger.md; local i c
+  for i in $(seq 1 $3); do c=no; [ $((i % 2)) = 1 ] && c=$1
+    row 1$i 10:00 2026011$i-1000-p L2 dispatched x; row 1$i 10:00 2026011$i-1000-p L2 tags helper=plan
+    row 1$i 10:20 2026011$i-1000-p L2 finished needs-input; row 1$i 10:40 2026011$i-1000-p L2 critique "blocking=1 accepted=1 changed=$c"; row 1$i 10:40 2026011$i-1000-p L2 finished done; done
+  for i in 1 2 3 4; do row 1$i 12:00 2026011$i-1200-c L1 dispatched x; row 1$i 12:00 2026011$i-1200-c L1 tags trial=control; row 1$i 12:$2 2026011$i-1200-c L1 finished done; done
+}
+TR="env UNIGENT_HOME=$TH $U trial-report"
+trial yes 35 6
+check "trial-report keeps"          "$TR | tee /tmp/tr | grep -q '^Decision: KEEP' && grep -q '3 of 6' /tmp/tr && grep -qE 'Time to done.* 40 min .* 35 min' /tmp/tr"
+trial no 35 6;  check "trial-report drops" "$TR | grep -q '^Decision: DROP'"
+trial yes 10 6; check "trial-report: too slow is the owner's call" "$TR | tee /tmp/tr | grep -q '^Decision: OWNER' && grep -q '30 min longer' /tmp/tr"
+trial no 35 5;  check "trial-report: under 6 critiques is the owner's call" "$TR | tee /tmp/tr | grep -q '^Decision: OWNER' && grep -q '5 of the 6' /tmp/tr"
+trial yes 35 6; check "trial-report --since filters" "$TR --since 2026-01-14 | tee /tmp/tr | grep -q '^Decision: OWNER' && grep -q '3 of the 6' /tmp/tr"
+row 13 09:00 20260113-0900-f L1 dispatched x; row 13 09:00 20260113-0900-f L1 tags fixes=20260111-1000-p
+row 25 09:00 20260125-0900-g L1 dispatched x; row 25 09:00 20260125-0900-g L1 tags fixes=20260112-1000-p
+check "trial-report counts rework within 7 days only" "$TR | grep -qE '^Rework.* 1 of 6 .* 0 of 4'"
+check "trial-report counts owner questions" "$TR | grep -qE '^Owner questions.* 1\.0 .* 0\.0'"
+check "trial-report without usage says so" "$TR | grep -q 'Usage trend: not available'"
+printf '2026-01-11 10:00,20260111-1000-p,dispatched,10,20\n2026-01-16 10:40,20260116-1000-p,finished,50,45\n' > $TH/usage-log.csv
+check "trial-report shows the usage trend" "$TR | grep 'Usage trend' | grep -q 'weekly 20% to 45%'"
+echo "$LH" > $TH/ledger.md
+check "trial-report on an empty ledger" "$TR | tee /tmp/tr | grep -q 'not enough data' && ! grep -q 'KEEP\|DROP' /tmp/tr"
+row 11 10:00 20260111-1000-n L1 dispatched x; row 11 10:30 20260111-1000-n L1 finished done
+check "trial-report without trial tasks" "$TR | tee /tmp/tr | grep -q 'not enough data' && ! grep -q 'KEEP\|DROP' /tmp/tr"
+check "trial-report rejects a bad date" "! $TR --since soon > /tmp/tr 2>&1; grep -q 'YYYY-MM-DD' /tmp/tr"
+check "trial guide exists"          "grep -q 'Trial: control' $P/docs/trial.md"
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"

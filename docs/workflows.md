@@ -1,10 +1,30 @@
 # unigent workflows: plan
 
-Dec 15, 2026 · reviewed plan, replaces `workflows-draft.md` · nothing here is built yet
+Dec 15, 2026 · reviewed plan, replaces `workflows-draft.md` · built on the same day, not yet released
 
 How a task gets a second opinion when it needs one, and what to fix before adding that. It extends `spec.md` and keeps its levels L0 to L3.
 
 Numbers in square brackets point to [Sources](#sources). "Assumed (untested)" marks a statement about Claude Code that no source or test confirms.
+
+## Status
+
+| Part | State | Where |
+| --- | --- | --- |
+| Phase 1, task 1: cleanup and caps | Built | `cleanup.sh`, `dispatch.sh`, `lib.sh` |
+| Phase 1, task 2: registry | Built | `hook.py`, `status.sh` |
+| Phase 1, task 3: templates and patterns | Built | `templates/`, `patterns-proposed.md` |
+| Phase 2: the helper line | Built | `dispatch.sh`, `verifier.md`, `templates/`, `spec.md` |
+| Phase 3: trial tooling | Built | `trial_report.py`, `trial.md` |
+| Phase 3: the two-week trial | Not started | The owner picks the projects |
+
+All checks run against a stub `claude`. Still to confirm with the real one:
+
+- **T9**: a lead continues by itself when its helper finishes. Seen twice in this task, not yet on the sandbox.
+- **T10**: an L2 lead can start only the allowed helper, and only one at a time.
+- **Helper wait**: the real Stop hook input lists the running helper in `background_tasks`, so the project stays `working`.
+- **Idle notice**: whether Claude Code sends `idle_prompt` to background sessions at all. The fix is harmless if it does not.
+
+The phase sections below are the plan as it was approved, with notes where the build differs.
 
 ## Summary
 
@@ -13,7 +33,7 @@ Numbers in square brackets point to [Sources](#sources). "Assumed (untested)" ma
 - The critic is the existing `unigent:verifier` role given a plan instead of a diff. No new roles.
 - Projects share knowledge through files. The next lead gets the previous task's `handoff.md`.
 - The owner makes every merge, push and deploy decision, and approves high-risk plans.
-- First fix the session tracking and cleanup bugs (Phase 1). One of them fires every time a lead waits for a helper.
+- Phase 1 fixed the session tracking and cleanup bugs first. One of them fired every time a lead waited for a helper.
 
 ## Workflow
 
@@ -102,7 +122,7 @@ The orchestrator checks the Group column before it attaches another project's fi
 
 Three tasks for this repository, each at L1, in this order. All need the owner's approval because they change code or shipped templates.
 
-"Reproduced" means a stub `claude` in a throwaway HOME showed that unigent's script behaves this way. It does not prove that the real CLI sent the same input on the day. "Seen live" means it happened in this task's own session on Claude Code 2.1.347. Setups are in this task's `plan.md`, cases A to H. The changes below are designs; none has been prototyped.
+"Reproduced" means a stub `claude` in a throwaway HOME showed that unigent's script behaves this way. It does not prove that the real CLI sent the same input on the day. "Seen live" means it happened in this task's own session on Claude Code 2.1.347. Setups are in this task's `plan.md`, cases A to H. The line numbers refer to the code before the fixes.
 
 Every task also has to pass the existing suite: `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh`.
 
@@ -134,6 +154,8 @@ Every task also has to pass the existing suite: `env -i HOME="$(mktemp -d)" PATH
 | `cleanup removes merged` (negative test) | A merged, finished session is still removed |
 | `second L3 queued` | Exit 2, "an L3 task is already running" |
 | `L3 allowed beside L1` (negative test) | Dry run passes while an L1 task works |
+
+**Built in addition**: the owner hit a wrong session count on December 15. The orchestrator's own background session took one of the two slots. Now only task sessions that are working count. Checks: `orchestrator not counted`, `waiting sessions not counted`, and the negative test `two working still queue a third`.
 
 **Known limit**: a branch merged by squash or rebase does not count as merged, so its worktree stays until the owner removes it. That is the safe side.
 
@@ -192,7 +214,7 @@ These are lessons, not code. They go through the knowledge inbox as usual.
 
 ## Phase 2: the helper line
 
-Start only when Phase 1 is merged and the spec's tests T9 (the lead wakes up) and T10 (role limits) pass on the sandbox project. T9 has worked twice: in this task the lead continued by itself after the researcher and after the second critique (Claude Code 2.1.347). If it fails on the sandbox, the spec's fallback is `CLAUDE_CODE_FORK_SUBAGENT=0`, which lets Claude wait for a helper inside its turn [9]. That it works with `claude --bg` is assumed (untested).
+The plan was to start only after Phase 1 was merged and the spec's tests T9 (the lead wakes up) and T10 (role limits) had passed on the sandbox project. The owner waived that, so both are still to be confirmed live. T9 has worked twice: in this task the lead continued by itself after the researcher and after the second critique (Claude Code 2.1.347). If it fails on the sandbox, the spec's fallback is `CLAUDE_CODE_FORK_SUBAGENT=0`, which lets Claude wait for a helper inside its turn [9]. That it works with `claude --bg` is assumed (untested).
 
 | File | Change |
 | --- | --- |
@@ -201,9 +223,9 @@ Start only when Phase 1 is merged and the spec's tests T9 (the lead wakes up) an
 | `templates/orchestrator.md` | The "Which helper" table, and attaching the last `handoff.md` |
 | `docs/spec.md` | The edits below |
 
-No new dispatch flags are needed. The L2 rules in `dispatch.sh` already allow one verifier or researcher.
+No new dispatch flags are needed. `dispatch.sh` reads the `Helper:` line, refuses a helper below L2, and adds that helper's rules to the session prompt. It also copies the project's last `handoff.md` into the task's `context/` folder, so the orchestrator does not have to attach it.
 
-Edits to `spec.md` when this is adopted:
+Edits made to `spec.md`:
 
 - The L2 row names the three uses of the helper.
 - The line "only the lead session spawns subagents, and only at L3" becomes "at L2 and L3". It contradicts the spec's own L2 row.
@@ -222,6 +244,8 @@ Two weeks on two projects. It gives a signal, not proof: the number of tasks wil
 | Owner questions | Ledger: `finished` rows with `needs-input` for the task |
 | Rework | Follow-up briefs carry `Fixes: <task-id>`; count them within 7 days of the merge |
 | Usage | `unigent usage --json` before and after. Other sessions and chat share the limit, so read it as a trend |
+
+`unigent trial-report` computes this table and applies the rule. The guide is in [trial.md](trial.md). Two details differ from the plan: the comparison tasks carry `Trial: control` in the brief, because the ledger could not tell them apart otherwise, and rework counts from the task's finish, because the ledger does not know the merge date.
 
 **Decide by this rule**, set before the trial starts. The numbers are starting guesses.
 
@@ -263,13 +287,15 @@ Two weeks on two projects. It gives a signal, not proof: the number of tasks wil
 | A critic on every task | Multi-agent work costs 3 to 10 times a single agent [1]; most tasks are small enough for L1 |
 | Agent teams | Already out of scope in the spec, and about 7 times the tokens of a standard session when teammates run in plan mode [12] |
 
-## Open decisions for the owner
+## Decisions
 
-1. **Start Phase 1?** Recommended: yes, tasks 1, 2, 3 in that order. Task 1 prevents loss of work.
-2. **May one L2 task use both a plan critic and a diff check?** Recommended: no. Both together need L3 approval until the trial shows what each is worth.
-3. **Drop the memory card and contract files for now?** Recommended: yes. Look again after the trial if leads keep rediscovering the same facts or two projects break each other's interface.
-4. **Which two projects for the trial?** Recommended: two active ones with tests that run in a few minutes, in different client groups.
-5. **Turn off the `rtk` hook in task sessions?** Recommended: yes, for one week, then compare. In auto mode Claude Code can deny a command that a hook has rewritten [8]. This task lost three turns to that.
+The owner took these on December 15, 2026.
+
+1. Build all three phases at once. The gate before Phase 2 (Phase 1 merged, T9 and T10 passed) is waived.
+2. One L2 task does not get both a plan critic and a diff check. Both together need L3.
+3. The memory card and contract files wait. Look again after the trial if leads keep rediscovering the same facts, or two projects break each other's interface.
+4. The trial projects are chosen later. Recommended: two active ones with tests that run in a few minutes, in different client groups.
+5. The `rtk` hook is a setting on the owner's machine, so it is described in `patterns-proposed.md` and not changed here.
 
 ## Sources
 

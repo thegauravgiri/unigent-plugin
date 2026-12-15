@@ -21,6 +21,7 @@
       "Bash(unigent template:*)",
       "Bash(unigent usage)",
       "Bash(unigent usage --json)",
+      "Bash(unigent trial-report:*)",
       "Bash(unigent version)",
       "Bash(unigent path)",
       "Bash(unigent help)",

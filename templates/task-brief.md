@@ -7,6 +7,8 @@ Context: <files, issues, constraints>
 Read first: the project's CLAUDE.md and <pattern file names; dispatch copies them to the task folder's context/>
 Tools: <tools or commands the task needs>
 Helper: none | plan | diff | research, because <one line; anything but none needs L2>
+Fixes: none | <task ID of the earlier task this one repairs>
+Trial: none | control <only during the plan-critic trial>
 Live change: no | yes <if yes, handoff.md needs the deploy steps>
 Time check: <the slowest step and how to time a small sample of it first, or none>
 Out of bounds: <what not to touch>

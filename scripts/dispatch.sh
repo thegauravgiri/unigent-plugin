@@ -87,6 +87,16 @@ case "${HELPER:=none}" in
   *) die "the brief's Helper line says '$HELPER'; use none, plan, diff or research" ;;
 esac
 
+# "Fixes: <task-id>" and "Trial: control" are recorded with the helper in the ledger, for trial-report.
+FIXES=$(sed -n 's/^Fixes:[[:space:]]*//p' "$BRIEF" | head -1 | tr -d '\r' | sed 's/[[:space:]].*//')
+case "$FIXES" in none|'<'*) FIXES="" ;; esac
+if [ -n "$FIXES" ] && ! [[ "$FIXES" =~ ^[0-9]{8}-[0-9]{4}-[a-z0-9-]+$ ]]; then die "the brief's Fixes line is not a task ID: '$FIXES' (expected YYYYMMDD-HHMM-name, or none)"; fi
+TAGS=""
+[ "$HELPER" = none ] || TAGS="helper=$HELPER"
+if grep -qi '^Trial:[[:space:]]*control' "$BRIEF"; then TAGS="$TAGS trial=control"; fi
+[ -z "$FIXES" ] || TAGS="$TAGS fixes=$FIXES"
+tag() { if [ -n "$TAGS" ]; then ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" tags "${TAGS# }"; fi; }
+
 queue() { # queue <reason>
   if [ $DRY = 1 ]; then echo "DRY RUN: would queue ($1)"; exit 2; fi
   [ -f "$UNIGENT/queue.md" ] || printf '# Queue\n\n| Date | Project | Level | Brief | Reason |\n| --- | --- | --- | --- | --- |\n' > "$UNIGENT/queue.md"
@@ -247,6 +257,7 @@ mkdir -p "$TASK_DIR/context"
 cp "$BRIEF" "$TASK_DIR/$BRIEF_NAME"
 if [ -n "${LIVE_NAME:-}" ]; then
   ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" followup-ready "$SHORT (live, in place)"
+  tag
   echo "live: session $SHORT is still open; send the follow-up in place with SendMessage now"
   echo "  to: $LIVE_NAME"
   echo "  message: Follow-up from the owner (relayed by the orchestrator): read $TASK_DIR/$BRIEF_NAME and do it in this same session and workspace, under the same rules. Write result.md and handoff.md again when done.$(printf '%s' "$HELPER_RULE" | tr '\n' ' ' | tr -s ' ')"
@@ -268,6 +279,8 @@ SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | aw
 
 reg set "$PROJECT" Status=working "Session=$SHORT_ID" "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" dispatched "$SHORT_ID"
+tag
+pyx -I "$CODE/scripts/usage.py" --record "$TASK_ID" dispatched 2>/dev/null || true
 nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT_ID" "$BUDGET" >/dev/null 2>&1 &
 disown || true
 

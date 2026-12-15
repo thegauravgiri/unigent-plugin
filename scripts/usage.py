@@ -9,6 +9,7 @@ line (kept in ~/.config/unigent/statusline-next.json) or a short unigent one.
   usage.py                  print usage and the implied mode
   usage.py --mode           print only the implied mode: green, amber, red or unknown
   usage.py --json           machine-readable
+  usage.py --record <task-id> <event>   append the current percentages to <home>/usage-log.csv, if known
   usage.py tap              (status line command; reads Claude Code's JSON on stdin)
   usage.py --install        make the status line the tap, keeping the current one behind it
   usage.py --uninstall      restore the previous status line
@@ -137,7 +138,21 @@ def install(undo=False):
     os.replace(tmp, SETTINGS)
 
 
+def record(root, task, event):
+    """One line per dispatch and finish: time, task, event, 5-hour %, weekly %. Nothing when usage is unknown."""
+    ws, _ = windows()
+    if not ws:
+        return
+    pct = [f"{ws[k]['used_percentage']:.0f}" if k in ws else "" for k in ("five_hour", "seven_day")]
+    with open(os.path.join(root, "usage-log.csv"), "a", encoding="utf-8", newline="\n") as f:
+        f.write(",".join([time.strftime("%Y-%m-%d %H:%M"), task, event] + pct) + "\n")
+
+
 def main(argv):
+    if argv[:1] == ["--record"] and len(argv) == 3:
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        from paths import home
+        return record(home(), argv[1], argv[2])
     if argv[:1] == ["tap"]:
         return tap()
     if "--install" in argv:

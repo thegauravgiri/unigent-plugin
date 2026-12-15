@@ -10,7 +10,7 @@ Bash plus Python 3.8+ (stdlib only, no package manifest, no lockfile, no depende
 
 - `bin/unigent`: single entry point; dispatches `unigent <cmd>` to `scripts/<cmd>.sh` or a `.py` helper.
 - `scripts/*.sh`: commands (`dispatch`, `status`, `onboard`, `cleanup`, `push`, `reply`, `setup`, `start`, `usage`, `watchdog`, `sync-groups`, `dev-mode`). `lib.sh` is the shared helper file (sourced, never run); every `claude` CLI call lives in these scripts.
-- `scripts/*.py`: `reg.py` (registry table), `discover.py`, `questions.py`, `usage.py`, `notify.py`, `sync_home.py`, `paths.py`; `py.sh` finds a Python interpreter.
+- `scripts/*.py`: `reg.py` (registry table), `discover.py`, `questions.py`, `usage.py`, `notify.py`, `trial_report.py`, `sync_home.py`, `paths.py`; `py.sh` finds a Python interpreter.
 - `scripts/hooks/`: hook wrappers (`*.sh`) plus `hook.py` and `guard.py`; wired up in `hooks/hooks.json`.
 - `commands/*.md`: the `/unigent:*` slash commands. `agents/*.md`: role subagents (builder, designer, researcher, verifier).
 - `templates/`: orchestrator rules (`orchestrator.md`), task brief/result/handoff templates, and `home/` seed files copied into a new home.
@@ -27,9 +27,9 @@ Read-only commands that work without a home folder: `bin/unigent help`, `bin/uni
 
 ## Test and lint
 
-- Tests: `tests/e2e.sh` (51 checks; README still says 40). It writes to `$HOME` (git config, `~/.claude.json`, a test home) and to `/tmp/out`, so never run it with your real HOME:
+- Tests: `tests/e2e.sh` (121 checks). It writes to `$HOME` (git config, `~/.claude.json`, a test home) and to `/tmp/out`, so never run it with your real HOME:
   `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh`
-  (add `/opt/homebrew/bin` to PATH if git or python3 live there). Last run on macOS: `51 passed, 0 failed`.
+  (add `/opt/homebrew/bin` to PATH if git or python3 live there). Last run on macOS: `121 passed, 0 failed`.
 - Syntax checks (no linter is configured): `bash -n scripts/*.sh scripts/hooks/*.sh bin/unigent tests/e2e.sh` and `python3 -m py_compile scripts/*.py scripts/hooks/*.py`. Both pass. py_compile leaves `__pycache__/` (gitignored); delete it afterwards if you want a clean tree.
 - When adding a feature, add a `check "<name>" '<command>'` line to `tests/e2e.sh`.
 

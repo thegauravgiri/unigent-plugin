@@ -30,6 +30,7 @@ try:
 except SystemExit:  # unigent not set up on this machine: hooks do nothing
     sys.exit(0)
 import reg  # noqa: E402
+import usage  # noqa: E402
 
 MAX_LOG = 4000
 
@@ -141,6 +142,17 @@ def sync_task(row):
                 f.write(wt + "\n")
 
 
+def critique_counts(row):
+    """Ledger form of critique.md's count line ("Blocking: 3 · accepted: 2 · plan changed: yes"), or ""."""
+    try:
+        with open(os.path.join(task_home(row["Path"], row["Task ID"]), "critique.md"), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return ""
+    m = re.search(r"Blocking\W+(\d+)\W+accepted\W+(\d+)\W+plan changed\W+(yes|no)\b", text, re.I)
+    return f"blocking={m.group(1)} accepted={m.group(2)} changed={m.group(3).lower()}" if m else ""
+
+
 def log_turn(data):
     name, row = project_for(data.get("cwd") or os.getcwd())
     if not row:
@@ -160,8 +172,12 @@ def log_turn(data):
     if event != "Stop" or not is_result(msg) or row["Session"] != sid:
         return
     out = outcome(msg)
+    start = f"| {now:%Y-%m-%d} | {now:%H:%M} | {row['Task ID']} | {name} | {row['Level']} | - |"
+    counts = critique_counts(row)
     with open(os.path.join(ROOT, "ledger.md"), "a", encoding="utf-8", newline="\n") as f:
-        f.write(f"| {now:%Y-%m-%d} | {now:%H:%M} | {row['Task ID']} | {name} | {row['Level']} | - | finished | {out} |\n")
+        if counts:
+            f.write(f"{start} critique | {counts} |\n")
+        f.write(f"{start} finished | {out} |\n")
     summary = field(msg, "Summary")[:80] or row["Last task"]
     up = os.path.dirname(row["Path"])
     ready = any(os.path.isfile(os.path.join(row["Path"], f)) for f in ("CLAUDE.md", "AGENTS.md")) or (
@@ -173,6 +189,7 @@ def log_turn(data):
         with open(os.path.join(ROOT, "knowledge", "inbox.md"), "a", encoding="utf-8", newline="\n") as f:
             f.write(f"- [ ] {now:%Y-%m-%d} · {name} · {row['Task ID']} · {lesson} "
                     f"(evidence: {task_home(row['Path'], row['Task ID'])}/result.md)\n")
+    usage.record(ROOT, row["Task ID"], "finished")   # last, so a failure here costs nothing else
 
 
 def archive(data):

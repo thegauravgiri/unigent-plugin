@@ -8,7 +8,7 @@ you ──▶ unigent (orchestrator) ──▶ project-a session   (background, 
                                └─▶ project-c           (idle, ready)
 ```
 
-Requires Claude Code with background sessions (`claude --bg`, agent view), git, and Python 3.8+. Works on macOS and Linux (a 40-check suite runs on both, including bash 3.2), and is built for WSL and Windows with Git for Windows (its Git Bash runs the scripts and hooks); Windows has been reviewed but not yet run on a Windows machine, so reports are welcome.
+Requires Claude Code with background sessions (`claude --bg`, agent view), git, and Python 3.8+. Works on macOS and Linux (an end-to-end suite of more than 100 checks covers it, including bash 3.2), and is built for WSL and Windows with Git for Windows (its Git Bash runs the scripts and hooks); Windows has been reviewed but not yet run on a Windows machine, so reports are welcome.
 
 **What it adds to Claude Code's own agent view.** Agent view lists and steers background sessions. unigent is the layer that decides *which* session, *how much* it may spend, and *what it may never do*: one conversation across all your projects, cost levels tied to your real usage limits, client isolation, guard rails enforced by hooks, and task records that travel with the repo.
 
@@ -36,10 +36,10 @@ Requires Claude Code with background sessions (`claude --bg`, agent view), git, 
 | --- | --- | --- | --- |
 | L0 | one short low-effort run | lookups, one-file edits | 10 min |
 | L1 | one agent: plan, build, self-check | most tasks (default) | 30 min |
-| L2 | L1 plus one read-only helper | large reading or independent checks, with a stated reason | 45 min |
+| L2 | L1 plus one read-only helper, named in the brief: a plan critic, a diff verifier or a researcher | costly-to-redo plans, independent checks or large reading, with a stated reason | 45 min |
 | L3 | a lead plus up to 3 role subagents in separate worktrees | large or parallel work, only after L1/L2 hit a real limit, and only with your approval | 90 min |
 
-Role subagents ship with the plugin: `unigent:researcher` (read-only, sourced briefs), `unigent:verifier` (checks the result against the brief, including a negative test), `unigent:builder` (writes in its own worktree) and `unigent:designer` (UI and structure options). Subagents cannot spawn more subagents.
+Role subagents ship with the plugin: `unigent:researcher` (read-only, sourced briefs), `unigent:verifier` (checks the result against the brief, including a negative test, or criticises the plan before anything is built), `unigent:builder` (writes in its own worktree) and `unigent:designer` (UI and structure options). Subagents cannot spawn more subagents.
 
 **Usage modes**: green (everything, L3 with approval), amber (L0 and L1 only, one at a time), red (queue new work), freeze (dispatch nothing). You set one; with the usage guard on (`unigent usage --install`, which keeps any status line you already have), your real 5-hour and weekly usage can make it stricter, never looser: 80% means amber, 95% means red. Caps: 2 working sessions at once (sessions waiting for you do not count), 1 at L3, 6 tasks a day at L1 and above (set your own number in `daily-cap` in your home folder).
 
@@ -115,6 +115,6 @@ bin/unigent dev-mode off               # back to the published GitHub version
 
 To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `unigent dev-mode status` shows which copy is active.
 
-Tests: `tests/e2e.sh` runs 40 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both.
+Tests: `tests/e2e.sh` runs more than 100 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both.
 
-Design and rationale: `docs/spec.md`.
+Design and rationale: `docs/spec.md`. How helpers are used and why: `docs/workflows.md`. Measuring whether the plan critic pays off: `docs/trial.md` and `unigent trial-report`.
