@@ -15,6 +15,7 @@ check() { if eval "$2" >/tmp/out 2>&1; then ok "$1"; else bad "$1"; sed 's/^/   
 mkdir -p $HOME/stub && cat > $HOME/stub/claude <<'S'
 #!/usr/bin/env bash
 case "$*" in
+  *"agents --json --all"*) cat "$HOME/stub/agents-all.json" 2>/dev/null || cat "$HOME/stub/agents.json" 2>/dev/null || echo '[]' ;;
   *"agents --json"*) cat "$HOME/stub/agents.json" 2>/dev/null || echo '[]' ;;
   *--version*) echo "2.1.346 (Claude Code)" ;;
   *--bg*) printf '%s\n' "$@" > "$HOME/stub/bg-args"; echo "backgrounded · deadbeef · stub"; ;;
@@ -297,6 +298,12 @@ agents "$(sess cccc0104 done busy unigent ~/uhome)" "$(sess cccc0105 done busy u
 check "start picks most recent of several"        "$U start | grep -q 'stub: attach cccc0105'"
 agents "$(sess cccc0101 done busy unigent ~/uhome)"
 check "start --new starts fresh"                  "$U start --new | grep -q 'stub: --name unigent'"
+agents "$(sess cccc0106 done "" unigent ~/uhome)"
+mv ~/stub/agents.json ~/stub/agents-all.json; echo '[]' > ~/stub/agents.json
+check "start ignores exited session (only in --all)" "$U start | grep -q 'stub: --continue'"
+rm -f ~/stub/agents-all.json
+agents "$(sess cccc0107 done busy unigent ~/uhome 4242)"
+check "start attaches to running session in state done" "$U start | grep -q 'stub: attach cccc0107'"
 rm -f ~/stub/agents.json
 check "start without background continues"        "$U start | grep -q 'stub: --continue'"
 echo 'not json' > ~/stub/agents.json
