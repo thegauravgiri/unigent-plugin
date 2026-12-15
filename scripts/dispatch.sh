@@ -79,8 +79,12 @@ GROUP=$(reg get "$PROJECT" Group)
 
 # The brief's "Helper:" line names the one helper an L2 task may use: plan, diff or research. Missing, none or
 # the unedited template line means none.
-HELPER=$(sed -n 's/^Helper:[[:space:]]*//p' "$BRIEF" | head -1 | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z].*//')
-case "${HELPER:=none}" in
+# brief_field <name>: the value of a "Name: value" line, tolerating markdown (**Name:** `value`) and CRLF.
+brief_field() { sed -n "s/^[[:space:]>*_-]*$1[*_]*[[:space:]]*:[*_\`[:space:]]*//p" "$BRIEF" | head -1 | tr -d '\r'; }
+RAW_HELPER=$(brief_field Helper)
+HELPER=$(printf '%s' "$RAW_HELPER" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z].*//')
+[ -n "$HELPER" ] || HELPER=${RAW_HELPER:-none}   # a line that cannot be read is refused below, not ignored
+case "$HELPER" in
   none) ;;
   plan|diff|research)
     case $LEVEL in L2|L3) ;; *) die "the brief asks for 'Helper: $HELPER', which needs L2 (one helper) or L3. Raise the level, or set 'Helper: none'." ;; esac ;;
@@ -88,12 +92,12 @@ case "${HELPER:=none}" in
 esac
 
 # "Fixes: <task-id>" and "Trial: control" are recorded with the helper in the ledger, for trial-report.
-FIXES=$(sed -n 's/^Fixes:[[:space:]]*//p' "$BRIEF" | head -1 | tr -d '\r' | sed 's/[[:space:]].*//')
+FIXES=$(brief_field Fixes | sed 's/[*_`[:space:]].*//')
 case "$FIXES" in none|'<'*) FIXES="" ;; esac
 if [ -n "$FIXES" ] && ! [[ "$FIXES" =~ ^[0-9]{8}-[0-9]{4}-[a-z0-9-]+$ ]]; then die "the brief's Fixes line is not a task ID: '$FIXES' (expected YYYYMMDD-HHMM-name, or none)"; fi
 TAGS=""
 [ "$HELPER" = none ] || TAGS="helper=$HELPER"
-if grep -qi '^Trial:[[:space:]]*control' "$BRIEF"; then TAGS="$TAGS trial=control"; fi
+if brief_field Trial | grep -qi '^control'; then TAGS="$TAGS trial=control"; fi
 [ -z "$FIXES" ] || TAGS="$TAGS fixes=$FIXES"
 tag() { if [ -n "$TAGS" ]; then ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" tags "${TAGS# }"; fi; }
 

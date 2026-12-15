@@ -1,23 +1,16 @@
 # Task result
 Status: done
-Summary: The final plan is in docs/workflows.md, reviewed in two critique rounds and checked against sources.
-Final workflow:
-1. The orchestrator picks project and level, writes the brief, and attaches the last handoff.md.
-2. One fresh lead session per task does the work. No permanent PM and no chat between PMs.
-3. L0 and L1 stay solo. L2 adds one helper, named in the brief: plan critic, diff verifier or researcher.
-4. The lead writes plan.md. The critic returns at most 10 issues; a second round runs only after blocking issues.
-5. If they still disagree, or the plan is high-risk, the owner decides.
-6. The lead builds, then checks "Done when" and the negative test.
-7. Parallel builders, or a critic plus a verifier, need L3 and the owner's approval.
-8. For live changes the handoff holds the deploy command, smoke test, rollback and limits.
-9. The owner reviews, merges, pushes and deploys.
-Top 3 changes from review and research:
-1. Two new roles and two flags became one Helper line that reuses the verifier; the draft broke the spec's caps.
-2. The memory card and contract files are deferred; the existing handoff.md is attached instead.
-3. Phase 1 became three tasks with files, checks and negative tests, and the trial got a comparison group and a keep rule.
-Evidence: Critique round 1: 5 blocking, all resolved. Round 2: 3 blocking, all accepted; those last edits were not reviewed again (two-round limit). Seven failure cases were tried with a stub claude in a throwaway HOME: six are bugs, one is correct behaviour. The false needs-input was also seen live in this session. No code changed, so the test suite was not run. The Phase 1 fixes are designs, not prototypes.
-Files changed: docs/workflows.md, docs/workflows-draft.md, .agent/tasks/20261215-1328-turn-the-proposed-unigen/
+Summary: All three phases of docs/workflows.md are built on docs/workflow-plan. Suite: 131 passed, 0 failed. The two-week trial has not started; its tooling is ready.
+Evidence: suite after each part: baseline 61, part 1 73, part 2 84, part 3 89, phase 2 101, phase 3 121, verifier fixes 131, always 0 failed. Each bug's check failed before its fix. One independent verifier passed the full diff; its findings are in verify.md.
+Checks, all pass:
+- Phase 1 task 1 (12): orchestrator not counted; waiting sessions not counted; two working still queue a third; second L3 queued; L3 allowed beside L1; cleanup keeps pushed unmerged (done, stopped); keeps unknown worktree; keeps untracked files; keeps waiting session; dry-run removes nothing; removes merged
+- Phase 1 task 2 (14): helper wait stays working; question beside a server, after a completed helper and after a failed helper still asks; result beside a helper still lands; plain question still asks; idle notice keeps idle; permission prompt, untyped notification and question dialog still ask; unlisted session stopped, or idle with a result; agents failure and agents garbage change nothing
+- Phase 1 task 3 (5): brief lines; handoff deploy steps; idle-notice rule synced; proposed patterns; old-style brief still dispatches
+- Phase 2 (18): plan, diff and research rules sent; plan refused at L1; none and the unedited line add nothing; unknown and unreadable helper refused; four markdown forms; CRLF; high-risk plans go to the owner; last handoff attached; no handoff, no mention; verifier plan mode; orchestrator table
+- Phase 3 (21): ledger tags (helper and fixes, control, none); bad Fixes refused; critique counts, first line only; usage at dispatch and finish; report keeps, drops, leaves to the owner (too slow, under 6), filters by date, counts rework and questions, usage trend present and absent; "not enough data" for an empty ledger and for no trial tasks; bad date refused; guide exists
+To confirm live: T9 and T10 on the sandbox; that the real Stop hook lists the running helper in background_tasks; whether idle_prompt fires in background sessions.
+Files changed: scripts/ (cleanup, dispatch, status, lib, dev-mode, usage, trial_report, hooks/hook), bin/unigent, agents/verifier.md, templates/, tests/e2e.sh, docs/ (workflows, spec, trial, patterns-proposed), README.md, CLAUDE.md, CHANGELOG.md
 Branch: docs/workflow-plan
-Open questions: the five under "Open decisions for the owner" in docs/workflows.md. The first is whether to start Phase 1.
-Next step: Review and merge docs/workflow-plan, then approve Phase 1 task 1 (cleanup can remove unmerged worktrees).
-Lesson candidate: A lead that ends its turn while a helper runs is marked needs-input within seconds; check `claude agents` before treating that as a question or restarting the session.
+Open questions: none that block. The owner still picks the trial projects.
+Next step: review and merge docs/workflow-plan. The installed plugin keeps the old behaviour until a release or dev-mode.
+Lesson candidate: Write the check first and watch it fail; here that caught a test blocked by the daily cap and a cleanup change that would have kept merged worktrees.

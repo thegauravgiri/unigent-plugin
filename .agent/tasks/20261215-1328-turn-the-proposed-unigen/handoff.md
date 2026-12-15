@@ -1,13 +1,16 @@
 # Handoff
-Goal: A reviewed, research-backed plan for role-based work in unigent projects.
-Done: draft, research brief, two critique rounds, final plan, reproductions of the observed failures.
-Next: the owner answers the five open decisions; then dispatch Phase 1 tasks 1, 2 and 3 at L1, one at a time.
-Files touched: docs/workflows-draft.md, docs/workflows.md, this task folder. Nothing in scripts/, hooks/ or bin/.
-How to verify: `git diff --stat main...docs/workflow-plan` lists only docs/ and .agent/. Negative test: search docs/workflows.md for statements about Claude Code or Anthropic; each has a source number, is marked "assumed (untested)", or reports something observed in this task.
+Goal: Build every phase of docs/workflows.md.
+Done: Phase 1 (cleanup, caps, registry, templates, patterns), Phase 2 (helper line, plan mode, last handoff), Phase 3 tooling (ledger tags, critique counts, usage log, trial-report, guide).
+Next: the owner reviews and merges. Then the live checks on the sandbox, a release when the owner asks, and the trial on two projects.
+Files touched: see result.md.
+How to verify: `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh` ends with "131 passed, 0 failed" (takes about a minute). Negative test: in a copy of the repository, `git checkout 1a2b4ea -- scripts` and run it again; the checks for the fixed bugs fail.
+Deploy (live changes only): none. Nothing is released; `version` is unchanged.
 Decisions:
-- One helper at L2, because the spec caps it there and the plan critic is unproven on coding work.
-- The deploy check stays in Phase 1 although the critic wanted it later, because the missing check caused an outage.
-- `CLAUDE_CODE_FORK_SUBAGENT=0` is only a fallback: the live sample showed the `background_tasks` field is enough.
-Open questions: whether idle_prompt fires in background sessions; why idle notices repeat; whether `claude rm` also deletes the local branch. This task was relaunched at 13:40 with the same brief; the reason is not known.
+- Control tasks carry `Trial: control`, because the ledger could not tell them apart.
+- Rework counts from the task's finish, because the ledger does not know the merge date.
+- A helper below L2 and an unreadable Helper line are refused, so a critic never goes missing silently.
+- `dev-mode` uses the new count too; the orchestrator's own session used to block it.
+- When in doubt a session counts as asking, and cleanup keeps it.
+Open questions: T9, T10, background_tasks and idle_prompt with the real CLI. Windows was not tested.
 
 Placeholders only: never credentials, tokens or client data (use YOUR_API_KEY).

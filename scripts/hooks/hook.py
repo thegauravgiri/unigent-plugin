@@ -146,7 +146,7 @@ def critique_counts(row):
     """Ledger form of critique.md's count line ("Blocking: 3 · accepted: 2 · plan changed: yes"), or ""."""
     try:
         with open(os.path.join(task_home(row["Path"], row["Task ID"]), "critique.md"), encoding="utf-8", errors="replace") as f:
-            text = f.read()
+            text = f.readline()   # only the first line, so an issue's text is never read as counts
     except OSError:
         return ""
     m = re.search(r"Blocking\W+(\d+)\W+accepted\W+(\d+)\W+plan changed\W+(yes|no)\b", text, re.I)
@@ -210,9 +210,10 @@ def notify(data):
         return
     if not is_result(msg):
         # A lead that ends its turn while a subagent runs is not asking anything: it continues by itself when
-        # the helper reports, and this hook runs again then. Only subagents count, because a dev server left
-        # running in the background never ends and must not hide a question.
-        if any(isinstance(t, dict) and t.get("type") == "subagent" for t in data.get("background_tasks") or []):
+        # the helper reports, and this hook runs again then. Only a running subagent counts: a dev server left in
+        # the background never ends, and neither that nor a finished helper may hide a question.
+        if any(isinstance(t, dict) and t.get("type") == "subagent" and t.get("status", "running") in ("running", "pending")
+               for t in data.get("background_tasks") or []):
             return
         # a unigent task session ending its turn without a result is waiting for the owner
         if row["Session"] == (data.get("session_id") or "")[:8]:
@@ -224,7 +225,8 @@ def notify(data):
 
 # Notifications that mean the owner has to act. The others include idle_prompt, sent about a minute after any
 # turn ends, which used to mark a finished task as waiting again.
-ASKS = ("permission_prompt", "elicitation_dialog", "elicitation_url_dialog")
+# A notification with no type (an older Claude Code) still counts: a false alarm costs less than a missed prompt.
+ASKS = ("permission_prompt", "elicitation_dialog", "elicitation_url_dialog", None)
 
 
 def waiting(data):

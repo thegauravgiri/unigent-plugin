@@ -182,6 +182,10 @@ fresh; check "plain question still asks" "hook notify Stop 'Which one?' '\"backg
 fresh; check "idle notice keeps idle" "hook log-turn Stop 'Status: done\\nSummary: s'; hook notify Stop 'Status: done'; hook waiting Notification '' '\"notification_type\":\"idle_prompt\"'; test \$(state) = idle"
 fresh; check "permission prompt still asks" "hook waiting Notification '' '\"notification_type\":\"permission_prompt\"'; test \$(state) = needs-input"
 fresh; check "question dialog still asks" "hook waiting PreToolUse ''; test \$(state) = needs-input"
+for st in completed failed; do
+fresh; check "question after a $st helper still asks" "hook notify Stop 'Which one?' '\"background_tasks\":[{\"id\":\"t3\",\"type\":\"subagent\",\"status\":\"$st\"}]'; test \$(state) = needs-input"
+done
+fresh; check "notification without a type still asks" "hook waiting Notification ''; test \$(state) = needs-input"
 fresh; agents; check "unlisted session stopped" "$U status >/dev/null; test \$(state) = stopped"
 fresh; cp ~/stub/claude ~/stub/claude.ok; printf '#!/usr/bin/env bash\nexit 1\n' > ~/stub/claude
 check "agents failure changes nothing" "$U status >/dev/null; test \$(state) = working"
@@ -213,6 +217,13 @@ brief c 'Helper: diff, because it is live-facing'
 check "Helper: diff sends the diff rules" "go L2 h-diff && sent | grep -q 'in diff mode' && ! sent | grep -q 'plan mode'"
 brief d 'Helper: research, because of long docs'
 check "Helper: research names the researcher" "go L2 h-res && sent | grep -q 'Helper: research' && ! sent | grep -q 'critique.md'"
+for h in 'Helper: **plan**, because x' '**Helper:** plan' '- Helper: `plan`' 'Helper:plan'; do
+brief m "$h"; check "markdown helper line works: $h" "go L2 h-md && sent | grep -q 'in plan mode'"
+done
+printf 'Goal: crlf\r\nHelper: plan\r\nFixes: %s\r\n' 20260105-0000-last > ~/uhome/briefs/h.md
+check "CRLF brief works"            "go L2 h-crlf && sent | grep -q 'in plan mode' && grep -q 'tags | helper=plan fixes=20260105-0000-last |' ~/uhome/ledger.md"
+brief n 'Helper: [plan]'
+check "unreadable helper line refused" "! go L2 h-odd > /tmp/h 2>&1; grep -q 'none, plan, diff or research' /tmp/h"
 brief e 'Helper: oracle'
 check "unknown helper refused"      "! go L2 h-bad > /tmp/h 2>&1; grep -q 'none, plan, diff or research' /tmp/h"
 check "high-risk plans go to the owner" "sent 2>/dev/null; brief f ''; go L1 h-risk && sent | grep -q 'data migrations, authentication or billing'"
@@ -240,6 +251,8 @@ $U reg set app Session=dddd0002 "Task ID=20260106-0000-crit" Level=L2 Status=wor
 printf 'Blocking: 3 · accepted: 2 · plan changed: yes\n\n1. x\n' > $CD/unigent/tasks/20260106-0000-crit/critique.md
 stop2() { printf '{"cwd":"%s","session_id":"dddd0002-0000","hook_event_name":"Stop","last_assistant_message":"Status: done\\nSummary: s"}' "$APP" | bash $P/scripts/hooks/log-turn.sh; }
 check "critique counts reach the ledger" "stop2; grep -q '| 20260106-0000-crit | app | L2 | - | critique | blocking=3 accepted=2 changed=yes |' ~/uhome/ledger.md"
+printf 'Two issues.\n\nBlocking: 9 · accepted: 9 · plan changed: yes\n' > $CD/unigent/tasks/20260106-0000-crit/critique.md
+check "critique counts only from the first line" "stop2; ! grep -q 'blocking=9' ~/uhome/ledger.md"
 check "usage recorded at finish"    "grep -q ',20260106-0000-crit,finished,12,34$' ~/uhome/usage-log.csv"
 rm -f ~/.config/unigent/usage.json ~/uhome/daily-cap; $U reg set app Session=- Status=idle >/dev/null
 TH=$HOME/trialhome; mkdir -p $TH; cp ~/uhome/registry.md $TH/; LH=$(cat $P/templates/home/ledger.md)

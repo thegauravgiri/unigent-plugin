@@ -27,9 +27,9 @@ Read-only commands that work without a home folder: `bin/unigent help`, `bin/uni
 
 ## Test and lint
 
-- Tests: `tests/e2e.sh` (121 checks). It writes to `$HOME` (git config, `~/.claude.json`, a test home) and to `/tmp/out`, so never run it with your real HOME:
+- Tests: `tests/e2e.sh` (131 checks). It writes to `$HOME` (git config, `~/.claude.json`, a test home) and to `/tmp/out`, so never run it with your real HOME:
   `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh`
-  (add `/opt/homebrew/bin` to PATH if git or python3 live there). Last run on macOS: `121 passed, 0 failed`.
+  (add `/opt/homebrew/bin` to PATH if git or python3 live there). Last run on macOS: `131 passed, 0 failed`.
 - Syntax checks (no linter is configured): `bash -n scripts/*.sh scripts/hooks/*.sh bin/unigent tests/e2e.sh` and `python3 -m py_compile scripts/*.py scripts/hooks/*.py`. Both pass. py_compile leaves `__pycache__/` (gitignored); delete it afterwards if you want a clean tree.
 - When adding a feature, add a `check "<name>" '<command>'` line to `tests/e2e.sh`.
 

@@ -19,7 +19,7 @@ Numbers in square brackets point to [Sources](#sources). "Assumed (untested)" ma
 
 All checks run against a stub `claude`. Still to confirm with the real one:
 
-- **T9**: a lead continues by itself when its helper finishes. Seen twice in this task, not yet on the sandbox.
+- **T9**: a lead continues by itself when its helper finishes. Seen three times in this task, not yet on the sandbox.
 - **T10**: an L2 lead can start only the allowed helper, and only one at a time.
 - **Helper wait**: the real Stop hook input lists the running helper in `background_tasks`, so the project stays `working`.
 - **Idle notice**: whether Claude Code sends `idle_prompt` to background sessions at all. The fix is harmless if it does not.
@@ -171,8 +171,8 @@ Every task also has to pass the existing suite: `env -i HOME="$(mktemp -d)" PATH
 
 **Change**
 
-- In `notify`, when the message is not a result and `background_tasks` holds an entry of type `subagent`, leave the registry alone and send no notification. Claude Code provides this field to tell "done" from "paused waiting for background work" [8]. Ignore other types: a dev server that never ends must not hide a question. A helper ends by itself or the watchdog stops the session, and the lead's next turn runs the hook again.
-- In `waiting`, act on a Notification only if `notification_type` is `permission_prompt`, `elicitation_dialog` or `elicitation_url_dialog` [8].
+- In `notify`, when the message is not a result and `background_tasks` holds a running entry of type `subagent`, leave the registry alone and send no notification. Claude Code provides this field to tell "done" from "paused waiting for background work" [8]. Ignore other types: a dev server that never ends must not hide a question. A helper ends by itself or the watchdog stops the session, and the lead's next turn runs the hook again.
+- In `waiting`, act on a Notification only if `notification_type` is `permission_prompt`, `elicitation_dialog` or `elicitation_url_dialog` [8], or is missing.
 - In `status.sh`, set `stopped` when the registry says `working`, the session is not listed, there is no result, and `claude agents` succeeded. `agents_json` turns a failure into an empty list, so `status.sh` must test the raw call itself. Do not change the exit code of `agents_json`: its callers run under `set -e`.
 
 **Done when** these new checks pass:
