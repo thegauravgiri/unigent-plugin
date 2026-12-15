@@ -77,6 +77,16 @@ BRIEF=$(cd "$(dirname "$BRIEF")" && pwd)/$(basename "$BRIEF")
 PROJ_PATH=$(reg get "$PROJECT" Path) || die "unknown project '$PROJECT'. Onboard it first (unigent onboard), after the owner confirms the path."
 GROUP=$(reg get "$PROJECT" Group)
 
+# The brief's "Helper:" line names the one helper an L2 task may use: plan, diff or research. Missing, none or
+# the unedited template line means none.
+HELPER=$(sed -n 's/^Helper:[[:space:]]*//p' "$BRIEF" | head -1 | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z].*//')
+case "${HELPER:=none}" in
+  none) ;;
+  plan|diff|research)
+    case $LEVEL in L2|L3) ;; *) die "the brief asks for 'Helper: $HELPER', which needs L2 (one helper) or L3. Raise the level, or set 'Helper: none'." ;; esac ;;
+  *) die "the brief's Helper line says '$HELPER'; use none, plan, diff or research" ;;
+esac
+
 queue() { # queue <reason>
   if [ $DRY = 1 ]; then echo "DRY RUN: would queue ($1)"; exit 2; fi
   [ -f "$UNIGENT/queue.md" ] || printf '# Queue\n\n| Date | Project | Level | Brief | Reason |\n| --- | --- | --- | --- | --- |\n' > "$UNIGENT/queue.md"
@@ -182,12 +192,35 @@ else
   WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."
   FILES_AT="the task folder"
 fi
+# What the named helper does. The critic is the verifier with a plan instead of a diff: a fresh context that did
+# not write the plan, at no extra role. The first line of critique.md is read by the Stop hook and trial-report.
+case $HELPER in
+  plan) HELPER_RULE="
+   Helper: plan. After you save plan.md and before you build, have unigent:verifier review it in plan mode. Give it the paths of the brief and plan.md and the files the plan names, not your reasoning. Answer every blocking issue in plan.md: accepted, or rejected with a reason. Only if round 1 had blocking issues, send the revised plan for a second round; there is no third. Then write critique.md in $FILES_AT. Its first line is exactly 'Blocking: <number> · accepted: <number> · plan changed: <yes or no>', counted over both rounds; the issues and your answers follow. If a blocking issue is still open, end your turn with 'Status: needs input' and both positions as options (rule 6b)." ;;
+  diff) HELPER_RULE="
+   Helper: diff. After you build and check your own work, have unigent:verifier check it in diff mode. Give it the brief's path, the 'Done when' criteria and the command that shows your diff, not your reasoning. Fix what fails." ;;
+  research) HELPER_RULE="
+   Helper: research. Have unigent:researcher do the heavy reading the brief names, and save its reply as research.md in $FILES_AT. Do the rest yourself." ;;
+  *) HELPER_RULE="" ;;
+esac
+if [ "$LEVEL" = L2 ] && [ -n "$HELPER_RULE" ]; then HELPER_RULE="$HELPER_RULE This is the only helper for this task."; fi
+
+# The project's last handoff gives a fresh session the continuity that a long-lived one would have paid for with
+# a growing context. Task IDs start with the date and time, so the last one in name order is the newest.
+LAST_HANDOFF="" LAST_RULE=""
+if [ $RESUME = 0 ] && [ "$LEVEL" != L0 ]; then
+  for f in "$(dirname "$TASK_DIR")"/[0-9]*/handoff.md; do
+    if [ -f "$f" ] && [ "$(dirname "$f")" != "$TASK_DIR" ]; then LAST_HANDOFF=$f; fi
+  done
+  [ -z "$LAST_HANDOFF" ] || LAST_RULE=" The handoff of this project's previous task ($(basename "$(dirname "$LAST_HANDOFF")")) is in $TASK_DIR/context/last-handoff.md; read it if this task builds on it."
+fi
+
 PROMPT="You are the lead session for task $TASK_ID in project $PROJECT, at escalation level $LEVEL.
 Task folder (brief and context): $TASK_DIR
-1. Read $TASK_DIR/$BRIEF_NAME and this project's CLAUDE.md before anything else. Reviewed patterns (and group notes, if any) are in $TASK_DIR/context/; read the ones the brief names.
-2. Level rules: $RULES
+1. Read $TASK_DIR/$BRIEF_NAME and this project's CLAUDE.md before anything else. Reviewed patterns (and group notes, if any) are in $TASK_DIR/context/; read the ones the brief names.$LAST_RULE
+2. Level rules: $RULES$HELPER_RULE
 3. Workspace: $WORKSPACE
-4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing.
+4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing. High-risk work at any level: if it touches production, data migrations, authentication or billing, save plan.md and ask the owner (rule 6b) before you build, unless the brief says 'Plan approved by the owner'.
 5. Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as 'Reply from the owner' counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking.
 6. When you finish or get blocked, write files named exactly result.md and handoff.md in $FILES_AT, following result-format.md and handoff-format.md in $TASK_DIR/context/, then end with the task result as your final message.
 6b. Nobody watches this session's terminal, so never use AskUserQuestion. When you need the owner (a decision, missing access, an ambiguity), save your work and task files, then end your turn with the task result with 'Status: needs input' and a 'Question:' block: the question, then one line per option as '- <label>: <what it means>'. The owner's answer arrives as your next message, beginning 'Reply from the owner'.
@@ -216,7 +249,7 @@ if [ -n "${LIVE_NAME:-}" ]; then
   ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" followup-ready "$SHORT (live, in place)"
   echo "live: session $SHORT is still open; send the follow-up in place with SendMessage now"
   echo "  to: $LIVE_NAME"
-  echo "  message: Follow-up from the owner (relayed by the orchestrator): read $TASK_DIR/$BRIEF_NAME and do it in this same session and workspace, under the same rules. Write result.md and handoff.md again when done."
+  echo "  message: Follow-up from the owner (relayed by the orchestrator): read $TASK_DIR/$BRIEF_NAME and do it in this same session and workspace, under the same rules. Write result.md and handoff.md again when done.$(printf '%s' "$HELPER_RULE" | tr '\n' ' ' | tr -s ' ')"
   echo "then, once SendMessage succeeded: unigent dispatch --sent $PROJECT $LEVEL"
   echo "(or rerun with UNIGENT_RESUME_RESTART=1 to stop it and resume a copy instead)"
   exit 3
@@ -225,6 +258,7 @@ fi
 # added folder whose repository is not trusted (T5), and copies are readable by Antigravity too.
 cp "$CODE/templates/task-result.md" "$TASK_DIR/context/result-format.md"; cp "$CODE/templates/handoff.md" "$TASK_DIR/context/handoff-format.md"
 find "$UNIGENT/knowledge/patterns" -maxdepth 1 -name '*.md' -exec cp {} "$TASK_DIR/context/" \;
+if [ -n "$LAST_HANDOFF" ]; then cp "$LAST_HANDOFF" "$TASK_DIR/context/last-handoff.md"; fi
 if [ "$GROUP" != "-" ] && [ -d "$UNIGENT/groups/$GROUP/notes" ]; then cp -R "$UNIGENT/groups/$GROUP/notes" "$TASK_DIR/context/group-notes"; fi
 
 if [ "${STOP_FIRST:-0}" = 1 ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi

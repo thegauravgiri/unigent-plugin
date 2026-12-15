@@ -23,10 +23,22 @@ The owner opens this session with `./start` in this folder (first run on a machi
 3. **Pick the level**, the cheapest that can do it:
    - L0: one short low-effort run (lookup, one-file edit, about 10 tool calls or fewer).
    - L1 (default): one agent, no subagents; plan, build, self-check.
-   - L2: L1 plus one read-only helper. Needs a one-line reason, which you give the owner.
+   - L2: L1 plus one read-only helper, named in the brief's `Helper:` line (see Which helper). Needs a one-line reason, which you give the owner.
    - L3: lead plus up to 3 subagents. Only after L1/L2 showed a real constraint (context overflow, verification failed twice, independent parts). Ask the owner first and state the expected 3x to 15x token cost; then pass `--approved`.
    The next task starts again at L0 or L1.
+
+   **Which helper** (L2, one per task; `dispatch` refuses a helper below L2):
+
+   | Helper | Use when |
+   | --- | --- |
+   | `diff` | The change is live-facing or touches security, and running something can check the criteria. The best supported choice. |
+   | `plan` | A wrong plan would cost more than about 30 minutes to redo: data model, shared API, work across modules. |
+   | `research` | Reading would fill the lead's context. |
+
+   If none applies, the task is L1 with `Helper: none`. A task that needs both `plan` and `diff` is L3, so ask the owner.
+   High-risk work (production, data migrations, authentication, billing): the session stops after its plan and asks the owner. Write `Plan approved by the owner` in the brief only when the owner has approved that plan in this conversation.
 4. **Write the brief** from `unigent template task-brief` into `briefs/<project>-<slug>.md`. It must be self-contained: the session knows nothing of this conversation. Include objective, "Done when" with a negative test (for bugs: reproduce first, rerun after), tools, out-of-bounds, and the pattern files to read by name (dispatch copies knowledge/patterns into the task folder's context/).
+   - `dispatch` attaches the project's last `handoff.md` by itself. When the task depends on another project, name that project's latest `handoff.md` in `Context:`, and only if both have the same Group in `registry.md`.
    - `Live change: yes` when the result will be deployed. The owner deploys, from the steps the session writes in `handoff.md`.
    - `Time check`: name the slowest step (a render, a full test suite) so the session times a small sample before it commits its budget to it. Give a larger `--budget` when the step alone needs most of it.
 5. **Dispatch**: `unigent dispatch <project> <level> briefs/<file>.md`.

@@ -128,7 +128,7 @@ queue.md
 ```
 
 - The registry, ledger, knowledge and groups folders are committed only after a review for credentials, personal data and client data.
-- Project repositories gitignore `.agent/` (task folders) separately, with the owner's approval at onboarding.
+- Task records (`.agent/tasks/<id>/`) are committed with the work in each project, so a fresh clone has its context. They hold no credentials or client data.
 - If a sanitized, generic part (role files, templates, skills) is shared later, it goes in a separate repository, for example `unigent-template`, never this one.
 
 ## Project groups
@@ -199,7 +199,7 @@ Every task starts at the cheapest level that can do it and moves up only on evid
 | --- | --- | --- | --- |
 | L0 | The orchestrator answers directly, or starts one short low-effort run that is not an escalation | Questions, lookups, one-file edits of about 10 tool calls or fewer | None |
 | L1 (default) | One project session with one agent: plan, build, then self-check against written criteria. No subagents | One project, clear scope, one coherent context | Automatic; the orchestrator logs the level |
-| L2 | L1 plus at most one read-only helper: a researcher on a cheaper model, or a verifier | Reading would flood the main context, or the result needs independent verification | Orchestrator, with a one-line reason in the ledger |
+| L2 | L1 plus at most one read-only helper, named in the brief: `plan` (the verifier criticises the plan), `diff` (the verifier checks the result) or `research` (a researcher on a cheaper model) | A wrong plan would be costly to redo, the result needs independent verification, or reading would flood the main context | Orchestrator, with a one-line reason in the ledger |
 | L3 | The project session as lead, plus up to 3 subagents chosen from researcher, verifier, builder and designer, with parallel worktrees for independent parts | Large, parallelizable or high-risk work, after L1 or L2 showed a real constraint | The owner, shown the expected 3x to 15x cost multiplier |
 
 Escalation evidence: the context overflows, verification fails twice, or the work splits into independent parts. After each task, the next one starts again at L0 or L1.
@@ -226,9 +226,9 @@ Anthropic advises splitting work by context boundary, not by job title, and name
 - A short plan.md comes before any build at L1 and above. The lead saves it before editing, so a restart resumes instead of redoing.
 - The verifier gets the brief, the criteria and the diff. At most two verify-fix rounds, then the lead stops and asks the owner. For a bug fix, the criteria must include reproducing the failing case first and rerunning it after the fix.
 - Briefs state the objective, output format, tools, boundaries and criteria. Vague briefs cause duplicated work.
-- Handoffs go through the task workspace, the files in `<project>/.agent/tasks/<id>/` (brief, plan, research, verify, result and handoff), passed as references, not copies. The folder is gitignored, added once at onboarding with the owner's approval, and holds no credentials or client data.
+- Handoffs go through the task workspace, the files in `<project>/.agent/tasks/<id>/` (brief, plan, research, verify, result and handoff), passed as references, not copies. The folder is committed on the task's branch together with the work, and holds no credentials or client data.
 - Subagents started from a main conversation run in the background by default and report in a later turn, so the lead waits for results before any dependent step. If a background session does not pick up results reliably (test T9), set `CLAUDE_CODE_FORK_SUBAGENT` to 0 for those sessions.
-- Master role definitions live in unigent and a script installs them into \~/.claude/agents/. Every role file sets its own model, because subagents otherwise inherit the session's model. Role files omit the Agent tool; only the lead session spawns subagents, and only at L3. Files are versioned in git and installed only when no session is working, never edited mid-task.
+- Master role definitions live in unigent and a script installs them into \~/.claude/agents/. Every role file sets its own model, because subagents otherwise inherit the session's model. Role files omit the Agent tool; only the lead session spawns subagents, and only at L2 and L3. Files are versioned in git and installed only when no session is working, never edited mid-task.
 - One session per task. Resume only within about an hour of the last activity or when the context is small; otherwise start fresh from the task workspace, because an idle session reprocesses its whole context.
 
 ## Persistence, history and knowledge
@@ -372,7 +372,7 @@ Sometimes the Claude subscription is about to end or the usage mode is red, and 
 - MCP servers and credentials need their own setup in Antigravity, under the same client-isolation rule.
 - A different model behaves differently, so briefs stay explicit and do not rely on Claude-specific conventions.
 - Antigravity's folder layout has changed over time and several global paths are documented, so confirm the paths for the installed version before relying on them.
-- `.agent/tasks/` stays gitignored when a project is opened in Antigravity. Antigravity's older skills folder is `.agent/skills/`, so skills never go under `.agent/tasks/`.
+- `.agent/tasks/` is committed with the project, so Antigravity finds it in a fresh clone. Antigravity's older skills folder is `.agent/skills/`, so skills never go under `.agent/tasks/`.
 
 ## Templates
 

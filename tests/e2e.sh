@@ -197,6 +197,32 @@ check "idle-notice rule synced to the home" "bash $P/scripts/hooks/sync-home.sh;
 check "proposed patterns exist"    "test \$(grep -c '^## ' $P/docs/patterns-proposed.md) -ge 3"
 printf 'Goal: old style brief\nDone when: x\n' > ~/uhome/briefs/old.md
 check "brief without the new lines dispatches" "$U dispatch app L1 ~/uhome/briefs/old.md --dry-run | grep -q 'checks passed'"
+# the helper line: one helper at L2, named in the brief; the last handoff travels to the next task
+rm -f ~/stub/agents.json; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null; echo 99 > ~/uhome/daily-cap
+brief() { printf 'Goal: %s\nDone when: x\n%s\n' "$1" "$2" > ~/uhome/briefs/h.md; }   # brief <goal> <extra line>
+sent() { cat ~/stub/bg-args; }   # what the session was started with
+go() { $U reg set app Status=idle Session=- >/dev/null; rm -f ~/stub/bg-args; $U dispatch app "$1" ~/uhome/briefs/h.md --slug "$2"; }
+brief a 'Helper: plan, because the data model changes'
+check "Helper: plan sends the plan-mode rules" "go L2 h-plan && sent | grep -q 'Helper: plan' && sent | grep -q 'in plan mode' && sent | grep -q 'Blocking: <number> · accepted: <number> · plan changed: <yes or no>'"
+check "Helper: plan refused at L1"   "! go L1 h-plan1 > /tmp/h 2>&1; grep -q 'needs L2' /tmp/h && test ! -f ~/stub/bg-args"
+brief b 'Helper: none'
+check "Helper: none adds no helper text" "go L1 h-none && ! sent | grep -qi 'helper: \|plan mode\|critique.md'"
+cp $P/templates/task-brief.md ~/uhome/briefs/h.md
+check "unedited Helper line means none" "go L1 h-tmpl && ! sent | grep -qi 'helper: \|plan mode'"
+brief c 'Helper: diff, because it is live-facing'
+check "Helper: diff sends the diff rules" "go L2 h-diff && sent | grep -q 'in diff mode' && ! sent | grep -q 'plan mode'"
+brief d 'Helper: research, because of long docs'
+check "Helper: research names the researcher" "go L2 h-res && sent | grep -q 'Helper: research' && ! sent | grep -q 'critique.md'"
+brief e 'Helper: oracle'
+check "unknown helper refused"      "! go L2 h-bad > /tmp/h 2>&1; grep -q 'none, plan, diff or research' /tmp/h"
+check "high-risk plans go to the owner" "sent 2>/dev/null; brief f ''; go L1 h-risk && sent | grep -q 'data migrations, authentication or billing'"
+mkdir -p $CD/unigent/tasks/20260104-0000-old $CD/unigent/tasks/20260105-0000-last
+echo 'Goal: older' > $CD/unigent/tasks/20260104-0000-old/handoff.md; echo 'Goal: the last one' > $CD/unigent/tasks/20260105-0000-last/handoff.md
+check "last handoff attached"       "go L1 h-hand && grep -q 'the last one' \$($U home app)/context/last-handoff.md && sent | grep -q '20260105-0000-last'"
+check "no handoff, no mention"      "$U reg set ws-backend Session=- >/dev/null; $U dispatch ws-backend L1 ~/uhome/briefs/h.md --slug h-first && ! sent | grep -q last-handoff && test ! -f \$($U home ws-backend)/context/last-handoff.md"
+check "verifier has a plan mode"    "grep -q '^## Plan mode' $P/agents/verifier.md && grep -q 'At most 10 issues' $P/agents/verifier.md"
+check "orchestrator picks the helper" "bash $P/scripts/hooks/sync-home.sh; grep -q 'Which helper' ~/uhome/.unigent/orchestrator.md"
+rm -f ~/uhome/daily-cap
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"

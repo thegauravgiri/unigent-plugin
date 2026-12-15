@@ -7,6 +7,9 @@
 - **The L3 cap works**: a second L3 task is queued while one is working. The check read the state column instead of the name, so it never matched.
 - **The registry tells the truth**: a lead that ends its turn while a subagent runs stays `working` (the Stop hook reads `background_tasks`) and sends no false "waiting for you" notification. Only permission and elicitation prompts count as waiting, so an idle notice no longer reopens a finished task. A session that Claude Code no longer lists becomes `stopped`, or `idle` if it left a result; a failed `claude agents` call changes nothing.
 - **Briefs and handoffs ask for what went wrong before**: `Live change` and `Time check` in the task brief, deploy steps (command, smoke test with a full-size request, rollback, limits) in the handoff. The orchestrator reports an idle notice only when it brings a new result or question.
+- **One named helper at L2**: the brief's `Helper: none | plan | diff | research` line decides it, and dispatch puts that helper's rules in the session prompt. `plan` is new: `unigent:verifier` criticises `plan.md` before the build, at most 10 issues and two rounds, and the lead records the outcome in `critique.md`. A helper below L2 is refused.
+- **The last handoff travels along**: a fresh task at L1 or above gets the project's previous `handoff.md` in its context folder.
+- **High-risk plans go to the owner**: sessions stop after the plan when the work touches production, data migrations, authentication or billing.
 - **Proposed patterns** for the owner to review: `docs/patterns-proposed.md`.
 
 ## 0.2.4
