@@ -21,3 +21,12 @@ Subagent budget: 2 (researcher, critic), one at a time per role.
 | C | Registry says working, session not listed, no result.md, `unigent status` | stays working |
 | D | Finished session, worktree branch not merged, `claude rm` succeeds | cleanup removes the session; it checks the merge only after a refusal |
 | E | One L3 working elsewhere, dispatch a second L3 with --approved --dry-run | "checks passed": the cap greps column 2 (state), the name is column 3 |
+
+Added after the relaunch at 13:40 (same brief; session bb87617b is stopped, 3d7c5d76 continues in this worktree):
+
+| ID | Setup | Result |
+| --- | --- | --- |
+| F | Session listed as working and idle (a lead waiting for a helper), no result.md | `status` sets idle; `cleanup <project>` calls `claude rm` on it |
+| G | `claude agents` exits 1 while a session works | stays working (correct; the fix for C must keep this) |
+
+Progress: steps 1 to 5 done. Next: step 6.
