@@ -108,8 +108,8 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
       continue   # active within 24h: keep it visible
     fi
     if [ "$ID" = "$(reg get "$NAME" Session)" ]; then
-      case "$(reg get "$NAME" Status)" in working|needs-input)
-        say "$NAME: kept session $ID: the registry says it is still working or waiting for you"; continue ;; esac
+      case "$(reg get "$NAME" Status)" in working|needs-input|paused)
+        say "$NAME: kept session $ID: the registry says it is working, waiting for you or paused"; continue ;; esac
     fi
     if [ $IS_GIT = 1 ]; then
       WHY=$(unsafe "$P" "$NAME" "$SNAME")

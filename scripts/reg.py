@@ -19,8 +19,8 @@ from paths import home, locked  # noqa: E402
 ROOT = home()
 REG = os.path.join(ROOT, "registry.md")
 LOCK = os.path.join(ROOT, ".registry.lock")
-COLS = ["Project", "Path", "Status", "Session", "Last task", "Updated", "Task ID", "Level", "Group", "Tool"]
-STATUSES = {"dormant", "idle", "working", "needs-input", "failed", "stopped", "queued"}
+COLS = ["Project", "Path", "Status", "Session", "Last task", "Updated", "Task ID", "Level", "Group", "Tool", "Paused"]
+STATUSES = {"dormant", "idle", "working", "needs-input", "failed", "stopped", "queued", "paused"}
 
 
 def clean(v):

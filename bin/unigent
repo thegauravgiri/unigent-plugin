@@ -9,7 +9,7 @@ S="$CODE/scripts"
 [ -n "${UNIGENT_PY:-}" ] || { echo "unigent: needs Python 3.8 or later (python3, python or the py launcher)" >&2; exit 127; }
 cmd=${1:-help}; [ $# -gt 0 ] && shift
 case "$cmd" in
-  status|dispatch|onboard|cleanup|push|reply|setup|start|sync-groups|dev-mode|watchdog|usage)
+  status|dispatch|pause|onboard|cleanup|push|reply|setup|start|sync-groups|dev-mode|watchdog|usage)
     exec bash "$S/$cmd.sh" "$@" ;;
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
   reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;
@@ -28,6 +28,7 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent status                         every project's state, usage, queue
   unigent dispatch <project> <L0-L3> <brief> [--resume] [--approved] [--bootstrap] [--dry-run]
   unigent dispatch --sent <project> <level>   record a follow-up sent in place to a live session
+  unigent pause <project>                stop its live session on purpose (Status=paused); resume within the hour
   unigent questions                      what waiting sessions are asking
   unigent reply <project> "<answer>"     continue a waiting session with your words
   unigent push <project> [branch] [--dry-run]

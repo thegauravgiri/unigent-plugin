@@ -55,19 +55,21 @@ for s in json.load(sys.stdin):
 # the caps. The orchestrator can itself run in the background, in the unigent home, and the owner has sessions
 # of their own: neither takes a slot. A process waiting on a prompt counts as blocked, whatever its state says.
 task_sessions() {
+  local paused; paused=$(reg list | awk -F'\t' '$3 == "paused" {print $4}')   # a paused session takes no slot, even if it still shows
   agents_json | pyx -I -c '
 import json, os, re, sys
 home = os.path.realpath(sys.argv[1])
+paused = set(sys.argv[2].split())
 for s in json.load(sys.stdin):
     cwd, state = s.get("cwd", ""), s.get("state", "")
-    if s.get("kind") != "background" or state not in ("working", "blocked"):
+    if s.get("kind") != "background" or state not in ("working", "blocked") or s.get("id") in paused:
         continue
     real = os.path.realpath(cwd or "/")
     if not re.search(r"-L[0-3]$", s.get("name", "")) or real == home or real.startswith(home + os.sep):
         continue
     if state == "working" and s.get("status") == "waiting":
         state = "blocked"
-    print("\t".join([s.get("id", ""), state, s.get("name", ""), cwd]))' "$UNIGENT"
+    print("\t".join([s.get("id", ""), state, s.get("name", ""), cwd]))' "$UNIGENT" "$paused"
 }
 
 # state_of <short-id>: the session state from `claude agents` (working, blocked, stopped, …), or "unknown".
@@ -159,11 +161,37 @@ has_rules() {
   [ -f "$up/CLAUDE.md" ] || [ -f "$up/AGENTS.md" ]
 }
 
+# default_branch <repo>: the local default branch: the one origin/HEAD names if it exists locally, else main,
+# else master, else the checked-out branch. Empty when the repo has no commits. Task branches must start here,
+# not from origin's copy, which can be behind the local one.
+default_branch() {
+  local b c
+  b=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true); b=${b#origin/}
+  for c in "$b" main master; do
+    if [ -n "$c" ] && git -C "$1" show-ref --verify --quiet "refs/heads/$c"; then echo "$c"; return 0; fi
+  done
+  b=$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+  [ "$b" = HEAD ] || echo "$b"
+}
+
+# ahead_of_remote <repo> <branch>: "<count> <remote branch>" when the local branch has commits its upstream
+# (or origin/<branch>) lacks; nothing otherwise.
+ahead_of_remote() {
+  local up n
+  up=$(git -C "$1" rev-parse --abbrev-ref --symbolic-full-name "$2@{upstream}" 2>/dev/null || true)
+  if [ -z "$up" ] && git -C "$1" show-ref --verify --quiet "refs/remotes/origin/$2"; then up=origin/$2; fi
+  [ -n "$up" ] || return 0
+  n=$(git -C "$1" rev-list --count "$up..$2" 2>/dev/null || echo 0)
+  if [ "${n:-0}" -gt 0 ]; then echo "$n $up"; fi
+}
+
 # session_args <level>: sets the array SESSION_ARGS with the settings every unigent session runs with.
 # - Idle-burn limits: no prompt suggestions, away summaries, goal check-ins or auto-continue at the usage
 #   limit; subagents cannot spawn subagents; no co-author trailer. Messages from the owner's other sessions are
 #   accepted, so the orchestrator can answer a waiting session in place (SendMessage) without restarting it.
 # - A PreToolUse guard (hooks/guard.py) that denies force pushes and pushes to shared branches.
+# - worktree.baseRef=head: a task worktree is cut from the local HEAD, not from origin's default branch, which
+#   can be behind unpushed local commits (the prompt also makes the session check this).
 # - No AskUserQuestion: nobody watches a background terminal; questions end the turn instead (rule 6b).
 # - Subagents: none at L0/L1, one at L2, three at L3, and only the unigent roles.
 session_args() {
@@ -179,6 +207,7 @@ print(json.dumps({
           "CLAUDE_CODE_GOAL_CHECKIN_MINUTES": "0"},
   "promptSuggestionEnabled": False, "awaySummaryEnabled": False, "autoContinueAtUsageLimit": False,
   "crossSessionInbound": "accept", "includeCoAuthoredBy": False,
+  "worktree": {"baseRef": "head"},
   "hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]}]},
 }))' "$n" "$CODE/scripts/hooks/guard.sh")
   SESSION_ARGS=(--settings "$settings")

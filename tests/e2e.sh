@@ -6,6 +6,7 @@
 #     'apt-get update -qq && apt-get install -y -qq git python3 >/dev/null && bash /plugin/tests/e2e.sh'
 #   env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh        # macOS or Linux
 set -u
+export UNIGENT_NOTIFY=off   # tests never send real desktop notifications
 P=${UNIGENT_PLUGIN:-$(cd "$(dirname "$0")/.." && pwd)}; U="$P/bin/unigent"; pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
@@ -19,10 +20,13 @@ case "$*" in
   *"agents --json"*) cat "$HOME/stub/agents.json" 2>/dev/null || echo '[]' ;;
   *--version*) echo "2.1.346 (Claude Code)" ;;
   *--bg*) printf '%s\n' "$@" > "$HOME/stub/bg-args"; echo "backgrounded · deadbeef · stub"; ;;
+  "stop "*) echo "$2" >> "$HOME/stub/stop.log"; echo "stopped $2" ;;
   "rm "*) echo "$2" >> "$HOME/stub/rm.log"; echo "removed $2" ;;
   *) echo "stub: $*" ;;
 esac
 S
+# desktop notifiers record their calls: the suite must make none (checked at the end)
+for n in osascript notify-send powershell.exe pwsh.exe powershell; do printf '#!/usr/bin/env bash\necho "$0 $*" >> "$HOME/stub/notify.log"\n' > $HOME/stub/$n; chmod +x $HOME/stub/$n; done
 chmod +x $HOME/stub/claude; export PATH=$HOME/stub:$PATH
 git config --global user.email t@example.com; git config --global user.name t; git config --global init.defaultBranch main
 
@@ -71,7 +75,7 @@ check "guard denies main"          "echo '{\"tool_input\":{\"command\":\"git pus
 check "guard allows branch"        "! (echo '{\"tool_input\":{\"command\":\"git push -u origin worktree-x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny)"
 check "guard bare push on main"    "echo '{\"cwd\":\"'\$HOME'/dev/app\",\"tool_input\":{\"command\":\"git push\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "notify silent"              "python3 -I $P/scripts/notify.py t m"
-check "usage tap"                  "echo '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":12,\"resets_at\":9999999999}}}' | bash $P/scripts/hooks/usage-tap.sh | grep -q '5h 12%'"
+check "usage tap"                  "echo '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":12,\"resets_at\":'$(( $(date +%s) + 3600 ))'}}}' | bash $P/scripts/hooks/usage-tap.sh | grep -q '5h 12%'"
 check "questions none"             "$U questions | grep -q 'No session'"
 check "questions hook silent elsewhere" "test -z \"\$(echo '{\"cwd\":\"/tmp\"}' | bash $P/scripts/hooks/questions.sh)\""
 check "hook log-turn no crash"     "echo '{\"cwd\":\"'\$HOME'/dev/app\",\"session_id\":\"deadbeef-1\",\"last_assistant_message\":\"Status: done\\nSummary: ok token=abcdefghijklmnop\",\"hook_event_name\":\"Stop\"}' | bash $P/scripts/hooks/log-turn.sh && grep -q REDACTED ~/uhome/projects/app/log.md && ! grep -q abcdefghijklmnop ~/uhome/projects/app/log.md"
@@ -285,6 +289,43 @@ row 11 10:00 20260111-1000-n L1 dispatched x; row 11 10:30 20260111-1000-n L1 fi
 check "trial-report without trial tasks" "$TR | tee /tmp/tr | grep -q 'not enough data' && ! grep -q 'KEEP\|DROP' /tmp/tr"
 check "trial-report rejects a bad date" "! $TR --since soon > /tmp/tr 2>&1; grep -q 'YYYY-MM-DD' /tmp/tr"
 check "trial guide exists"          "grep -q 'Trial: control' $P/docs/trial.md"
+# bug 1: task branches start from the local default branch, not origin's
+echo 99 > ~/uhome/daily-cap; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null; rm -f ~/stub/agents.json
+git -C $APP checkout -q main; git -C $APP push -q -u origin main
+check "up-to-date repo: dispatch works, no warning" "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run > /tmp/b1 2>&1; grep -q 'checks passed' /tmp/b1 && ! grep -q 'ahead of' /tmp/b1"
+git -C $APP commit -q --allow-empty -m "local fix one"; git -C $APP commit -q --allow-empty -m "local fix two"
+check "dispatch warns when local main is ahead of origin" "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run > /tmp/b1 2>&1; grep -q 'warning: local main is 2 commits ahead of origin/main' /tmp/b1 && grep -q 'checks passed' /tmp/b1"
+brief g1 'Helper: none'
+check "session settings base worktrees on local HEAD" "go L1 b1-base && sent | grep -q '\"baseRef\": \"head\"'"
+check "prompt carries the ancestor check"  "sent | grep -q 'git merge-base --is-ancestor main HEAD' && sent | grep -q 'stop'"
+CMD='git merge-base --is-ancestor main HEAD'
+git -C $APP worktree add -q -b scratch/from-origin $HOME/wt-origin origin/main; git -C $APP worktree add -q -b scratch/from-local $HOME/wt-local main
+check "the check fails on a branch cut from origin"  "(cd $HOME/wt-origin && ! $CMD)"
+check "the check passes on a branch cut from local main" "(cd $HOME/wt-local && $CMD && git log --oneline | grep -q 'local fix two')"
+git -C $APP worktree remove --force $HOME/wt-origin; git -C $APP worktree remove --force $HOME/wt-local; git -C $APP branch -q -D scratch/from-origin scratch/from-local
+git -C $APP push -q origin main
+# bug 2: only a real question is shown to the owner as one; a finished result goes to the normal report path
+mkdir -p ~/.claude/projects/stub
+tq() { # tq <state> <message>: app's session ends its turn with that message, listed in that state
+  python3 - "$1" "$2" <<'EOT'
+import json, os, sys
+h = os.path.expanduser("~")
+json.dump([{"kind": "background", "id": "qqqq0001", "sessionId": "qqqq0001-0000", "state": sys.argv[1], "status": "idle", "name": "app-20260110-0000-q-L1"}], open(h + "/stub/agents.json", "w"))
+line = {"type": "assistant", "uuid": "u1", "message": {"content": [{"type": "text", "text": sys.argv[2].replace("\\n", "\n")}]}}
+open(h + "/.claude/projects/stub/qqqq0001-0000.jsonl", "w").write(json.dumps(line) + "\n")
+EOT
+}
+$U reg set app Status=needs-input Session=qqqq0001 "Task ID=20260110-0000-q" Level=L1 >/dev/null
+DONE_MSG='# Task result\nStatus: done\nSummary: all five fixed\nEvidence: suite passes\nNext step: review'
+rm -f ~/uhome/history/.questions-seen
+qhook() { echo "{\"cwd\":\"$HOME/uhome\"}" | bash $P/scripts/hooks/questions.sh; }
+tq done "$DONE_MSG";    check "done result is not a question (done)"    "$U questions | grep -q 'No session is waiting' && test -z \"\$(qhook)\""
+tq blocked "$DONE_MSG"; check "done result is not a question (live, idle)" "$U questions | grep -q 'No session is waiting' && test -z \"\$(qhook)\""
+tq done 'Status: needs input\nSummary: pick one\nQuestion: Ship it or wait?\n- ship: now\n- wait: later\nNext step: answer'
+check "needs-input with a Question block is listed" "$U questions > /tmp/q; grep -q 'asks' /tmp/q && grep -q 'Ship it or wait?' /tmp/q && ! grep -q 'Next step' /tmp/q && qhook | grep -q 'NEW from app'"
+tq done 'Status: needs input\nSummary: blocked on the staging password\nEvidence: none'
+check "needs-input without a Question block shows the summary" "$U questions > /tmp/q; grep -q 'needs input' /tmp/q && grep -q 'blocked on the staging password' /tmp/q"
+rm -f ~/stub/agents.json ~/.claude/projects/stub/qqqq0001-0000.jsonl; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
@@ -312,5 +353,79 @@ check "start with invalid JSON continues"         "$U start | grep -q 'stub: --c
 check "start with empty output continues"         "$U start | grep -q 'stub: --continue'"
 rm -f ~/stub/agents.json $HP/aaaa.jsonl
 check "start without earlier conversation is new" "$U start | grep -q 'stub: --name unigent'"
+# bug 3: an impossible or stale usage snapshot is "unknown", never a wrong number
+snap() { # snap <resets_at offset seconds or "none"> <age of the snapshot in seconds> [percent]
+  python3 - "$1" "$2" "${3:-12}" <<'EOT'
+import json, os, sys, time
+now = time.time(); w = {"used_percentage": float(sys.argv[3])}
+if sys.argv[1] != "none": w["resets_at"] = now + float(sys.argv[1])
+os.makedirs(os.path.expanduser("~/.config/unigent"), exist_ok=True)
+json.dump({"five_hour": w, "seven_day": None, "updated_at": int(now - float(sys.argv[2]))}, open(os.path.expanduser("~/.config/unigent/usage.json"), "w"))
+EOT
+}
+snap 8200000000 0;  check "reset years ahead -> unknown"    "$U usage > /tmp/u; grep -q '^usage: unknown' /tmp/u && ! grep -q '12%' /tmp/u && test \"\$($U usage --mode)\" = unknown"
+snap -3600 0;       check "reset in the past -> unknown"     "$U usage | grep -q '^usage: unknown' && ! $U usage | grep -q '12%'"
+snap none 0;        check "missing reset time -> unknown"    "$U usage | grep -q '^usage: unknown'"
+snap 3600 0 150;    check "percentage over 100 -> unknown"   "$U usage | grep -q '^usage: unknown'"
+python3 -c 'import json,os;json.dump({"five_hour":{"used_percentage":12,"resets_at":9e9}},open(os.path.expanduser("~/.config/unigent/usage.json"),"w"))'
+check "missing snapshot time -> unknown"                     "$U usage | grep -q '^usage: unknown'"
+snap 3600 0;        check "valid snapshot is shown"          "$U usage > /tmp/u; grep -q '5-hour 12% (resets in [01]h' /tmp/u && grep -q -- '-> green' /tmp/u && test \"\$($U usage --mode)\" = green"
+snap 3600 25200;    check "stale snapshot is marked"         "$U usage > /tmp/u; grep -qE '^usage: unknown \\(snapshot from [0-9-]+ [0-9:]+, stale\\)' /tmp/u && ! grep -q '12%' /tmp/u"
+snap 600000 0;      check "reset 8 days ahead is still valid" "$U usage | grep -q '5-hour 12%'"
+rm -f ~/.config/unigent/usage.json
+check "README documents usage --install" "grep -q 'unigent usage --install' $P/README.md && grep -q 'status line' $P/README.md"
+# bug 4: L0 is haiku/low for real lookups, sonnet/medium when the brief touches servers or production
+l0() { $U reg set app Status=idle Session=- >/dev/null; rm -f ~/stub/bg-args; $U dispatch app L0 ~/uhome/briefs/h.md --slug b4 "$@"; }
+args_have() { sent | grep -qx "$1"; }
+brief r1 'Live change: yes'
+check "L0 with Live change: yes -> sonnet/medium" "l0 && args_have sonnet && args_have medium && ! args_have haiku"
+for w in 'Check the logs over ssh on the box' 'Deploy the hotfix' 'Run the migration' 'Look at the production config'; do
+brief r2 "Context: $w"; check "L0 brief mentioning '$w' -> sonnet" "l0 && args_have sonnet && args_have medium"
+done
+brief p1 'Live change: no'
+check "plain L0 stays haiku/low"                  "l0 && args_have haiku && args_have low && ! args_have sonnet"
+cp $P/templates/task-brief.md ~/uhome/briefs/h.md
+check "unedited template L0 stays haiku/low"      "l0 && args_have haiku && args_have low"
+brief r3 'Live change: yes'
+check "--model wins over the risk rule"           "l0 --model haiku && args_have haiku && args_have medium"
+check "--effort wins over the risk rule"          "l0 --effort low && args_have sonnet && args_have low"
+check "L1 is unchanged by the rule"               "$U reg set app Status=idle Session=- >/dev/null; rm -f ~/stub/bg-args; $U dispatch app L1 ~/uhome/briefs/h.md --slug b4 && args_have sonnet && args_have medium"
+brief r4 'Live change: yes'
+check "dry-run shows the raised model"            "$U reg set app Status=idle Session=- >/dev/null; $U dispatch app L0 ~/uhome/briefs/h.md --dry-run | grep -q 'sonnet'"
+# bug 5: a deliberate pause is not a crash; paused sessions take no slot
+PS=$(sess pppp0001 working busy app-20260111-0000-p-L1 $APP 4343)
+$U reg set app Status=working Session=pppp0001 "Task ID=20260111-0000-p" Level=L1 >/dev/null; rm -f ~/stub/stop.log
+agents "$PS"
+check "pause stops the live session and records paused" "$U pause app > /tmp/p; grep -q 'paused' /tmp/p && grep -qx pppp0001 ~/stub/stop.log && test \"\$($U reg get app Status)\" = paused && $U reg get app Paused | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\$' && grep -q '| app | L1 | - | paused |' ~/uhome/ledger.md"
+agents "$(sess pppp0001 stopped idle app-20260111-0000-p-L1 $APP)"
+check "status keeps a stopped paused session paused" "$U status >/dev/null; test \"\$($U reg get app Status)\" = paused"
+agents
+check "status keeps an unlisted paused session paused" "$U status >/dev/null; test \"\$($U reg get app Status)\" = paused && $U status | grep -q ' paused '"
+check "pause again is harmless"                      "$U pause app | grep -q 'already paused'"
+$U reg set app Status=idle Session=- >/dev/null
+check "pause with no session is refused"             "! $U pause app > /tmp/p 2>&1; grep -q 'no session' /tmp/p"
+$U reg set app Status=working Session=pppp0001 >/dev/null; agents "$(sess pppp0001 done idle app-20260111-0000-p-L1 $APP)"
+check "pause of a finished session is refused"       "! $U pause app > /tmp/p 2>&1; grep -q 'not running' /tmp/p && test \"\$($U reg get app Status)\" = working"
+check "pause of an unknown project is refused"       "! $U pause nope"
+$U reg set app Status=paused >/dev/null
+# the stub's `claude stop` does nothing, so the paused session still shows as working: it must take no slot
+agents "$PS" "$WORK1"
+check "paused session does not count toward the cap"  "$U dispatch ws-backend L1 ~/uhome/briefs/h.md --dry-run > /tmp/p 2>&1; grep -q '1 running' /tmp/p && grep -q 'checks passed' /tmp/p"
+agents "$PS" "$WORK1" "$WORK2"
+check "cap still counts real working sessions"        "$U dispatch ws-backend L1 ~/uhome/briefs/h.md --dry-run > /tmp/p 2>&1; test \$? -eq 2 && grep -q 'concurrency cap: 2' /tmp/p"
+agents "$PS"
+check "paused session does not make its project busy" "$U dispatch app L1 ~/uhome/briefs/h.md --dry-run | grep -q 'checks passed'"
+$U reg set app Status=working >/dev/null
+check "negative: the same working session does block" "$U dispatch app L1 ~/uhome/briefs/h.md --dry-run | grep -q 'project busy'"
+$U reg set app Status=paused >/dev/null
+norm; agents "$(sess pppp0001 stopped idle app-20260111-0000-p-L1 $APP)"
+check "cleanup keeps a paused session"               "$U cleanup app > /tmp/c; nolog && grep -q 'kept session pppp0001' /tmp/c"
+touch ~/.claude/projects/stub/pppp0001-0000.jsonl
+check "resume after a pause works"                   "$U dispatch app L0 ~/uhome/briefs/h.md --resume | grep -q 'dispatched: app' && test \"\$($U reg get app Status)\" = working && test \"\$($U reg get app Paused)\" = -"
+rm -f ~/stub/agents.json; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
+check "orchestrator rules explain pause and questions" "grep -q 'unigent pause' $P/templates/orchestrator.md && grep -q 'exited before going idle' $P/templates/orchestrator.md && grep -q 'Status: done' $P/templates/orchestrator.md"
+check "help lists pause"                             "$U help | grep -q 'unigent pause'"
+check "no desktop notification was sent by the suite" "test ! -s $HOME/stub/notify.log"
+check "notify.py sends nothing with UNIGENT_NOTIFY=off, and does without it" "python3 -I $P/scripts/notify.py t m && test ! -s $HOME/stub/notify.log && UNIGENT_NOTIFY= python3 -I $P/scripts/notify.py t m; test -s $HOME/stub/notify.log || test \$(uname) = Linux"
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

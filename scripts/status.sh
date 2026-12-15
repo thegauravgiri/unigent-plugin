@@ -30,9 +30,11 @@ for s in json.load(sys.stdin):
       if [ $ANSWERED = 1 ] && [ "$STATUS" = working ]; then NEW=stopped; fi ;;
     *) if [ "$STATUS" = working ]; then NEW=idle; fi ;;
   esac
+  # A pause is on purpose: whatever the listing says (stopped, gone), it stays paused until the session works again.
+  if [ "$STATUS" = paused ] && [ "$NEW" != working ]; then NEW=paused; fi
   pyx -I "$CODE/scripts/hooks/hook.py" sync "$NAME"
   RESULT="$(task_home "$PATH_" "$TASK")/result.md"
-  if [ "$TASK" != "-" ] && [ -f "$RESULT" ] && [ "$NEW" != working ]; then
+  if [ "$TASK" != "-" ] && [ -f "$RESULT" ] && [ "$NEW" != working ] && [ "$NEW" != paused ]; then
     RS=$(sed -n 's/^Status:[[:space:]]*//p' "$RESULT" | head -1 | tr '[:upper:]' '[:lower:]')
     case "$RS" in
       done*) NEW=idle ;;
@@ -42,7 +44,10 @@ for s in json.load(sys.stdin):
     if [ -n "$SUMMARY" ]; then reg set "$NAME" "Last task=$SUMMARY" >/dev/null; fi
   fi
   if [ "$NEW" = idle ] && ! has_rules "$PATH_"; then NEW=dormant; fi
-  if [ "$NEW" != "$STATUS" ]; then reg set "$NAME" "Status=$NEW"; fi
+  if [ "$NEW" != "$STATUS" ]; then
+    reg set "$NAME" "Status=$NEW"
+    if [ "$STATUS" = paused ]; then reg set "$NAME" Paused=- >/dev/null; fi
+  fi
 done
 
 # Housekeeping: merged leftovers go now; finished sessions after 24h idle (cleanup.sh --auto). Never unmerged work.

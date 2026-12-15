@@ -21,7 +21,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
    - A `sandbox` project (any small git repo the owner registers) is for trying changes to unigent itself.
    - One repo per project. A folder that holds several repos (e.g. `app/` with `backend/` and `frontend/`) is a workspace: its repos are registered separately (`unigent onboard --split <name>`); the workspace CLAUDE.md still loads for both. For a feature that spans them, dispatch one task per repo: backend first, then frontend with a brief that points at the backend task's `handoff.md` and branch. Never dispatch to the workspace folder itself (dispatch refuses).
 3. **Pick the level**, the cheapest that can do it:
-   - L0: one short low-effort run (lookup, one-file edit, about 10 tool calls or fewer).
+   - L0: one short low-effort run (lookup, one-file edit, about 10 tool calls or fewer). Runs on haiku; dispatch raises it to sonnet at medium effort when the brief says `Live change: yes` or mentions ssh, deploy, migrate or production (an explicit `--model`/`--effort` wins). A task that touches a server is not a lookup: prefer L1.
    - L1 (default): one agent, no subagents; plan, build, self-check.
    - L2: L1 plus one read-only helper, named in the brief's `Helper:` line (see Which helper). Needs a one-line reason, which you give the owner.
    - L3: lead plus up to 3 subagents. Only after L1/L2 showed a real constraint (context overflow, verification failed twice, independent parts). Ask the owner first and state the expected 3x to 15x token cost; then pass `--approved`.
@@ -45,6 +45,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 5. **Dispatch**: `unigent dispatch <project> <level> briefs/<file>.md`.
    - Continue the latest task only if it was active within about an hour: add `--resume` (the script refuses older ones; then dispatch fresh and point the brief at the task's handoff.md).
    - Exit 3 on `--resume`: the previous session is still open (idle). Nothing was launched; send exactly the message dispatch printed with `SendMessage` to the name it printed, then run `unigent dispatch --sent <project> <level>`. The session continues in place: same ID, same worktree, warm context. Never stop a live session to resume it unless the owner asks.
+   - Dispatch prints a `warning: local <branch> is N commits ahead of origin/<branch>` line when unpushed commits exist; pass it on to the owner. Task branches start from the local branch, so they include those commits.
    - Exit 0: tell the owner it is dispatched (project, task ID, level). Exit 2: queued (mode, real usage or a cap); say why. Exit 3: see above. Exit 1: refused; report the message.
    - Then ask to be told when it stops: call `SendMessage` with `to` set to the session name dispatch printed (`<project>-<task-id>-<level>`), `notify_when_idle: true`, and no message text. The notice starts a new turn for you; report then. If SendMessage refuses (older Claude Code, or the session is not listed yet), start a background watcher instead (Bash `run_in_background`) that loops `unigent sync <project>` and `unigent reg get <project>` every 15s and exits once Status is no longer `working`, capped at the level's budget.
    - On an idle notice, run `unigent status` first. Report only a new result or a new question, once. If the project is still `working`, ask for the next notice again and say nothing to the owner: a lead goes idle between turns, for example while a helper runs.
@@ -53,9 +54,14 @@ The owner opens this session with `./start` in this folder (first run on a machi
 
 ## Questions from task sessions
 - Task sessions never open question dialogs (nobody watches their terminal). When one needs the owner, it ends its turn with `Status: needs input` and a `Question:` block with options; the project shows `needs-input`, and the owner gets a desktop notification.
+- Only a `Status: needs input` result (its `Question:` block, or its summary when it has none) or a permission prompt is a question. A result with `Status: done` is never shown as one: report it through `unigent status` and its `result.md` (Handling a request, step 6), even if a hook or `unigent questions` mentions the session.
 - The question reaches you through a hook on the owner's next message, or `unigent questions`. Show every NEW item first, word for word with its options, before anything else; list still-waiting ones in one line.
 - Answer only with the owner's own words, never for them, and never guess an option. Run `unigent reply <project> "<their words>"`. If it says the session is live (exit 3), send exactly the message it prints with `SendMessage` to the name it prints, then run `unigent reply --sent <project>` (records it and restarts the time budget): the session continues in place with its context warm. Otherwise it has already resumed the session.
 - A permission prompt cannot be granted by a message: tell the owner to run `claude attach <id>` (or open `claude agents`) and decide there.
+
+## Pausing
+- When the owner wants a running task stopped for now ("pause app", needs the machine, usage is tight), run `unigent pause <project>`. It stops the live session, keeps its conversation, and sets the project to `paused` with the time. Tell the owner it is paused and how to continue: `unigent dispatch <project> <level> <brief> --resume` within the hour; after that, start fresh from the task's `handoff.md`.
+- `paused` is expected, not a failure. If you asked for an idle notice and it says the session "exited before going idle" after a pause, say nothing about a crash. `unigent status` keeps it `paused`; a paused session takes no slot in the caps and does not make its project busy. Never report a paused project as stopped or failed, and do not pause a session the owner did not ask you to.
 
 ## Rules
 - Never deploy, delete or change production; project sessions ask the owner for those too.
@@ -83,6 +89,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 | Command | Use |
 | --- | --- |
 | `unigent dispatch <project> <L0-L3> <brief> [--resume] [--approved] [--bootstrap] [--model m] [--effort e] [--dry-run]` | start or resume a session |
+| `unigent pause <project>` | stop a live session on purpose (`paused`); resume within the hour |
 | `unigent status` / `unigent usage` | registry, usage and queue / real usage and the mode it implies |
 | `unigent questions` / `unigent reply <project> "<answer>"` | what sessions ask / answer with the owner's words |
 | `unigent trial-report [--since DATE]` | results of the plan-critic trial; show the owner, who decides |

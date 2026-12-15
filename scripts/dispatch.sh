@@ -5,7 +5,7 @@
 # Order: usage mode -> L3 approval -> caps -> path checks -> task folder -> launch -> registry + ledger -> watchdog.
 #
 # Options:
-#   --model <m>      override the level's model (L0 haiku, L1/L2 sonnet, L3 opus)
+#   --model <m>      override the level's model (L0 haiku, L1/L2 sonnet, L3 opus); an L0 brief with Live change: yes, or ssh, deploy, migrate or production in it, gets sonnet/medium unless this or --effort is given
 #   --effort <e>     override the level's effort (low … max)
 #   --resume         continue the project's latest session (registry Session) instead of starting fresh;
 #                    refused if it was last active more than 60 minutes ago, unless --force-resume.
@@ -32,7 +32,7 @@ if [ "${1:-}" = --sent ]; then
   read -r _ _ BUDGET < <(level_defaults "$LEVEL") || die "level must be L0, L1, L2 or L3"
   SHORT=$(reg get "$PROJECT" Session); TASK_ID=$(reg get "$PROJECT" "Task ID")
   [ "$SHORT" != "-" ] || die "$PROJECT has no session"
-  reg set "$PROJECT" Status=working "Level=$LEVEL"
+  reg set "$PROJECT" Status=working Paused=- "Level=$LEVEL"
   ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" followup "$SHORT (message, in place)"
   nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT" "$BUDGET" >/dev/null 2>&1 &
   disown || true
@@ -59,6 +59,7 @@ while [ $# -gt 0 ]; do
 done
 
 read -r D_MODEL D_EFFORT BUDGET < <(level_defaults "$LEVEL") || die "level must be L0, L1, L2 or L3"
+MODEL_SET=$MODEL EFFORT_SET=$EFFORT   # what the caller chose explicitly; the risk rule below never overrides it
 MODEL=${MODEL:-$D_MODEL}; EFFORT=${EFFORT:-$D_EFFORT}; BUDGET=${BUDGET_O:-$BUDGET}
 PROJ_STATUS=$(reg get "$PROJECT" Status 2>/dev/null || true)
 if [ $BOOTSTRAP = 1 ]; then
@@ -90,6 +91,20 @@ case "$HELPER" in
     case $LEVEL in L2|L3) ;; *) die "the brief asks for 'Helper: $HELPER', which needs L2 (one helper) or L3. Raise the level, or set 'Helper: none'." ;; esac ;;
   *) die "the brief's Helper line says '$HELPER'; use none, plan, diff or research" ;;
 esac
+
+# L0 is haiku at low effort, enough for a lookup. A brief that touches a server or production (Live change: yes,
+# or ssh, deploy, migrate, production in its text) gets sonnet at medium instead, unless --model/--effort says
+# otherwise. The brief template's own boilerplate lines are skipped, or every brief would match.
+if [ "$LEVEL" = L0 ]; then
+  RISKY=0
+  case "$(brief_field 'Live change' | tr '[:upper:]' '[:lower:]')" in yes*) RISKY=1 ;; esac
+  if [ $RISKY = 0 ] && grep -viE '^[[:space:]>*_-]*(Live change|Needs owner approval for|Out of bounds|Final message)[*_]*[[:space:]]*:' "$BRIEF" \
+       | grep -qiE '(^|[^a-z])(ssh|deploy|migrat|production)'; then RISKY=1; fi
+  if [ $RISKY = 1 ]; then
+    [ -n "$MODEL_SET" ] || MODEL=sonnet
+    [ -n "$EFFORT_SET" ] || EFFORT=medium
+  fi
+fi
 
 # "Fixes: <task-id>" and "Trial: control" are recorded with the helper in the ledger, for trial-report.
 FIXES=$(brief_field Fixes | sed 's/[*_`[:space:]].*//')
@@ -136,7 +151,7 @@ N=$(printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working"' | grep -c . || true)
 [ "$N" -lt 2 ] || queue "concurrency cap: $N sessions running"
 if [ "$MODE" = amber ] && [ "$N" -ge 1 ]; then queue "amber: no parallel sessions"; fi
 CUR=$(reg get "$PROJECT" Session)
-if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
+if [ $RESUME = 0 ] && [ "$PROJ_STATUS" != paused ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
   queue "project busy: session $CUR is still running (one session per project)"
 fi
 if [ "$LEVEL" = L3 ] && printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working" {print $3}' | grep -q -- '-L3$'; then queue "an L3 task is already running"; fi
@@ -154,6 +169,20 @@ case "$(cd "$PROJ_PATH" && pwd -P)/" in "$(cd "$UNIGENT" && pwd -P)"/*) die "pro
 NESTED=$(nested_repos "$PROJ_PATH")
 [ -z "$NESTED" ] || die "$PROJECT is a folder holding git repos ($(printf '%s' "$NESTED" | xargs -n1 basename | paste -sd, -)); a session would edit them in place with no branch or commit. Register each repo as its own project: unigent onboard --split $PROJECT"
 is_trusted "$PROJ_PATH" || die "$PROJECT is not trusted by Claude Code yet. The owner runs \`claude\` in $PROJ_PATH once and accepts the trust prompt."
+
+# Task branches start from the local default branch. When it holds commits origin lacks, say so: the work
+# includes them, and a deploy from origin's copy would not.
+DEFAULT=""
+if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  DEFAULT=$(default_branch "$PROJ_PATH")
+  if [ -n "$DEFAULT" ]; then
+    AHEAD=$(ahead_of_remote "$PROJ_PATH" "$DEFAULT")
+    if [ -n "$AHEAD" ]; then
+      set -- $AHEAD
+      echo "warning: local $DEFAULT is $1 commit$([ "$1" = 1 ] || echo s) ahead of $2 (not pushed). The task branch starts from local $DEFAULT and includes them; push before anything is deployed from $2."
+    fi
+  fi
+fi
 
 # 5. Task folder.
 if [ $RESUME = 1 ]; then
@@ -202,6 +231,9 @@ esac
 if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. Right after entering the worktree and before your first commit, rename its branch to a standard name with \`git branch -m <type>/<slug>\`: type is fix for bugs, docs for docs-only work, chore for maintenance or bootstrap, otherwise feature; slug is a short kebab-case summary of the goal; if that name already exists locally or on origin (check with \`git branch --list\` and \`git ls-remote --heads origin\`), add a suffix such as -2; never use main, master, dev, develop or a release name. Write the final branch name (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt and put it on the result's Branch: line. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
   FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
+  if [ -n "$DEFAULT" ]; then
+    WORKSPACE="$WORKSPACE Base check, right after entering the worktree: run \`git merge-base --is-ancestor $DEFAULT HEAD\`. The task branch must contain the local $DEFAULT (which can be ahead of origin/$DEFAULT); if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base."
+  fi
 else
   WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."
   FILES_AT="the task folder"
@@ -281,7 +313,7 @@ OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT"
 SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
 [ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }
 
-reg set "$PROJECT" Status=working "Session=$SHORT_ID" "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
+reg set "$PROJECT" Status=working "Session=$SHORT_ID" Paused=- "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" dispatched "$SHORT_ID"
 tag
 pyx -I "$CODE/scripts/usage.py" --record "$TASK_ID" dispatched 2>/dev/null || true
