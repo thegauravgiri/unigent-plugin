@@ -17,7 +17,8 @@ mkdir -p $HOME/stub && cat > $HOME/stub/claude <<'S'
 case "$*" in
   *"agents --json"*) cat "$HOME/stub/agents.json" 2>/dev/null || echo '[]' ;;
   *--version*) echo "2.1.346 (Claude Code)" ;;
-  *--bg*) echo "backgrounded · deadbeef · stub"; ;;
+  *--bg*) printf '%s\n' "$@" > "$HOME/stub/bg-args"; echo "backgrounded · deadbeef · stub"; ;;
+  "rm "*) echo "$2" >> "$HOME/stub/rm.log"; echo "removed $2" ;;
   *) echo "stub: $*" ;;
 esac
 S
@@ -131,6 +132,41 @@ check "daily-cap 8 allows a 7th"   "$U dispatch app L1 ~/uhome/briefs/x.md --dry
 echo lots > ~/uhome/daily-cap
 check "bad daily-cap falls back"   "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run; test \$? -eq 2"
 rm -f ~/uhome/daily-cap; cp /tmp/ledger.bak ~/uhome/ledger.md
+# session counts: only working task sessions use a slot. The orchestrator is itself a background session.
+sess() { # sess <id> <state> <status> <name> <cwd> [pid]: one `claude agents --json` entry
+  printf '{"kind":"background","id":"%s","sessionId":"%s-0000","state":"%s","status":"%s","name":"%s","cwd":"%s"%s}' "$1" "$1" "$2" "$3" "$4" "$5" "${6:+,\"pid\":$6}"
+}
+agents() { local IFS=,; printf '[%s]\n' "$*" > ~/stub/agents.json; }
+ORCH=$(sess 0c0c0c0c working busy unigent $HOME/uhome 11); WORK1=$(sess aaaa0001 working busy other-20260101-0000-a-L1 /x/a 12)
+WORK2=$(sess aaaa0002 working busy more-20260101-0000-b-L1 /x/b 13); WAIT1=$(sess aaaa0003 blocked idle third-20260101-0000-c-L1 /x/c 14)
+WAIT2=$(sess aaaa0004 working waiting fourth-20260101-0000-d-L1 /x/d 15); BIG=$(sess aaaa0005 working busy other-20260101-0000-e-L3 /x/e 16)
+$U reg set app Status=idle Session=- >/dev/null
+agents "$ORCH" "$WORK1"
+check "orchestrator not counted"   "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run | grep -q '1 running'"
+agents "$WORK1" "$WAIT1" "$WAIT2"
+check "waiting sessions not counted" "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run | grep -q '1 running'"
+agents "$ORCH" "$WORK1" "$WORK2"
+check "two working still queue a third" "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run > /tmp/q; test \$? -eq 2 && grep -q 'concurrency cap: 2' /tmp/q"
+agents "$BIG"
+check "second L3 queued"           "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run > /tmp/q; test \$? -eq 2 && grep -q 'an L3 task is already running' /tmp/q"
+agents "$WORK1"
+check "L3 allowed beside L1"       "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run | grep -q 'checks passed'"
+# cleanup decides for itself whether work is merged: \`claude rm\` deletes a worktree once its commits are pushed
+CT=20260102-0000-push; CW=$APP/.claude/worktrees/push; DONE=$(sess cccc0001 done "" app-$CT-L1 $APP); STOP=$(sess cccc0001 stopped "" app-$CT-L1 $APP)
+git -C $APP worktree add -q -b feature/push-me $CW && (cd $CW && echo p > p && git add p && git commit -qm p)
+mkdir -p $CD/unigent/tasks/$CT; echo "$CW" > $CD/unigent/tasks/$CT/worktree.txt
+git init -q --bare ~/dev/remote.git; git -C $APP remote add origin ~/dev/remote.git; git -C $APP push -q -u origin feature/push-me
+norm() { rm -f ~/stub/rm.log; }; nolog() { test ! -f ~/stub/rm.log; }
+norm; agents "$DONE"; check "cleanup keeps pushed unmerged (done)" "$U cleanup app > /tmp/c; nolog && grep -q 'kept session cccc0001' /tmp/c && test -d $CW"
+norm; agents "$STOP"; check "cleanup keeps pushed unmerged (stopped)" "$U cleanup app > /tmp/c; nolog && grep -q 'kept session cccc0001' /tmp/c"
+norm; rm $CD/unigent/tasks/$CT/worktree.txt; check "cleanup keeps unknown worktree" "$U cleanup app > /tmp/c; nolog && grep -q 'kept session cccc0001' /tmp/c"
+echo "$CW" > $CD/unigent/tasks/$CT/worktree.txt; git -C $APP merge -q --no-edit feature/push-me
+norm; echo stray > $CW/stray; check "cleanup keeps untracked files" "$U cleanup app > /tmp/c; nolog && grep -q 'kept session cccc0001' /tmp/c"; rm $CW/stray
+norm; agents "$DONE"; $U reg set app Status=needs-input Session=cccc0001 >/dev/null
+check "cleanup keeps waiting session" "$U cleanup app > /tmp/c; nolog && grep -q 'kept session cccc0001' /tmp/c"
+norm; $U reg set app Status=idle >/dev/null; check "cleanup dry-run removes nothing" "$U cleanup app --dry-run | grep -q 'would remove session cccc0001' && nolog"
+norm; check "cleanup removes merged" "$U cleanup app && grep -qx cccc0001 ~/stub/rm.log"
+$U reg set app Session=- >/dev/null; rm -f ~/stub/agents.json
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"

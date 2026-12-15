@@ -50,6 +50,25 @@ for s in json.load(sys.stdin):
         print("\t".join([s.get("id", ""), s.get("state", ""), s.get("name", ""), s.get("cwd", "")]))'
 }
 
+# task_sessions: the same lines for unigent's own task sessions only (named <project>-<task>-L<n>), used for
+# the caps. The orchestrator can itself run in the background, in the unigent home, and the owner has sessions
+# of their own: neither takes a slot. A process waiting on a prompt counts as blocked, whatever its state says.
+task_sessions() {
+  agents_json | pyx -I -c '
+import json, os, re, sys
+home = os.path.realpath(sys.argv[1])
+for s in json.load(sys.stdin):
+    cwd, state = s.get("cwd", ""), s.get("state", "")
+    if s.get("kind") != "background" or state not in ("working", "blocked"):
+        continue
+    real = os.path.realpath(cwd or "/")
+    if not re.search(r"-L[0-3]$", s.get("name", "")) or real == home or real.startswith(home + os.sep):
+        continue
+    if state == "working" and s.get("status") == "waiting":
+        state = "blocked"
+    print("\t".join([s.get("id", ""), state, s.get("name", ""), cwd]))' "$UNIGENT"
+}
+
 # state_of <short-id>: the session state from `claude agents` (working, blocked, stopped, …), or "unknown".
 state_of() {
   agents_json --all | pyx -I -c '

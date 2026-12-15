@@ -20,7 +20,7 @@ print(s.get("path") or s.get("repo") or s.get("url") or "none")'
 }
 
 switch() {   # <marketplace source>
-  if [ -n "$(running_sessions | awk -F'\t' '$2 == "working"')" ]; then die "a task session is working; switch when none is"; fi
+  if [ -n "$(task_sessions | awk -F'\t' '$2 == "working"')" ]; then die "a task session is working; switch when none is"; fi
   claude plugin uninstall unigent@unigent >/dev/null 2>&1 || true
   claude plugin marketplace remove unigent >/dev/null 2>&1 || true
   claude plugin marketplace add "$1" >/dev/null

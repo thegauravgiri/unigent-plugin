@@ -33,3 +33,14 @@ Progress: steps 1 to 5 done. Next: step 6.
 | H | Live, Claude Code 2.1.347: this session's turn ended at 13:44:16 with the critic running; sampled every 5 s | registry `working` at 13:44:15, `needs-input` at 13:44:20; `claude agents` listed `working`/`busy` in all samples to 13:45:59. A background shell (the sampler) ran too, so "busy" may not come from the helper alone |
 
 H means case F (listed as idle during a helper wait) was not seen live. Steps 6 to 8 done after critique round 2.
+
+# Plan for brief-all-phases.md (supersedes brief-1538.md)
+
+Branch stays docs/workflow-plan. Per part: add checks and see them fail, implement, full suite, commit. Baseline: 61 passed, 0 failed.
+
+1. Phase 1 task 1: cleanup.sh checks the merge before `claude rm`; dispatch.sh counts only task sessions that are working; L3 cap reads the name column. New lib.sh helper `task_sessions` (name ends in -L0..L3, not in the unigent home). `running_sessions` stays as it is: sync-groups and onboard need every session.
+2. Phase 1 task 2: hook.py (`background_tasks`, notification types), status.sh (`stopped` only when the raw call succeeded).
+3. Phase 1 task 3: templates, idle-notice rule, docs/patterns-proposed.md (with the rtk and auto mode note).
+4. Phase 2: `Helper:` parsed by dispatch (refused below L2), plan mode in verifier.md, last handoff copied to context/last-handoff.md, orchestrator.md table, high-risk plan rule, spec.md edits.
+5. Phase 3: one ledger row `tags` per dispatch (helper, trial, fixes), one `critique` row per result, usage-log.csv, `unigent trial-report`, docs/trial.md.
+6. One verifier over the full diff, at most two fix rounds. Then workflows.md status, CHANGELOG, result.md, handoff.md.

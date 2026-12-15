@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Cleanup keeps unmerged work**: the merge is checked before `claude rm`, which removes a worktree as soon as its commits are pushed, merged or not. A session is also kept when its worktree has untracked files, when its worktree is not recorded and an unmerged one exists, and while the registry says it is working or waiting for the owner.
+- **Only task sessions use a slot**: the orchestrator's own background session no longer counts toward the two working sessions, and neither do sessions waiting on a prompt. `unigent status` and `dev-mode` use the same count.
+- **The L3 cap works**: a second L3 task is queued while one is working. The check read the state column instead of the name, so it never matched.
+
 ## 0.2.4
 
 - **Standard task branch names**: sessions rename their worktree branch to `feature/<slug>`, `fix/<slug>`, `chore/<slug>` or `docs/<slug>` (suffix `-2` if taken) instead of Claude Code's `worktree-<name>`, and record it in `branch.txt` in the task folder (the Stop hook fills it in from the worktree if the session forgot). Cleanup now recognises unigent's branches by those records, so it never touches an unrecorded branch even if it starts with `feature/`; old `worktree-*` branches are still cleaned. `unigent push` falls back to the recorded branch.

@@ -2,7 +2,8 @@
 # cleanup.sh [<project>] [--dry-run] [--auto]
 # Removes finished background sessions (done, stopped or failed) of registered projects, with their
 # worktrees, but only when nothing would be lost: the worktree's branch is merged into the main checkout's
-# HEAD and has no uncommitted changes to tracked files. Unmerged work is listed and left alone.
+# HEAD and it has no uncommitted or untracked files. Unmerged work is listed and left alone, and so is the
+# project's current session while the registry says it is working or waiting for the owner.
 # Then, once a project has no unigent sessions left in the list, removes merged leftover worktrees (L3
 # helpers) and deletes fully merged task branches. Only unigent's own: sessions named <project>-…, and
 # branches that a task folder recorded in branch.txt (or legacy worktree-* names) and that were created
@@ -10,8 +11,10 @@
 #
 # --auto (run by status.sh): quiet, and a finished session is removed only after 24 hours without
 #   activity, so it stays visible in VS Code for a day. Merged leftovers go right away.
-# `claude rm` counts local-only commits as unpushed even after a local merge, so the discard value it
-# suggests is passed only after this script has checked the merge itself.
+# The merge is checked here before `claude rm`, which protects only unpushed commits: once a branch is pushed
+# it deletes the worktree, merged or not. The other way round, it counts local-only commits as unpushed even
+# after a local merge, so the discard value it suggests is passed only after the same check.
+# A squash or rebase merge does not count as merged: that worktree stays until the owner removes it.
 set -uo pipefail
 source "$(dirname "$0")/lib.sh"
 
@@ -50,6 +53,34 @@ merged() { # merged <repo-main> <worktree-path>: 0 if the worktree's HEAD is in 
   [ -z "$(git -C "$2" status --porcelain --untracked-files=no 2>/dev/null)" ] || return 1
   git -C "$1" merge-base --is-ancestor "$head" HEAD
 }
+saved() { # saved <repo-main> <worktree-path>: merged, and no untracked files either
+  merged "$1" "$2" && [ -z "$(git -C "$2" status --porcelain 2>/dev/null)" ]
+}
+
+# unsafe <repo-main> <project> <session-name>: prints why removing this session could lose work, or nothing.
+# The task ID is the session name without "<project>-" and "-L<n>". Its worktree is the one in the task's
+# worktree.txt, or else any worktree holding that task's folder. (A later branch also carries the folder of a
+# merged task, so a match there can keep a session longer than needed, never remove one too early.)
+unsafe() {
+  local tid f wt found=0
+  tid=${3#"$2"-}; tid=${tid%-L[0-3]}
+  f="$(task_home "$1" "$tid")/worktree.txt"
+  if [ -f "$f" ]; then
+    wt=$(head -1 "$f" | tr -d '\r')
+    if [ -d "$wt" ] && ! saved "$1" "$wt"; then echo "$wt"; fi
+    return 0
+  fi
+  for wt in "$1"/.claude/worktrees/*/; do
+    wt=${wt%/}; [ -d "$wt/.agent/tasks/$tid" ] || continue
+    found=1
+    if ! saved "$1" "$wt"; then echo "$wt"; return 0; fi
+  done
+  [ $found = 0 ] || return 0
+  for wt in "$1"/.claude/worktrees/*/; do   # no record: any unmerged worktree could be this session's
+    wt=${wt%/}; [ -d "$wt" ] || continue
+    if ! saved "$1" "$wt"; then echo "its worktree is not recorded and $wt could be it"; return 0; fi
+  done
+}
 
 # sessions <project-path> <mode> <project-name>: "<id> <sessionId> <name>" for background sessions started in the project.
 #   mode finished: done/stopped/failed only; mode any: every listed session
@@ -76,7 +107,17 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
     if [ $AUTO = 1 ] && [ -n "$(find "$HOME/.claude/projects" -name "$SID.jsonl" -mmin -1440 2>/dev/null | head -1)" ]; then
       continue   # active within 24h: keep it visible
     fi
-    if [ $DRY = 1 ]; then say "$NAME: would remove session $ID ($SNAME), with its worktree only if merged"; continue; fi
+    if [ "$ID" = "$(reg get "$NAME" Session)" ]; then
+      case "$(reg get "$NAME" Status)" in working|needs-input)
+        say "$NAME: kept session $ID: the registry says it is still working or waiting for you"; continue ;; esac
+    fi
+    if [ $IS_GIT = 1 ]; then
+      WHY=$(unsafe "$P" "$NAME" "$SNAME")
+      if [ -n "$WHY" ]; then
+        say "$NAME: kept session $ID ($WHY): not merged into $(git -C "$P" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main) yet, or has uncommitted or untracked files"; continue
+      fi
+    fi
+    if [ $DRY = 1 ]; then say "$NAME: would remove session $ID ($SNAME) and its merged worktree, if it has one"; continue; fi
     OUT=$(claude rm "$ID" 2>&1)
     if printf '%s' "$OUT" | grep -q '^removed'; then say "$NAME: removed session $ID ($SNAME)"; continue; fi
     WT=$(printf '%s' "$OUT" | sed -n 's/.*worktree is still at “\(.*\)”.*/\1/p' | head -1)

@@ -107,7 +107,7 @@ if [ "$LEVEL" = L3 ] && [ $APPROVED = 0 ]; then
 fi
 
 # 3. Caps.
-RUNNING=$(running_sessions)
+RUNNING=$(task_sessions)
 N=$(printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working"' | grep -c . || true)   # waiting sessions use no tokens: not counted
 [ "$N" -lt 2 ] || queue "concurrency cap: $N sessions running"
 if [ "$MODE" = amber ] && [ "$N" -ge 1 ]; then queue "amber: no parallel sessions"; fi
@@ -115,10 +115,10 @@ CUR=$(reg get "$PROJECT" Session)
 if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
   queue "project busy: session $CUR is still running (one session per project)"
 fi
-if [ "$LEVEL" = L3 ] && printf '%s\n' "$RUNNING" | awk '{print $2}' | grep -q -- '-L3$'; then queue "an L3 task is already running"; fi
+if [ "$LEVEL" = L3 ] && printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working" {print $3}' | grep -q -- '-L3$'; then queue "an L3 task is already running"; fi
 if [ "$LEVEL" != L0 ]; then
   TODAY_N=$(grep -c "^| $(today) |.*| L[123] | [^|]* | dispatched |" "$UNIGENT/ledger.md" || true)
-  CAP=$(tr -d '[:space:]' < "$UNIGENT/daily-cap" 2>/dev/null || true)   # owner-set; default 6
+  CAP=$(cat "$UNIGENT/daily-cap" 2>/dev/null | tr -d '[:space:]' || true)   # owner-set; default 6
   case "$CAP" in ''|*[!0-9]*) CAP=6 ;; esac
   [ "$TODAY_N" -lt "$CAP" ] || queue "daily cap: $TODAY_N of $CAP tasks at L1+ today (raise it in daily-cap)"
 fi
