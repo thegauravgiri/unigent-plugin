@@ -30,3 +30,6 @@ Added after the relaunch at 13:40 (same brief; session bb87617b is stopped, 3d7c
 | G | `claude agents` exits 1 while a session works | stays working (correct; the fix for C must keep this) |
 
 Progress: steps 1 to 5 done. Next: step 6.
+| H | Live, Claude Code 2.1.347: this session's turn ended at 13:44:16 with the critic running; sampled every 5 s | registry `working` at 13:44:15, `needs-input` at 13:44:20; `claude agents` listed `working`/`busy` in all samples to 13:45:59. A background shell (the sampler) ran too, so "busy" may not come from the helper alone |
+
+H means case F (listed as idle during a helper wait) was not seen live. Steps 6 to 8 done after critique round 2.

@@ -13,7 +13,7 @@ Numbers in square brackets point to [Sources](#sources). "Assumed (untested)" ma
 - The critic is the existing `unigent:verifier` role given a plan instead of a diff. No new roles.
 - Projects share knowledge through files. The next lead gets the previous task's `handoff.md`.
 - The owner makes every merge, push and deploy decision, and approves high-risk plans.
-- First fix the session tracking and cleanup bugs (Phase 1). Helpers make some of them worse.
+- First fix the session tracking and cleanup bugs (Phase 1). One of them fires every time a lead waits for a helper.
 
 ## Workflow
 
@@ -90,19 +90,19 @@ The large request matters. On 15 December a gateway deploy caused a 520 outage b
 | Lasting project rules | The project's CLAUDE.md | A second memory file |
 | A linked project's interface | That project's latest `handoff.md`, same client group only | A chat between PMs |
 
-The orchestrator checks the Group column before it attaches another project's file. This is an instruction, not a mechanical check. If linking becomes common, `dispatch.sh` should enforce it.
+The orchestrator checks the Group column before it attaches another project's file. This is an instruction, not a mechanical check. If linking becomes common, `dispatch.sh` should enforce it. Handoffs are not masked by the hooks. The template already forbids credentials and client data, and that rule now matters more because the file is passed on.
 
 ## What it costs
 
 - Anthropic measured 3 to 10 times the tokens of a single agent for equivalent tasks [1]. The often quoted 15 times is against chat, on research tasks [5].
-- In this task the critic used about 35,000 tokens and 32 seconds to review two documents. The researcher used about 93,000 tokens and under 2 minutes. This is one task, so treat it as a rough size.
+- In this task the critic used about 35,000 tokens and 32 seconds on two documents, and about 54,000 tokens and 88 seconds in round 2, when it also read the scripts. The researcher used about 93,000 tokens and under 2 minutes. This is one task, so treat it as a rough size.
 - On a subscription within plan usage, the lead's cache lasts one hour and a helper's lasts five minutes [6]. An owner answer within the hour is cheap. A later one reprocesses the whole conversation [12].
 
 ## Phase 1 tasks
 
 Three tasks for this repository, each at L1, in this order. All need the owner's approval because they change code or shipped templates.
 
-"Reproduced" means a stub `claude` in a throwaway HOME showed that unigent's script behaves this way. It does not prove that the real CLI sent the same input on the day. Setups are in this task's `plan.md`, cases A to G.
+"Reproduced" means a stub `claude` in a throwaway HOME showed that unigent's script behaves this way. It does not prove that the real CLI sent the same input on the day. "Seen live" means it happened in this task's own session on Claude Code 2.1.347. Setups are in this task's `plan.md`, cases A to H. The changes below are designs; none has been prototyped.
 
 Every task also has to pass the existing suite: `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh`.
 
@@ -111,23 +111,26 @@ Every task also has to pass the existing suite: `env -i HOME="$(mktemp -d)" PATH
 **Problem**
 
 - `cleanup.sh:80` calls `claude rm` first and checks the merge only if that refuses. `claude rm` stops refusing once the commits are on a remote branch [7], so a pushed but unmerged worktree is removed. Reproduced (D).
-- `unigent cleanup <project>` also removes the session of a lead that is waiting for its helper. Reproduced (F).
+- A session that waits for the owner's answer and has no commits yet looks finished and merged, so `unigent cleanup <project>` can remove it. Reproduced in the stub for a session without a result (F).
 - `dispatch.sh:118` looks for `-L3` in the state column instead of the name column, so a second L3 task is never refused. Reproduced (E).
 
 **Files**: `scripts/cleanup.sh`, `scripts/dispatch.sh`, `tests/e2e.sh` (the stub must log `rm` calls).
 
 **Change**
 
-- Find the session's worktree from its task's `worktree.txt` before calling `claude rm`. If it is not merged or has uncommitted changes, keep the session and say why.
-- Skip a session that has a live process and no `result.md` with `Status: done`.
+- Before calling `claude rm`, find the session's worktree. The task ID is the session name without `<project>-` and `-L<n>`. Read `worktree.txt` in that task's folder, or else look for `.claude/worktrees/*/.agent/tasks/<id>`.
+- Keep the session, and say why, if that worktree is unmerged or has uncommitted or untracked files.
+- If no worktree is found, keep the session while the project has any unmerged worktree, because it could be that one.
+- Skip the registry's current session while its status is `working` or `needs-input`.
 - Match `-L3` at the end of the tab-separated third column.
 
 **Done when** these new checks pass:
 
 | Check | Expected |
 | --- | --- |
-| `cleanup keeps pushed unmerged` | No `rm` call; output says "kept" |
-| `cleanup skips live without result` | No `rm` call |
+| `cleanup keeps pushed unmerged` | No `rm` call, output says "kept"; for a `done` and for a `stopped` session |
+| `cleanup keeps unknown worktree` | No `rm` call when `worktree.txt` is missing and an unmerged worktree exists |
+| `cleanup keeps waiting session` | No `rm` call while the registry says `needs-input` |
 | `cleanup removes merged` (negative test) | A merged, finished session is still removed |
 | `second L3 queued` | Exit 2, "an L3 task is already running" |
 | `L3 allowed beside L1` (negative test) | Dry run passes while an L1 task works |
@@ -138,33 +141,32 @@ Every task also has to pass the existing suite: `env -i HOME="$(mktemp -d)" PATH
 
 **Problem**
 
+- A lead that ends its turn to wait for a helper is marked `needs-input`, and the notify hook runs. Reproduced (B) and seen live (H): the registry changed within 4 seconds, while `claude agents` listed the session as working and busy until the helper finished.
 - A Notification after a finished task sets `needs-input` again (`hook.py`, `waiting`). Reproduced (A). Claude Code sends an `idle_prompt` notification about 60 seconds after a turn ends [8]. That it fires in background sessions is assumed (untested).
-- A lead that ends its turn to wait for a helper is marked `needs-input`, and the owner is notified. Reproduced (B). It also happened in this task.
-- In the same state, `unigent status` shows `idle`. Reproduced (F).
 - A session that is no longer listed stays `working` forever. Reproduced (C).
 
-**Files**: `scripts/lib.sh`, `scripts/hooks/hook.py`, `scripts/status.sh`, `tests/e2e.sh`.
+**Files**: `scripts/hooks/hook.py`, `scripts/status.sh`, `tests/e2e.sh`.
 
 **Change**
 
-- At L2 and L3, set `CLAUDE_CODE_FORK_SUBAGENT=0` in `session_args`. It lets Claude wait for a helper inside its turn [9], so the turn should no longer end early. That this works with `claude --bg` is assumed (untested), so the next two changes are the safety net.
-- In the Stop path, if `background_tasks` is not empty and the message is not a result, keep `working`, send no notification, and record the wait in the task folder. Claude Code provides this field to tell "done" from "paused waiting for background work" [8].
-- In `status.sh`, do not change `working` to `idle` while that record exists and the process is alive.
-- In `waiting`, act on a Notification only if `notification_type` is `permission_prompt`, `elicitation_dialog` or `elicitation_url_dialog`.
-- In `status.sh`, set `stopped` when the session is not listed, `claude agents` succeeded, and there is no result.
+- In `notify`, when the message is not a result and `background_tasks` holds an entry of type `subagent`, leave the registry alone and send no notification. Claude Code provides this field to tell "done" from "paused waiting for background work" [8]. Ignore other types: a dev server that never ends must not hide a question. A helper ends by itself or the watchdog stops the session, and the lead's next turn runs the hook again.
+- In `waiting`, act on a Notification only if `notification_type` is `permission_prompt`, `elicitation_dialog` or `elicitation_url_dialog` [8].
+- In `status.sh`, set `stopped` when the registry says `working`, the session is not listed, there is no result, and `claude agents` succeeded. `agents_json` turns a failure into an empty list, so `status.sh` must test the raw call itself. Do not change the exit code of `agents_json`: its callers run under `set -e`.
 
 **Done when** these new checks pass:
 
 | Check | Expected |
 | --- | --- |
+| `helper wait stays working` | `working` after a Stop with a running `subagent` entry |
+| `question beside a server still asks` (negative test) | `needs-input` when the only entry is of type `shell` |
+| `result beside a helper still lands` (negative test) | `needs-input` for a `Status: needs input` message with a `subagent` entry |
+| `plain question still asks` (negative test) | `needs-input` when `background_tasks` is empty or missing |
 | `idle notice keeps idle` | `idle` after a done result and an `idle_prompt` |
 | `permission prompt still asks` (negative test) | `needs-input` |
-| `helper wait stays working` | `working` after the Stop hook and after `status`; no notification |
-| `plain question still asks` (negative test) | `needs-input` when `background_tasks` is empty |
 | `unlisted session stopped` | `stopped` |
 | `agents failure changes nothing` (negative test) | `working` when `claude agents` exits 1 |
 
-One live check on the sandbox project: an L2 task with a helper runs to its result without showing `needs-input` or `idle` on the way.
+One live check on the sandbox project: an L2 task with a helper runs to its result without showing `needs-input` on the way.
 
 ### 3. Templates and orchestrator rules
 
@@ -178,7 +180,7 @@ One live check on the sandbox project: an L2 task with a helper runs to its resu
 - `task-brief.md`: add `Live change: yes | no` and `Time check: <the slowest step and how to sample it first>`.
 - `handoff.md`: add `Deploy (live changes only):` with the four items from [Live changes](#live-changes).
 
-**Done when**: `unigent template task-brief` and `unigent template handoff` print the new lines, and a brief without them still dispatches (negative test).
+**Done when**: new checks find the added lines in `unigent template task-brief` and `unigent template handoff`, find the idle-notice rule in the home's synced `orchestrator.md`, and a brief without the new lines still dispatches (negative test). Whether the orchestrator follows the rule shows only in use, so count repeated notices during the trial.
 
 ### Patterns for the owner to add
 
@@ -190,7 +192,7 @@ These are lessons, not code. They go through the knowledge inbox as usual.
 
 ## Phase 2: the helper line
 
-Start only when Phase 1 is merged and the spec's tests T9 (the lead wakes up) and T10 (role limits) pass on the sandbox project. T9 has worked once: in this task the lead continued by itself after the researcher finished (Claude Code 2.1.347, without the new setting).
+Start only when Phase 1 is merged and the spec's tests T9 (the lead wakes up) and T10 (role limits) pass on the sandbox project. T9 has worked twice: in this task the lead continued by itself after the researcher and after the second critique (Claude Code 2.1.347). If it fails on the sandbox, the spec's fallback is `CLAUDE_CODE_FORK_SUBAGENT=0`, which lets Claude wait for a helper inside its turn [9]. That it works with `claude --bg` is assumed (untested).
 
 | File | Change |
 | --- | --- |
@@ -236,16 +238,19 @@ Two weeks on two projects. It gives a signal, not proof: the number of tasks wil
 | `--plan-review` and `--review` flags | One `Helper:` line in the brief | Critique 8: fewer parts; `dispatch.sh` already allows it |
 | Gate and review treated as equally useful | `diff` first, `plan` on trial | Source [1] supports verification; nothing found measures plan critique on code |
 | Critique until both agree, two rounds | One round, a second only after blocking issues, then the owner | Critique 6; source [3]: in its design experiments, gains levelled off |
-| Helpers assumed to report back reliably | T9 and T10 are entry conditions, and the lead waits inside its turn | Critique 2; source [9] |
+| Helpers assumed to report back reliably | T9 and T10 are entry conditions, with a named fallback | Critique 2; source [9] |
 | Phase 1 as a table of eleven failures | Three tasks with files, checks and negative tests; patterns listed apart | Critique 3 |
 | Repeated idle notices "reproduced or assumed" | A rule change, with the cause marked as assumed | Critique 3; source [10] |
 | Memory card `state.md` | Attach the last `handoff.md` | Critique 5 and 7: no location, masking or drift control; the handoff already exists |
 | Shared `contracts.md` | The linked project's `handoff.md` | Critique 5 and 8: defer until the trial shows a need |
 | Project roles preferred | Deferred | Critique 8: they bypass the rule that roles change only between tasks |
 | Trial: "keep what helps" | A comparison group and a keep rule | Critique 4 |
-| Not in the draft | Cleanup can remove a lead that is waiting for its helper | Found while checking the critique (F) |
+| Phase 1 fixes described in a phrase | Round 2 gaps closed: how to find a worktree, a failing `claude agents`, a question asked beside a running server | Second critique, all three blocking issues accepted |
+| Transient `needs-input` known only from the stub | Seen live, and fixed with the `background_tasks` field alone | Live sample (H); source [8] |
 
-**Not followed**: critique 3 wanted the deploy check moved to Phase 2. It stays in Phase 1 because it is three template lines and the missing check caused an outage.
+**Not followed**: critique 3 wanted the deploy check moved to Phase 2. It stays in Phase 1 because it is a few template lines and the missing check caused an outage.
+
+**Not reviewed again**: the edits made after the second critique, because the plan allows two rounds. They are limited to the points that critique raised and the live sample.
 
 ## Rejected ideas
 

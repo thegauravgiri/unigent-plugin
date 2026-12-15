@@ -36,3 +36,15 @@ Not found: critic false-positive rates on coding, official guidance on the numbe
 | --- | --- | --- | --- | --- |
 | Critic, round 1 (two documents) | Sonnet | 35,096 | 2 | 32 s |
 | Researcher | Haiku | 93,252 | 22 | 113 s |
+
+Further passages the plan relies on, read by the lead:
+
+- Plan mode: "When the plan is ready, Claude presents it and asks how to proceed" (permission-modes page).
+- "Your first message after a break longer than the cache lifetime misses the cache and reprocesses your full context" (costs page).
+- `background_tasks` entries have a `type`, with values such as `shell` and `subagent` (hooks page).
+- Notification types include `permission_prompt`, `idle_prompt`, `elicitation_dialog` and `elicitation_url_dialog` (hooks page).
+- Fast message loops are throttled; slower ones "can exchange thousands of messages without a prompt from you" (cross-session messaging page).
+- The "skew positive" passage is about subjective tasks such as design. It adds that agents "still sometimes exhibit poor judgment" on tasks with verifiable outcomes (harness design post).
+- Agent teams "use approximately 7x more tokens than standard sessions when teammates run in plan mode" (costs page).
+
+Critic, round 2 (Sonnet, documents and scripts): 54,037 tokens, 7 tool calls, 88 s.
