@@ -6,6 +6,8 @@
 - **Only task sessions use a slot**: the orchestrator's own background session no longer counts toward the two working sessions, and neither do sessions waiting on a prompt. `unigent status` and `dev-mode` use the same count.
 - **The L3 cap works**: a second L3 task is queued while one is working. The check read the state column instead of the name, so it never matched.
 - **The registry tells the truth**: a lead that ends its turn while a subagent runs stays `working` (the Stop hook reads `background_tasks`) and sends no false "waiting for you" notification. Only permission and elicitation prompts count as waiting, so an idle notice no longer reopens a finished task. A session that Claude Code no longer lists becomes `stopped`, or `idle` if it left a result; a failed `claude agents` call changes nothing.
+- **Briefs and handoffs ask for what went wrong before**: `Live change` and `Time check` in the task brief, deploy steps (command, smoke test with a full-size request, rollback, limits) in the handoff. The orchestrator reports an idle notice only when it brings a new result or question.
+- **Proposed patterns** for the owner to review: `docs/patterns-proposed.md`.
 
 ## 0.2.4
 

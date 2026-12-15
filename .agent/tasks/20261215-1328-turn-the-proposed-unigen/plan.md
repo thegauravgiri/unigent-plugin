@@ -44,3 +44,5 @@ Branch stays docs/workflow-plan. Per part: add checks and see them fail, impleme
 4. Phase 2: `Helper:` parsed by dispatch (refused below L2), plan mode in verifier.md, last handoff copied to context/last-handoff.md, orchestrator.md table, high-risk plan rule, spec.md edits.
 5. Phase 3: one ledger row `tags` per dispatch (helper, trial, fixes), one `critique` row per result, usage-log.csv, `unigent trial-report`, docs/trial.md.
 6. One verifier over the full diff, at most two fix rounds. Then workflows.md status, CHANGELOG, result.md, handoff.md.
+
+Restarted 15:58 (same brief, session 8b9c40bc). Parts 1 and 2 were committed; part 3 was edited but not yet tested.

@@ -190,6 +190,13 @@ check "agents garbage changes nothing" "$U status >/dev/null; test \$(state) = w
 mv ~/stub/claude.ok ~/stub/claude; mkdir -p $CD/unigent/tasks/20260103-0000-truth; printf 'Status: done\nSummary: s\n' > $CD/unigent/tasks/20260103-0000-truth/result.md
 check "unlisted session with a result is idle" "$U status >/dev/null; test \$(state) = idle"
 $U reg set app Session=- >/dev/null; rm -f ~/stub/agents.json
+# templates and orchestrator rules
+check "brief has live change and time check" "$U template task-brief > /tmp/t; grep -q '^Live change: no | yes' /tmp/t && grep -q '^Time check: ' /tmp/t"
+check "handoff has deploy steps"   "$U template handoff > /tmp/t; grep -q '^Deploy (live changes only):' /tmp/t && grep -q 'smoke test' /tmp/t && grep -q 'rollback' /tmp/t"
+check "idle-notice rule synced to the home" "bash $P/scripts/hooks/sync-home.sh; grep -q 'On an idle notice' ~/uhome/.unigent/orchestrator.md"
+check "proposed patterns exist"    "test \$(grep -c '^## ' $P/docs/patterns-proposed.md) -ge 3"
+printf 'Goal: old style brief\nDone when: x\n' > ~/uhome/briefs/old.md
+check "brief without the new lines dispatches" "$U dispatch app L1 ~/uhome/briefs/old.md --dry-run | grep -q 'checks passed'"
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
