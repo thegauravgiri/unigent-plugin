@@ -155,6 +155,20 @@ NESTED=$(nested_repos "$PROJ_PATH")
 [ -z "$NESTED" ] || die "$PROJECT is a folder holding git repos ($(printf '%s' "$NESTED" | xargs -n1 basename | paste -sd, -)); a session would edit them in place with no branch or commit. Register each repo as its own project: unigent onboard --split $PROJECT"
 is_trusted "$PROJ_PATH" || die "$PROJECT is not trusted by Claude Code yet. The owner runs \`claude\` in $PROJ_PATH once and accepts the trust prompt."
 
+# Task branches start from the local default branch. When it holds commits origin lacks, say so: the work
+# includes them, and a deploy from origin's copy would not.
+DEFAULT=""
+if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  DEFAULT=$(default_branch "$PROJ_PATH")
+  if [ -n "$DEFAULT" ]; then
+    AHEAD=$(ahead_of_remote "$PROJ_PATH" "$DEFAULT")
+    if [ -n "$AHEAD" ]; then
+      set -- $AHEAD
+      echo "warning: local $DEFAULT is $1 commit$([ "$1" = 1 ] || echo s) ahead of $2 (not pushed). The task branch starts from local $DEFAULT and includes them; push before anything is deployed from $2."
+    fi
+  fi
+fi
+
 # 5. Task folder.
 if [ $RESUME = 1 ]; then
   SHORT=$(reg get "$PROJECT" Session); TASK_ID=$(reg get "$PROJECT" "Task ID")
@@ -202,6 +216,9 @@ esac
 if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. Right after entering the worktree and before your first commit, rename its branch to a standard name with \`git branch -m <type>/<slug>\`: type is fix for bugs, docs for docs-only work, chore for maintenance or bootstrap, otherwise feature; slug is a short kebab-case summary of the goal; if that name already exists locally or on origin (check with \`git branch --list\` and \`git ls-remote --heads origin\`), add a suffix such as -2; never use main, master, dev, develop or a release name. Write the final branch name (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt and put it on the result's Branch: line. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
   FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
+  if [ -n "$DEFAULT" ]; then
+    WORKSPACE="$WORKSPACE Base check, right after entering the worktree: run \`git merge-base --is-ancestor $DEFAULT HEAD\`. The task branch must contain the local $DEFAULT (which can be ahead of origin/$DEFAULT); if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base."
+  fi
 else
   WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."
   FILES_AT="the task folder"

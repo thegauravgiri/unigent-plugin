@@ -284,6 +284,21 @@ row 11 10:00 20260111-1000-n L1 dispatched x; row 11 10:30 20260111-1000-n L1 fi
 check "trial-report without trial tasks" "$TR | tee /tmp/tr | grep -q 'not enough data' && ! grep -q 'KEEP\|DROP' /tmp/tr"
 check "trial-report rejects a bad date" "! $TR --since soon > /tmp/tr 2>&1; grep -q 'YYYY-MM-DD' /tmp/tr"
 check "trial guide exists"          "grep -q 'Trial: control' $P/docs/trial.md"
+# bug 1: task branches start from the local default branch, not origin's
+echo 99 > ~/uhome/daily-cap; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null; rm -f ~/stub/agents.json
+git -C $APP checkout -q main; git -C $APP push -q -u origin main
+check "up-to-date repo: dispatch works, no warning" "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run > /tmp/b1 2>&1; grep -q 'checks passed' /tmp/b1 && ! grep -q 'ahead of' /tmp/b1"
+git -C $APP commit -q --allow-empty -m "local fix one"; git -C $APP commit -q --allow-empty -m "local fix two"
+check "dispatch warns when local main is ahead of origin" "$U dispatch app L1 ~/uhome/briefs/x.md --dry-run > /tmp/b1 2>&1; grep -q 'warning: local main is 2 commits ahead of origin/main' /tmp/b1 && grep -q 'checks passed' /tmp/b1"
+brief g1 'Helper: none'
+check "session settings base worktrees on local HEAD" "go L1 b1-base && sent | grep -q '\"baseRef\": \"head\"'"
+check "prompt carries the ancestor check"  "sent | grep -q 'git merge-base --is-ancestor main HEAD' && sent | grep -q 'stop'"
+CMD='git merge-base --is-ancestor main HEAD'
+git -C $APP worktree add -q -b scratch/from-origin $HOME/wt-origin origin/main; git -C $APP worktree add -q -b scratch/from-local $HOME/wt-local main
+check "the check fails on a branch cut from origin"  "cd $HOME/wt-origin && ! $CMD"
+check "the check passes on a branch cut from local main" "cd $HOME/wt-local && $CMD && git log --oneline | grep -q 'local fix two'"
+git -C $APP worktree remove --force $HOME/wt-origin; git -C $APP worktree remove --force $HOME/wt-local; git -C $APP branch -q -D scratch/from-origin scratch/from-local
+git -C $APP push -q origin main
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
