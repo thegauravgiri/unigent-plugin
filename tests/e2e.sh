@@ -6,6 +6,7 @@
 #     'apt-get update -qq && apt-get install -y -qq git python3 >/dev/null && bash /plugin/tests/e2e.sh'
 #   env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh        # macOS or Linux
 set -u
+export UNIGENT_NOTIFY=off   # tests never send real desktop notifications
 P=${UNIGENT_PLUGIN:-$(cd "$(dirname "$0")/.." && pwd)}; U="$P/bin/unigent"; pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
@@ -22,6 +23,8 @@ case "$*" in
   *) echo "stub: $*" ;;
 esac
 S
+# desktop notifiers record their calls: the suite must make none (checked at the end)
+for n in osascript notify-send powershell.exe pwsh.exe powershell; do printf '#!/usr/bin/env bash\necho "$0 $*" >> "$HOME/stub/notify.log"\n' > $HOME/stub/$n; chmod +x $HOME/stub/$n; done
 chmod +x $HOME/stub/claude; export PATH=$HOME/stub:$PATH
 git config --global user.email t@example.com; git config --global user.name t; git config --global init.defaultBranch main
 
@@ -324,5 +327,7 @@ rm -f ~/stub/agents.json ~/.claude/projects/stub/qqqq0001-0000.jsonl; $U reg set
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
+check "no desktop notification was sent by the suite" "test ! -s $HOME/stub/notify.log"
+check "notify.py sends nothing with UNIGENT_NOTIFY=off, and does without it" "python3 -I $P/scripts/notify.py t m && test ! -s $HOME/stub/notify.log && UNIGENT_NOTIFY= python3 -I $P/scripts/notify.py t m; test -s $HOME/stub/notify.log || test \$(uname) = Linux"
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
