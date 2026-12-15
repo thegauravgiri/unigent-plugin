@@ -104,14 +104,21 @@ def waiting():
             continue
         kind, key, text = pending(path)
         if kind == "message":
-            status = re.search(r"^[ \t>*_-]*Status[*_]*\s*:[*_`\s]*(needs[ -]input|blocked)", text, re.M | re.I)
-            if not status:
-                if state == "done":
-                    continue  # finished normally: that is a result, not a question
-            kind = "question"
-            q = re.search(r"^[ \t>*_-]*Question[*_]*\s*:[*_]*\s*([\s\S]*?)(?=^[ \t>*_-]*(?:Lesson candidate|Next step|Evidence|Files changed|Branch)[*_]*\s*:|\Z)",
+            m = re.search(r"^[ \t>*_-]*Status[*_]*\s*:[*_`\s]*([A-Za-z-]+(?: [A-Za-z]+)?)", text, re.M | re.I)
+            word = re.sub(r"[ -]", "", m.group(1).lower()) if m else ""
+            if word.startswith("done"):
+                continue  # a finished result is reported through status and result.md, never shown as a question
+            q = re.search(r"^[ \t>*_-]*Question[*_]*\s*:[*_]*\s*([\s\S]*?)(?=^[ \t>*_-]*(?:Lesson candidate|Next step|Evidence|Files changed|Branch|Open questions)[*_]*\s*:|\Z)",
                           text, re.M | re.I)
-            text = (q.group(1).strip() if q else text)[:3000]
+            if word.startswith(("needsinput", "blocked")):
+                kind = "question"
+                if q and q.group(1).strip():
+                    text = q.group(1).strip()[:3000]
+                else:  # a result that needs the owner but names no question: show its summary
+                    sm = re.search(r"^[ \t>*_-]*Summary[*_]*\s*:[*_]*\s*(.+)$", text, re.M | re.I)
+                    text = f"(needs input, no Question block) {(sm.group(1).strip() if sm else text)[:3000]}"
+            elif state == "done":
+                continue  # ended normally without asking anything
         live = bool(s.get("pid")) and s.get("status") == "idle"
         out.append({"project": row["Project"], "id": s["id"], "task": row["Task ID"], "kind": kind,
                     "key": f"{s['id']}:{key}", "text": text, "name": s.get("name", ""), "live": live})

@@ -295,10 +295,32 @@ check "session settings base worktrees on local HEAD" "go L1 b1-base && sent | g
 check "prompt carries the ancestor check"  "sent | grep -q 'git merge-base --is-ancestor main HEAD' && sent | grep -q 'stop'"
 CMD='git merge-base --is-ancestor main HEAD'
 git -C $APP worktree add -q -b scratch/from-origin $HOME/wt-origin origin/main; git -C $APP worktree add -q -b scratch/from-local $HOME/wt-local main
-check "the check fails on a branch cut from origin"  "cd $HOME/wt-origin && ! $CMD"
-check "the check passes on a branch cut from local main" "cd $HOME/wt-local && $CMD && git log --oneline | grep -q 'local fix two'"
+check "the check fails on a branch cut from origin"  "(cd $HOME/wt-origin && ! $CMD)"
+check "the check passes on a branch cut from local main" "(cd $HOME/wt-local && $CMD && git log --oneline | grep -q 'local fix two')"
 git -C $APP worktree remove --force $HOME/wt-origin; git -C $APP worktree remove --force $HOME/wt-local; git -C $APP branch -q -D scratch/from-origin scratch/from-local
 git -C $APP push -q origin main
+# bug 2: only a real question is shown to the owner as one; a finished result goes to the normal report path
+mkdir -p ~/.claude/projects/stub
+tq() { # tq <state> <message>: app's session ends its turn with that message, listed in that state
+  python3 - "$1" "$2" <<'EOT'
+import json, os, sys
+h = os.path.expanduser("~")
+json.dump([{"kind": "background", "id": "qqqq0001", "sessionId": "qqqq0001-0000", "state": sys.argv[1], "status": "idle", "name": "app-20260110-0000-q-L1"}], open(h + "/stub/agents.json", "w"))
+line = {"type": "assistant", "uuid": "u1", "message": {"content": [{"type": "text", "text": sys.argv[2].replace("\\n", "\n")}]}}
+open(h + "/.claude/projects/stub/qqqq0001-0000.jsonl", "w").write(json.dumps(line) + "\n")
+EOT
+}
+$U reg set app Status=needs-input Session=qqqq0001 "Task ID=20260110-0000-q" Level=L1 >/dev/null
+DONE_MSG='# Task result\nStatus: done\nSummary: all five fixed\nEvidence: suite passes\nNext step: review'
+rm -f ~/uhome/history/.questions-seen
+qhook() { echo "{\"cwd\":\"$HOME/uhome\"}" | bash $P/scripts/hooks/questions.sh; }
+tq done "$DONE_MSG";    check "done result is not a question (done)"    "$U questions | grep -q 'No session is waiting' && test -z \"\$(qhook)\""
+tq blocked "$DONE_MSG"; check "done result is not a question (live, idle)" "$U questions | grep -q 'No session is waiting' && test -z \"\$(qhook)\""
+tq done 'Status: needs input\nSummary: pick one\nQuestion: Ship it or wait?\n- ship: now\n- wait: later\nNext step: answer'
+check "needs-input with a Question block is listed" "$U questions > /tmp/q; grep -q 'asks' /tmp/q && grep -q 'Ship it or wait?' /tmp/q && ! grep -q 'Next step' /tmp/q && qhook | grep -q 'NEW from app'"
+tq done 'Status: needs input\nSummary: blocked on the staging password\nEvidence: none'
+check "needs-input without a Question block shows the summary" "$U questions > /tmp/q; grep -q 'needs input' /tmp/q && grep -q 'blocked on the staging password' /tmp/q"
+rm -f ~/stub/agents.json ~/.claude/projects/stub/qqqq0001-0000.jsonl; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
 check "guard -uf"                  "echo '{\"tool_input\":{\"command\":\"git push -uf origin x\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "setup rerun no warning"     "! $U setup ~/uhome 2>&1 | grep -q 'does not import'"
 check "registry LF only"           "! grep -q \$'\\r' ~/uhome/registry.md"
