@@ -55,19 +55,21 @@ for s in json.load(sys.stdin):
 # the caps. The orchestrator can itself run in the background, in the unigent home, and the owner has sessions
 # of their own: neither takes a slot. A process waiting on a prompt counts as blocked, whatever its state says.
 task_sessions() {
+  local paused; paused=$(reg list | awk -F'\t' '$3 == "paused" {print $4}')   # a paused session takes no slot, even if it still shows
   agents_json | pyx -I -c '
 import json, os, re, sys
 home = os.path.realpath(sys.argv[1])
+paused = set(sys.argv[2].split())
 for s in json.load(sys.stdin):
     cwd, state = s.get("cwd", ""), s.get("state", "")
-    if s.get("kind") != "background" or state not in ("working", "blocked"):
+    if s.get("kind") != "background" or state not in ("working", "blocked") or s.get("id") in paused:
         continue
     real = os.path.realpath(cwd or "/")
     if not re.search(r"-L[0-3]$", s.get("name", "")) or real == home or real.startswith(home + os.sep):
         continue
     if state == "working" and s.get("status") == "waiting":
         state = "blocked"
-    print("\t".join([s.get("id", ""), state, s.get("name", ""), cwd]))' "$UNIGENT"
+    print("\t".join([s.get("id", ""), state, s.get("name", ""), cwd]))' "$UNIGENT" "$paused"
 }
 
 # state_of <short-id>: the session state from `claude agents` (working, blocked, stopped, …), or "unknown".

@@ -19,6 +19,7 @@ case "$*" in
   *"agents --json"*) cat "$HOME/stub/agents.json" 2>/dev/null || echo '[]' ;;
   *--version*) echo "2.1.346 (Claude Code)" ;;
   *--bg*) printf '%s\n' "$@" > "$HOME/stub/bg-args"; echo "backgrounded · deadbeef · stub"; ;;
+  "stop "*) echo "$2" >> "$HOME/stub/stop.log"; echo "stopped $2" ;;
   "rm "*) echo "$2" >> "$HOME/stub/rm.log"; echo "removed $2" ;;
   *) echo "stub: $*" ;;
 esac
@@ -366,6 +367,39 @@ check "--effort wins over the risk rule"          "l0 --effort low && args_have 
 check "L1 is unchanged by the rule"               "$U reg set app Status=idle Session=- >/dev/null; rm -f ~/stub/bg-args; $U dispatch app L1 ~/uhome/briefs/h.md --slug b4 && args_have sonnet && args_have medium"
 brief r4 'Live change: yes'
 check "dry-run shows the raised model"            "$U reg set app Status=idle Session=- >/dev/null; $U dispatch app L0 ~/uhome/briefs/h.md --dry-run | grep -q 'sonnet'"
+# bug 5: a deliberate pause is not a crash; paused sessions take no slot
+PS=$(sess pppp0001 working busy app-20260111-0000-p-L1 $APP 4343)
+$U reg set app Status=working Session=pppp0001 "Task ID=20260111-0000-p" Level=L1 >/dev/null; rm -f ~/stub/stop.log
+agents "$PS"
+check "pause stops the live session and records paused" "$U pause app > /tmp/p; grep -q 'paused' /tmp/p && grep -qx pppp0001 ~/stub/stop.log && test \"\$($U reg get app Status)\" = paused && $U reg get app Paused | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\$' && grep -q '| app | L1 | - | paused |' ~/uhome/ledger.md"
+agents "$(sess pppp0001 stopped idle app-20260111-0000-p-L1 $APP)"
+check "status keeps a stopped paused session paused" "$U status >/dev/null; test \"\$($U reg get app Status)\" = paused"
+agents
+check "status keeps an unlisted paused session paused" "$U status >/dev/null; test \"\$($U reg get app Status)\" = paused && $U status | grep -q ' paused '"
+check "pause again is harmless"                      "$U pause app | grep -q 'already paused'"
+$U reg set app Status=idle Session=- >/dev/null
+check "pause with no session is refused"             "! $U pause app > /tmp/p 2>&1; grep -q 'no session' /tmp/p"
+$U reg set app Status=working Session=pppp0001 >/dev/null; agents "$(sess pppp0001 done idle app-20260111-0000-p-L1 $APP)"
+check "pause of a finished session is refused"       "! $U pause app > /tmp/p 2>&1; grep -q 'not running' /tmp/p && test \"\$($U reg get app Status)\" = working"
+check "pause of an unknown project is refused"       "! $U pause nope"
+$U reg set app Status=paused >/dev/null
+# the stub's `claude stop` does nothing, so the paused session still shows as working: it must take no slot
+agents "$PS" "$WORK1"
+check "paused session does not count toward the cap"  "$U dispatch ws-backend L1 ~/uhome/briefs/h.md --dry-run > /tmp/p 2>&1; grep -q '1 running' /tmp/p && grep -q 'checks passed' /tmp/p"
+agents "$PS" "$WORK1" "$WORK2"
+check "cap still counts real working sessions"        "$U dispatch ws-backend L1 ~/uhome/briefs/h.md --dry-run > /tmp/p 2>&1; test \$? -eq 2 && grep -q 'concurrency cap: 2' /tmp/p"
+agents "$PS"
+check "paused session does not make its project busy" "$U dispatch app L1 ~/uhome/briefs/h.md --dry-run | grep -q 'checks passed'"
+$U reg set app Status=working >/dev/null
+check "negative: the same working session does block" "$U dispatch app L1 ~/uhome/briefs/h.md --dry-run | grep -q 'project busy'"
+$U reg set app Status=paused >/dev/null
+norm; agents "$(sess pppp0001 stopped idle app-20260111-0000-p-L1 $APP)"
+check "cleanup keeps a paused session"               "$U cleanup app > /tmp/c; nolog && grep -q 'kept session pppp0001' /tmp/c"
+touch ~/.claude/projects/stub/pppp0001-0000.jsonl
+check "resume after a pause works"                   "$U dispatch app L0 ~/uhome/briefs/h.md --resume | grep -q 'dispatched: app' && test \"\$($U reg get app Status)\" = working && test \"\$($U reg get app Paused)\" = -"
+rm -f ~/stub/agents.json; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
+check "orchestrator rules explain pause and questions" "grep -q 'unigent pause' $P/templates/orchestrator.md && grep -q 'exited before going idle' $P/templates/orchestrator.md && grep -q 'Status: done' $P/templates/orchestrator.md"
+check "help lists pause"                             "$U help | grep -q 'unigent pause'"
 check "no desktop notification was sent by the suite" "test ! -s $HOME/stub/notify.log"
 check "notify.py sends nothing with UNIGENT_NOTIFY=off, and does without it" "python3 -I $P/scripts/notify.py t m && test ! -s $HOME/stub/notify.log && UNIGENT_NOTIFY= python3 -I $P/scripts/notify.py t m; test -s $HOME/stub/notify.log || test \$(uname) = Linux"
 echo "== $pass passed, $fail failed"

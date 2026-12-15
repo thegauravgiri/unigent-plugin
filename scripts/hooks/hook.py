@@ -234,8 +234,8 @@ def waiting(data):
         return
     name, row = project_for(data.get("cwd") or os.getcwd())
     sid = (data.get("session_id") or "")[:8]
-    if not row or row["Session"] != sid:
-        return
+    if not row or row["Session"] != sid or row["Status"] == "paused":
+        return  # a paused session was stopped on purpose; nothing is waiting
     set_registry(name, Status="needs-input")
     text = f"{name} is waiting for you. Answer it in the unigent session.".replace('"', "")
     _notify("unigent", text)

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Task branches start from the local default branch**: sessions run with `worktree.baseRef=head`, the prompt makes them check `git merge-base --is-ancestor <default> HEAD` right after entering the worktree and stop if it fails, and dispatch warns when the local default branch is ahead of its upstream. Before, a worktree cut from origin's copy could miss unpushed commits, such as a live URL fix.
+- **Finished results are no longer shown as questions**: `unigent questions` and the UserPromptSubmit hook skip `Status: done` results whatever state the session is listed in. A `Status: needs input` result shows its `Question:` block, or its summary when it has none.
+- **Usage readings that cannot be true are unknown**: a missing snapshot time, a percentage outside 0-100, and a reset time that is missing, past or more than 8 days ahead are rejected, so `resets in 94939d` can no longer appear. A stale snapshot reads `usage: unknown (snapshot from <time>, stale)`. README and `usage.py` explain that `unigent usage --install` is what records the snapshot.
+- **Risky L0 tasks get a better model**: an L0 brief with `Live change: yes`, or ssh, deploy, migrate or production in its text, runs on sonnet at medium effort instead of haiku at low. `--model` and `--effort` still win.
+- **`unigent pause <project>`**: stops the live session on purpose and records `Status=paused` and the time (new `Paused` registry column; existing registries gain it on their next write). Status, the Stop hook and cleanup treat it as expected, paused sessions take no slot in the caps or the one-per-project check, and `dispatch --resume` within the hour continues it.
+- **Tests stay quiet**: `tests/e2e.sh` sets `UNIGENT_NOTIFY=off`, stubs the desktop notifiers and checks that none was called.
+
 - **Cleanup keeps unmerged work**: the merge is checked before `claude rm`, which removes a worktree as soon as its commits are pushed, merged or not. A session is also kept when its worktree has untracked files, when its worktree is not recorded and an unmerged one exists (so it can wait for an unrelated branch to be merged), and while the registry says it is working or waiting for the owner.
 - **Only task sessions use a slot**: the orchestrator's own background session no longer counts toward the two working sessions, and neither do sessions waiting on a prompt. `unigent status` and `dev-mode` use the same count.
 - **The L3 cap works**: a second L3 task is queued while one is working. The check read the state column instead of the name, so it never matched.

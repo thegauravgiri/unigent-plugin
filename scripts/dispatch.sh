@@ -32,7 +32,7 @@ if [ "${1:-}" = --sent ]; then
   read -r _ _ BUDGET < <(level_defaults "$LEVEL") || die "level must be L0, L1, L2 or L3"
   SHORT=$(reg get "$PROJECT" Session); TASK_ID=$(reg get "$PROJECT" "Task ID")
   [ "$SHORT" != "-" ] || die "$PROJECT has no session"
-  reg set "$PROJECT" Status=working "Level=$LEVEL"
+  reg set "$PROJECT" Status=working Paused=- "Level=$LEVEL"
   ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" followup "$SHORT (message, in place)"
   nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT" "$BUDGET" >/dev/null 2>&1 &
   disown || true
@@ -151,7 +151,7 @@ N=$(printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working"' | grep -c . || true)
 [ "$N" -lt 2 ] || queue "concurrency cap: $N sessions running"
 if [ "$MODE" = amber ] && [ "$N" -ge 1 ]; then queue "amber: no parallel sessions"; fi
 CUR=$(reg get "$PROJECT" Session)
-if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
+if [ $RESUME = 0 ] && [ "$PROJ_STATUS" != paused ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
   queue "project busy: session $CUR is still running (one session per project)"
 fi
 if [ "$LEVEL" = L3 ] && printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working" {print $3}' | grep -q -- '-L3$'; then queue "an L3 task is already running"; fi
@@ -313,7 +313,7 @@ OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT"
 SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
 [ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }
 
-reg set "$PROJECT" Status=working "Session=$SHORT_ID" "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
+reg set "$PROJECT" Status=working "Session=$SHORT_ID" Paused=- "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" dispatched "$SHORT_ID"
 tag
 pyx -I "$CODE/scripts/usage.py" --record "$TASK_ID" dispatched 2>/dev/null || true

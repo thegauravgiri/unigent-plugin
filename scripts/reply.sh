@@ -10,7 +10,7 @@ if [ "${1:-}" = --sent ]; then
   PROJECT=${2:?usage: reply.sh --sent <project>}
   SHORT=$(reg get "$PROJECT" Session); LEVEL=$(reg get "$PROJECT" Level); TASK_ID=$(reg get "$PROJECT" "Task ID")
   read -r _ _ BUDGET < <(level_defaults "$LEVEL") || die "registry level for $PROJECT is '$LEVEL'"
-  reg set "$PROJECT" Status=working
+  reg set "$PROJECT" Status=working Paused=-
   ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" replied "$SHORT (message, in place)"
   nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT" "$BUDGET" >/dev/null 2>&1 &
   disown || true
@@ -68,7 +68,7 @@ print(ss[0]["id"] if ss else "")' "$PROJECT-$TASK_ID-$LEVEL")
 fi
 [ -n "$NEW" ] || { echo "$OUT" >&2; die "resumed, but could not find the session again; check claude agents"; }
 
-reg set "$PROJECT" Status=working "Session=$NEW"
+reg set "$PROJECT" Status=working Paused=- "Session=$NEW"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" replied "$SHORT->$NEW"
 nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$NEW" "$BUDGET" >/dev/null 2>&1 &
 disown || true
