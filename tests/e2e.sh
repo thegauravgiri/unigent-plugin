@@ -348,6 +348,24 @@ snap 3600 25200;    check "stale snapshot is marked"         "$U usage > /tmp/u;
 snap 600000 0;      check "reset 8 days ahead is still valid" "$U usage | grep -q '5-hour 12%'"
 rm -f ~/.config/unigent/usage.json
 check "README documents usage --install" "grep -q 'unigent usage --install' $P/README.md && grep -q 'status line' $P/README.md"
+# bug 4: L0 is haiku/low for real lookups, sonnet/medium when the brief touches servers or production
+l0() { $U reg set app Status=idle Session=- >/dev/null; rm -f ~/stub/bg-args; $U dispatch app L0 ~/uhome/briefs/h.md --slug b4 "$@"; }
+args_have() { sent | grep -qx "$1"; }
+brief r1 'Live change: yes'
+check "L0 with Live change: yes -> sonnet/medium" "l0 && args_have sonnet && args_have medium && ! args_have haiku"
+for w in 'Check the logs over ssh on the box' 'Deploy the hotfix' 'Run the migration' 'Look at the production config'; do
+brief r2 "Context: $w"; check "L0 brief mentioning '$w' -> sonnet" "l0 && args_have sonnet && args_have medium"
+done
+brief p1 'Live change: no'
+check "plain L0 stays haiku/low"                  "l0 && args_have haiku && args_have low && ! args_have sonnet"
+cp $P/templates/task-brief.md ~/uhome/briefs/h.md
+check "unedited template L0 stays haiku/low"      "l0 && args_have haiku && args_have low"
+brief r3 'Live change: yes'
+check "--model wins over the risk rule"           "l0 --model haiku && args_have haiku && args_have medium"
+check "--effort wins over the risk rule"          "l0 --effort low && args_have sonnet && args_have low"
+check "L1 is unchanged by the rule"               "$U reg set app Status=idle Session=- >/dev/null; rm -f ~/stub/bg-args; $U dispatch app L1 ~/uhome/briefs/h.md --slug b4 && args_have sonnet && args_have medium"
+brief r4 'Live change: yes'
+check "dry-run shows the raised model"            "$U reg set app Status=idle Session=- >/dev/null; $U dispatch app L0 ~/uhome/briefs/h.md --dry-run | grep -q 'sonnet'"
 check "no desktop notification was sent by the suite" "test ! -s $HOME/stub/notify.log"
 check "notify.py sends nothing with UNIGENT_NOTIFY=off, and does without it" "python3 -I $P/scripts/notify.py t m && test ! -s $HOME/stub/notify.log && UNIGENT_NOTIFY= python3 -I $P/scripts/notify.py t m; test -s $HOME/stub/notify.log || test \$(uname) = Linux"
 echo "== $pass passed, $fail failed"

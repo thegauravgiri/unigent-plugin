@@ -5,7 +5,7 @@
 # Order: usage mode -> L3 approval -> caps -> path checks -> task folder -> launch -> registry + ledger -> watchdog.
 #
 # Options:
-#   --model <m>      override the level's model (L0 haiku, L1/L2 sonnet, L3 opus)
+#   --model <m>      override the level's model (L0 haiku, L1/L2 sonnet, L3 opus); an L0 brief with Live change: yes, or ssh, deploy, migrate or production in it, gets sonnet/medium unless this or --effort is given
 #   --effort <e>     override the level's effort (low … max)
 #   --resume         continue the project's latest session (registry Session) instead of starting fresh;
 #                    refused if it was last active more than 60 minutes ago, unless --force-resume.
@@ -59,6 +59,7 @@ while [ $# -gt 0 ]; do
 done
 
 read -r D_MODEL D_EFFORT BUDGET < <(level_defaults "$LEVEL") || die "level must be L0, L1, L2 or L3"
+MODEL_SET=$MODEL EFFORT_SET=$EFFORT   # what the caller chose explicitly; the risk rule below never overrides it
 MODEL=${MODEL:-$D_MODEL}; EFFORT=${EFFORT:-$D_EFFORT}; BUDGET=${BUDGET_O:-$BUDGET}
 PROJ_STATUS=$(reg get "$PROJECT" Status 2>/dev/null || true)
 if [ $BOOTSTRAP = 1 ]; then
@@ -90,6 +91,20 @@ case "$HELPER" in
     case $LEVEL in L2|L3) ;; *) die "the brief asks for 'Helper: $HELPER', which needs L2 (one helper) or L3. Raise the level, or set 'Helper: none'." ;; esac ;;
   *) die "the brief's Helper line says '$HELPER'; use none, plan, diff or research" ;;
 esac
+
+# L0 is haiku at low effort, enough for a lookup. A brief that touches a server or production (Live change: yes,
+# or ssh, deploy, migrate, production in its text) gets sonnet at medium instead, unless --model/--effort says
+# otherwise. The brief template's own boilerplate lines are skipped, or every brief would match.
+if [ "$LEVEL" = L0 ]; then
+  RISKY=0
+  case "$(brief_field 'Live change' | tr '[:upper:]' '[:lower:]')" in yes*) RISKY=1 ;; esac
+  if [ $RISKY = 0 ] && grep -viE '^[[:space:]>*_-]*(Live change|Needs owner approval for|Out of bounds|Final message)[*_]*[[:space:]]*:' "$BRIEF" \
+       | grep -qiE '(^|[^a-z])(ssh|deploy|migrat|production)'; then RISKY=1; fi
+  if [ $RISKY = 1 ]; then
+    [ -n "$MODEL_SET" ] || MODEL=sonnet
+    [ -n "$EFFORT_SET" ] || EFFORT=medium
+  fi
+fi
 
 # "Fixes: <task-id>" and "Trial: control" are recorded with the helper in the ledger, for trial-report.
 FIXES=$(brief_field Fixes | sed 's/[*_`[:space:]].*//')
