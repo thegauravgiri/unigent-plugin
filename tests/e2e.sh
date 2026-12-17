@@ -582,6 +582,68 @@ check "pr: refuses when the remote branch has commits the local lacks (no force)
 OLD2=$HOME/oldplugin2; mkdir -p $OLD2; git -C $P archive b086d89 2>/dev/null | tar -x -C $OLD2 2>/dev/null
 check "negative: the release before this feature has no pr command"  "test -d $OLD2/bin && ! bash $OLD2/bin/unigent pr prp --dry-run"
 check "pr: nothing is ever pushed to a shared branch"                "! git -C $PRB show-ref --verify --quiet refs/heads/feature/x; test \"\$(git -C $PRB rev-parse main)\" = \"\$(git -C $PRA rev-parse origin/main)\""
+# ---- attach files and session reuse ----
+echo 99 > ~/uhome/daily-cap; rm -f ~/stub/agents.json ~/stub/agents-all.json ~/stub/stop.log; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
+printf 'Goal: attach test\nHelper: none\nLive change: no\n' > ~/uhome/briefs/at.md
+mkdir -p ~/shots; printf 'png-bytes' > ~/shots/Screen\ Shot.png; printf 'log line\n' > ~/shots/err.log; mkdir -p ~/shots2; printf 'other' > ~/shots2/err.log
+atask() { $U reg get app "Task ID"; }
+check "attach: copies files into context/, safe names, repeatable" "$U dispatch app L1 ~/uhome/briefs/at.md --slug att --attach ~/shots/Screen\ Shot.png --attach ~/shots/err.log --attach ~/shots2/err.log > /tmp/at 2>&1; T=\$($U home app); test -s \"\$T/context/Screen_Shot.png\" && test -s \"\$T/context/err.log\" && test \"\$(cat \$T/context/2-err.log)\" = other"
+check "attach: the brief the session reads lists the files" "T=\$($U home app); grep -q 'Attached files' \$T/brief.md && grep -q -- '- Screen_Shot.png' \$T/brief.md && grep -q -- '- 2-err.log' \$T/brief.md"
+check "attach: the session prompt names them" "grep -q 'Attached files, copied to .*Screen_Shot.png, err.log, 2-err.log' ~/stub/bg-args"
+check "attach: the original is left in place"  "test -f ~/shots/err.log"
+$U reg set app Status=idle Session=- "Task ID=-" >/dev/null; rm -f ~/stub/bg-args
+check "attach: a missing file is refused, nothing launched" "! $U dispatch app L1 ~/uhome/briefs/at.md --attach ~/shots/nope.png > /tmp/at 2>&1; grep -q 'attachment not found' /tmp/at && test ! -f ~/stub/bg-args"
+check "attach: a directory is refused"                      "! $U dispatch app L1 ~/uhome/briefs/at.md --attach ~/shots > /tmp/at 2>&1; grep -q 'not a file' /tmp/at"
+dd if=/dev/zero of=~/shots/big.bin bs=1048576 count=2 2>/dev/null
+check "attach: over the size limit is refused with the limit" "! UNIGENT_ATTACH_MAX_MB=1 $U dispatch app L1 ~/uhome/briefs/at.md --attach ~/shots/big.bin > /tmp/at 2>&1; grep -q 'too large' /tmp/at && grep -q 'limit is 1 MB' /tmp/at && test ! -f ~/stub/bg-args"
+check "attach: under the limit is accepted (dry-run lists it)" "UNIGENT_ATTACH_MAX_MB=3 $U dispatch app L1 ~/uhome/briefs/at.md --attach ~/shots/big.bin --dry-run | grep -q 'attachments: big.bin'"
+check "attach: --attach without a value is refused"          "! $U dispatch app L1 ~/uhome/briefs/at.md --attach > /tmp/at 2>&1; grep -q 'needs a file' /tmp/at"
+check "attach: a temp-folder path works"                     "d=\$(mktemp -d \${TMPDIR:-/tmp}/unigent-shot.XXXXXX); echo x > \$d/a.png; $U dispatch app L1 ~/uhome/briefs/at.md --attach \$d/a.png --dry-run | grep -q 'attachments: a.png'"
+check "orchestrator rules: attachments, waiting, UI ambiguity, registry targets" "grep -q 'attachments/' $P/templates/orchestrator.md && grep -q -- '--attach' $P/templates/orchestrator.md && grep -q 'roughly how long' $P/templates/orchestrator.md && grep -q 'exact element' $P/templates/orchestrator.md && grep -q 'Base' $P/templates/orchestrator.md"
+
+# reuse: a finished session that is still open and idle
+RT=20260120-0000-ru
+rr() { # rr <state> <status> <result Status line> <idle minutes>: registry, agents list, result.md and transcript of session rrrr0001
+  $U reg set app Status=${RS:-idle} Session=rrrr0001 "Task ID=$RT" >/dev/null; rm -f ~/stub/stop.log ~/stub/bg-args
+  mkdir -p "$($U home app)"; printf 'Status: %s\nSummary: s\n' "$3" > "$($U home app)/result.md"
+  agents "$(sess rrrr0001 "$1" "$2" app-$RT-L1 $APP 31)"
+  mkdir -p ~/.claude/projects/stub; python3 -c 'import os,sys,time;p=sys.argv[1];open(p,"a").close();t=time.time()-60*int(sys.argv[2]);os.utime(p,(t,t))' ~/.claude/projects/stub/rrrr0001-0000.jsonl "$4"
+}
+printf 'Goal: next thing\nHelper: none\nLive change: no\nFixes: none\n' > ~/uhome/briefs/ru.md
+rm -f ~/uhome/session-reuse ~/uhome/reuse-idle-minutes
+rr done idle done 10
+check "reuse: done and idle 10 min -> old session stopped, new task started" "$U dispatch app L1 ~/uhome/briefs/ru.md --slug reuse1 > /tmp/ru 2>&1; grep -q 'dispatched: app' /tmp/ru && grep -qx rrrr0001 ~/stub/stop.log && test \"\$($U reg get app Session)\" = deadbeef"
+check "reuse: the ledger records it"          "grep -q '| app | L1 | - | reused | stopped rrrr0001 (task $RT, idle 10 min)' ~/uhome/ledger.md"
+rr done idle done 10
+check "reuse: dry-run says what it would do and stops nothing" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; grep -q 'would stop finished session rrrr0001' /tmp/ru && test ! -s ~/stub/stop.log"
+rr done idle done 2
+check "reuse: idle under N minutes -> queued as project busy, nothing stopped" "$U dispatch app L1 ~/uhome/briefs/ru.md > /tmp/ru 2>&1; test \$? -eq 2 && grep -q 'project busy: session rrrr0001 finished' /tmp/ru && test ! -s ~/stub/stop.log && test ! -f ~/stub/bg-args"
+echo 1 > ~/uhome/reuse-idle-minutes
+check "reuse: the idle minutes are a setting"  "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run | grep -q 'would stop finished session rrrr0001 (idle 2 min)'"
+rm -f ~/uhome/reuse-idle-minutes
+rr done idle 'needs input' 30
+check "reuse: a session that needs input is not stopped" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru; test ! -s ~/stub/stop.log"
+RS=working rr working busy done 30
+check "reuse: a working session is not stopped (queued: busy)" "$U dispatch app L1 ~/uhome/briefs/ru.md > /tmp/ru 2>&1; test \$? -eq 2 && grep -q 'project busy' /tmp/ru && test ! -s ~/stub/stop.log"
+RS=needs-input rr blocked idle done 30
+check "reuse: a session waiting on a prompt is not stopped"  "$U dispatch app L1 ~/uhome/briefs/ru.md > /tmp/ru 2>&1; test \$? -eq 2 && test ! -s ~/stub/stop.log"
+rr done idle done 30; $U reg set app Status=paused >/dev/null
+check "reuse: a paused session is not stopped"    "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru; test ! -s ~/stub/stop.log"
+rr done idle done 30; echo off > ~/uhome/session-reuse
+check "reuse: setting off -> nothing is stopped, today's behaviour" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru; test ! -s ~/stub/stop.log"
+rm -f ~/uhome/session-reuse
+rr done idle done 30
+printf 'Goal: fix it\nHelper: none\nLive change: no\nFixes: %s\n' $RT > ~/uhome/briefs/ruf.md
+check "reuse: Fixes of that task resumes in place (exit 3, nothing stopped)" "$U dispatch app L1 ~/uhome/briefs/ruf.md > /tmp/ru 2>&1; test \$? -eq 3 && grep -q 'send the follow-up in place' /tmp/ru && test ! -s ~/stub/stop.log"
+rr done idle done 30
+printf 'Goal: fix other\nHelper: none\nLive change: no\nFixes: 20260101-0000-other\n' > ~/uhome/briefs/ruo.md
+check "reuse: Fixes of another task is a new task (session reused)" "$U dispatch app L1 ~/uhome/briefs/ruo.md --dry-run | grep -q 'would stop finished session rrrr0001'"
+# negative: the code before this feature never stops a finished session, with the setting on
+OLD3=$HOME/oldplugin3; mkdir -p $OLD3; git -C $P archive 47eef85 2>/dev/null | tar -x -C $OLD3 2>/dev/null
+rr done idle done 30; rm -rf ~/uhome-old3; cp -R ~/uhome ~/uhome-old3
+check "negative: the previous release does not reuse the finished idle session" "test -d $OLD3/bin && UNIGENT_HOME=\$HOME/uhome-old3 bash $OLD3/bin/unigent dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru"
+check "negative: the contrast, the new code does reuse it" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run | grep -q 'would stop finished session rrrr0001'"
+rm -f ~/stub/agents.json ~/stub/stop.log; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
 unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

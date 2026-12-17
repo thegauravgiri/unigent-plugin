@@ -19,7 +19,14 @@
 #   --budget <min>   override the level's wall-clock budget
 #   --slug <s>       short task name used in the task ID (default: from the brief's Goal line)
 #   --bootstrap      for a dormant project with no CLAUDE.md: write one (L1). Brief "-" uses templates/bootstrap-brief.md
+#   --attach <file>  copy a file (screenshot, log, PDF) into the task folder's context/ and list it in the brief the
+#                    session reads; repeatable. A missing file, or one over UNIGENT_ATTACH_MAX_MB (default 25), refuses the dispatch.
 #   --dry-run        run every check and print the command; launch nothing, write nothing
+#
+# Session reuse (setting `session-reuse` in the home, default on): a new task for a project whose session finished
+# (result done) but is still open and idle for `reuse-idle-minutes` (default 5) stops that session (the transcript is
+# kept) and starts the new one. A brief with `Fixes: <that session's task>` resumes it in place instead. A session
+# that is working, waiting for input or paused is never stopped.
 #
 # Exit codes: 0 dispatched, 2 queued (mode or cap), 3 live session: send the printed follow-up in place, 1 refused or error.
 #
@@ -42,6 +49,7 @@ fi
 
 [ $# -ge 3 ] || { sed -n '2,20p' "$0"; exit 1; }
 PROJECT=$1 LEVEL=$2 BRIEF=$3; shift 3
+ATTACH=()
 BOOTSTRAP=0 MODEL="" EFFORT="" BUDGET_O="" RESUME=0 FORCE_RESUME=0 APPROVED=0 DRY=0 SLUG=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -52,6 +60,7 @@ while [ $# -gt 0 ]; do
     --approved) APPROVED=1; shift ;;
     --slug) SLUG=$2; shift 2 ;;
     --budget) BUDGET_O=$2; shift 2 ;;
+    --attach) [ $# -ge 2 ] || die "--attach needs a file"; ATTACH+=("$2"); shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --bootstrap) BOOTSTRAP=1; shift ;;
     *) die "unknown option: $1" ;;
@@ -75,6 +84,21 @@ elif [ "$PROJ_STATUS" = dormant ]; then
 fi
 [ -f "$BRIEF" ] || die "brief not found: $BRIEF"
 BRIEF=$(cd "$(dirname "$BRIEF")" && pwd)/$(basename "$BRIEF")
+# Attachments are checked first, before anything is written, so a bad path never leaves a half-made task.
+ATTACH_MAX=${UNIGENT_ATTACH_MAX_MB:-25}; case "$ATTACH_MAX" in ''|*[!0-9]*) ATTACH_MAX=25 ;; esac
+ATTACH_ABS=() ATTACH_NAMES=()
+for f in ${ATTACH[@]+"${ATTACH[@]}"}; do
+  [ -e "$f" ] || die "attachment not found: $f"
+  [ -f "$f" ] || die "attachment is not a file: $f"
+  [ -r "$f" ] || die "attachment cannot be read: $f"
+  bytes=$(wc -c < "$f" | tr -d '[:space:]')
+  [ "$bytes" -le $((ATTACH_MAX * 1048576)) ] || die "attachment too large: $f is $((bytes / 1048576)) MB, the limit is $ATTACH_MAX MB (UNIGENT_ATTACH_MAX_MB)"
+  abs=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
+  # Names are kept, made safe for a folder; a clash gets a number so two screenshots both named image.png survive.
+  base=$(printf '%s' "$(basename "$f")" | tr -c 'A-Za-z0-9._-' '_'); name=$base; i=2
+  while printf '%s\n' ${ATTACH_NAMES[@]+"${ATTACH_NAMES[@]}"} | grep -qxF -- "$name"; do name="${i}-$base"; i=$((i+1)); done
+  ATTACH_ABS+=("$abs"); ATTACH_NAMES+=("$name")
+done
 PROJ_PATH=$(reg get "$PROJECT" Path) || die "unknown project '$PROJECT'. Onboard it first (unigent onboard), after the owner confirms the path."
 GROUP=$(reg get "$PROJECT" Group)
 
@@ -151,6 +175,27 @@ N=$(printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working"' | grep -c . || true)
 [ "$N" -lt 2 ] || queue "concurrency cap: $N sessions running"
 if [ "$MODE" = amber ] && [ "$N" -ge 1 ]; then queue "amber: no parallel sessions"; fi
 CUR=$(reg get "$PROJECT" Session)
+# Session reuse. Only a finished session (its result says done) whose process is still open and idle qualifies;
+# anything working, waiting for input or paused is left alone. The session's own state comes from claude agents.
+REUSE_OLD="" REUSE_MIN=""
+if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && [ "$PROJ_STATUS" != paused ] && reuse_enabled \
+   && ! printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
+  CUR_TASK=$(reg get "$PROJECT" "Task ID")
+  IDLE_MIN=$(idle_done_session "$CUR")
+  if [ -n "$IDLE_MIN" ] && [ "$CUR_TASK" != "-" ]; then
+    pyx -I "$CODE/scripts/hooks/hook.py" sync "$PROJECT" 2>/dev/null || true   # collect result.md from the worktree
+    CUR_RESULT="$(task_home "$PROJ_PATH" "$CUR_TASK")/result.md"
+    if [ -f "$CUR_RESULT" ] && sed -n 's/^Status:[[:space:]]*//p' "$CUR_RESULT" | head -1 | tr '[:upper:]' '[:lower:]' | grep -q '^done'; then
+      if [ -n "$FIXES" ] && [ "$FIXES" = "$CUR_TASK" ]; then
+        RESUME=1   # a fix for that very task: continue its session in place (the resume path below)
+      elif [ "$IDLE_MIN" != "?" ] && [ "$IDLE_MIN" -ge "$(reuse_idle_minutes)" ]; then
+        REUSE_OLD=$CUR; REUSE_MIN=$IDLE_MIN
+      else
+        queue "project busy: session $CUR finished and has been idle $([ "$IDLE_MIN" = "?" ] && echo "for an unknown time" || echo "$IDLE_MIN min"); it is reused after $(reuse_idle_minutes) idle minutes (session-reuse), or send a follow-up with a Fixes: line"
+      fi
+    fi
+  fi
+fi
 if [ $RESUME = 0 ] && [ "$PROJ_STATUS" != paused ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
   queue "project busy: session $CUR is still running (one session per project)"
 fi
@@ -286,6 +331,11 @@ if [ $RESUME = 0 ] && [ "$LEVEL" != L0 ]; then
   [ -z "$LAST_HANDOFF" ] || LAST_RULE=" The handoff of this project's previous task ($(basename "$(dirname "$LAST_HANDOFF")")) is in $TASK_DIR/context/last-handoff.md; read it if this task builds on it."
 fi
 
+ATTACH_RULE=""
+if [ ${#ATTACH_NAMES[@]} -gt 0 ]; then
+  ATTACH_RULE="
+Attached files, copied to $TASK_DIR/context/ for this task (look at them before you start): $(printf '%s, ' "${ATTACH_NAMES[@]}" | sed 's/, $//')."
+fi
 PROMPT="You are the lead session for task $TASK_ID in project $PROJECT, at escalation level $LEVEL.
 Task folder (brief and context): $TASK_DIR
 1. Read $TASK_DIR/$BRIEF_NAME and this project's CLAUDE.md before anything else. Reviewed patterns (and group notes, if any) are in $TASK_DIR/context/; read the ones the brief names.$LAST_RULE
@@ -297,7 +347,7 @@ Task folder (brief and context): $TASK_DIR
 6b. Nobody watches this session's terminal, so never use AskUserQuestion. When you need the owner (a decision, missing access, an ambiguity), save your work and task files, then end your turn with the task result with 'Status: needs input' and a 'Question:' block: the question, then one line per option as '- <label>: <what it means>'. The owner's answer arrives as your next message, beginning 'Reply from the owner'.
 7. Put any reusable lesson on the 'Lesson candidate:' line; do not edit files under $UNIGENT yourself.
 8. Commit messages carry no AI attribution: no Co-Authored-By trailer and no generated-by footer.
-No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY."
+No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY.$ATTACH_RULE"
 
 # Subagent limits: none at L0/L1, one at L2, three at L3 (and role files have no Agent tool, so depth stays 1).
 NAME="$PROJECT-$TASK_ID-$LEVEL"
@@ -318,6 +368,8 @@ if [ $DRY = 1 ]; then
   echo "DRY RUN: checks passed (mode $MODE, $N running)."
   if [ -n "${LIVE_NAME:-}" ]; then echo "live session $SHORT ($LIVE_NAME): would print a follow-up to send in place (exit 3)"; exit 0; fi
   echo "task folder: $TASK_DIR ($BRIEF_NAME)"
+  [ ${#ATTACH_NAMES[@]} -eq 0 ] || echo "attachments: $(printf '%s ' "${ATTACH_NAMES[@]}")"
+  [ -z "$REUSE_OLD" ] || echo "reuse: would stop finished session $REUSE_OLD (idle $REUSE_MIN min) and start the new task"
   [ -z "$WT_NEW$START" ] || [ $RESUME = 1 ] || echo "worktree: would create $WT_PATH on branch $WT_BRANCH from $START (base $BASE)"
   printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
   echo "watchdog: $BUDGET min"
@@ -326,6 +378,10 @@ fi
 
 mkdir -p "$TASK_DIR/context"
 cp "$BRIEF" "$TASK_DIR/$BRIEF_NAME"
+if [ ${#ATTACH_NAMES[@]} -gt 0 ]; then
+  { printf '\n\nAttached files (in %s/context/):\n' "$TASK_DIR"; for n in "${ATTACH_NAMES[@]}"; do printf -- '- %s\n' "$n"; done; } >> "$TASK_DIR/$BRIEF_NAME"
+fi
+i=0; while [ $i -lt ${#ATTACH_ABS[@]} ]; do cp "${ATTACH_ABS[$i]}" "$TASK_DIR/context/${ATTACH_NAMES[$i]}"; i=$((i+1)); done
 if [ -n "${LIVE_NAME:-}" ]; then
   ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" followup-ready "$SHORT (live, in place)"
   tag
@@ -344,6 +400,7 @@ if [ -n "$LAST_HANDOFF" ]; then cp "$LAST_HANDOFF" "$TASK_DIR/context/last-hando
 if [ "$GROUP" != "-" ] && [ -d "$UNIGENT/groups/$GROUP/notes" ]; then cp -R "$UNIGENT/groups/$GROUP/notes" "$TASK_DIR/context/group-notes"; fi
 
 if [ "${STOP_FIRST:-0}" = 1 ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
+if [ -n "$REUSE_OLD" ]; then claude stop "$REUSE_OLD" >/dev/null 2>&1 || true; fi   # keeps the transcript
 drop_worktree() { # undo our own worktree when the launch fails: it holds no commits yet
   [ -z "$WT_NEW" ] || { git -C "$WT_TOP" worktree remove --force "$WT_PATH" >/dev/null 2>&1; git -C "$WT_TOP" branch -D "$WT_BRANCH" >/dev/null 2>&1; } || true
 }
@@ -362,6 +419,7 @@ SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | aw
 
 reg set "$PROJECT" Status=working "Session=$SHORT_ID" Paused=- "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" dispatched "$SHORT_ID"
+if [ -n "$REUSE_OLD" ]; then ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" reused "stopped $REUSE_OLD (task ${CUR_TASK:-?}, idle ${REUSE_MIN} min)"; fi
 tag
 pyx -I "$CODE/scripts/usage.py" --record "$TASK_ID" dispatched 2>/dev/null || true
 nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT_ID" "$BUDGET" >/dev/null 2>&1 &

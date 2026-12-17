@@ -263,3 +263,32 @@ print(json.dumps({
     SESSION_ARGS+=(--disallowedTools AskUserQuestion "Agent(general-purpose)" "Agent(Explore)" "Agent(Plan)" "Agent(fork)" "Agent(claude)" "Agent(statusline-setup)" "Agent(claude-code-guide)" "Agent(web-fetch)")
   fi
 }
+
+# Session reuse is a per-user setting in the home folder: `session-reuse` holds on or off (default on) and
+# `reuse-idle-minutes` the minutes a finished session must have been idle first (default 5).
+reuse_enabled() { [ "$(tr -d '[:space:]' < "$UNIGENT/session-reuse" 2>/dev/null | tr '[:upper:]' '[:lower:]')" != off ]; }
+reuse_idle_minutes() {
+  local n; n=$(tr -d '[:space:]' < "$UNIGENT/reuse-idle-minutes" 2>/dev/null || true)
+  case "$n" in ''|*[!0-9]*) n=5 ;; esac
+  echo "$n"
+}
+
+# idle_done_session <short-id>: prints "<idle minutes>" when that session is finished but still open: its
+# process is alive and idle, and its state is neither working, waiting for input nor stopped. The idle time is
+# the age of its transcript; "?" when no transcript is found. Prints nothing otherwise.
+idle_done_session() {
+  local full t age
+  agents_json --all | pyx -I -c '
+import json, sys
+for s in json.load(sys.stdin):
+    if s.get("id") == sys.argv[1]:
+        ok = s.get("pid") and s.get("status") == "idle" and s.get("state") not in ("working", "blocked", "failed", "stopped")
+        print("yes" if ok else "no"); break
+else:
+    print("no")' "$1" | grep -qx yes || return 0
+  full=$(full_session_id "$1")
+  t=$(ls "$HOME"/.claude/projects/*/"$full".jsonl 2>/dev/null | head -1 || true)
+  if [ -z "$t" ]; then echo "?"; return 0; fi
+  age=$(pyx -c 'import os,sys,time;print(int((time.time()-os.path.getmtime(sys.argv[1]))/60))' "$t") || { echo "?"; return 0; }
+  echo "$age"
+}

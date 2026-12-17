@@ -3,6 +3,7 @@ projects/*/log.md
 usage-mode
 queue.md
 briefs/
+attachments/
 .unigent/
 start
 .env
