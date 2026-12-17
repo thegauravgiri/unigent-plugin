@@ -58,3 +58,15 @@ negative: previous release (commit 97d864c) has no `baseline` command / does not
 
 ## Time check
 Full e2e suite in a throwaway HOME.
+
+## Revision 1 (answers to round 1; all five blocking issues accepted)
+1. Accepted. Setup has a TOTAL cap across all commands (`UNIGENT_SETUP_TIMEOUT`, default 240 s, so dispatch finishes inside a Bash tool call's limit). Each command gets the remaining time; on timeout the rest are skipped and the prompt tells the session to run them itself. Setup runs after the worktree exists; any failure path returns 0 and `drop_worktree` still covers a launch failure.
+2. Accepted. Onboarding stores `store: project` and `sha256: <hash of .unigent/project.conf as confirmed>` in the home file. Dispatch reads the repo file from the main checkout (never a task branch), skips setup and prints "project.conf changed since you confirmed it; re-run unigent onboard --setup <p>" on a hash mismatch. `copy-secrets` is honoured only from the home file.
+3. Accepted. Refused unless a home `copy-secrets: yes`: `.env*` (except .env.example/.sample/.template/.dist), `*.pem *.key *.p12 *.pfx *.keystore`, `id_rsa* id_ed25519*`, `.npmrc .netrc`, `credentials*`, `secrets*`. Paths must be relative, realpath inside the main checkout, no symlink leaving it. Tests: `.env.local`, `../x`, absolute path, escaping symlink.
+4. Accepted. Commands run through `bash -c` (Git Bash on Windows); POSIX uses a new session and killpg, Windows uses `taskkill /T /F` then `proc.kill()`, all wrapped so the timeout path still returns 0.
+5. Accepted. `baselines/` is added to `templates/home/gitignore` and to the sync_home upgrade path (an old home gets the line); upgrade check added.
+6. Accepted. The setup note is appended to PROMPT after setup, before launch; the dry-run line prints before the dry-run exit. When dispatch makes no worktree (non-git project, or START empty so the session enters its own), setup is not run by dispatch: the prompt carries one line telling the session to run `unigent project show <p>` commands in its worktree. Stated as such in docs.
+7. Accepted. No record when setup failed/timed out (dispatch writes `setup-status.txt`; record refuses), or when exit >= 2 with no ids; `--force` overrides. Cache written atomically (tmp + `os.link`/rename, first writer wins unless --force). Retention (newest 20) after a successful write.
+8. Accepted. `scrub` is loaded by path with importlib; setup output is scrubbed line by line as it streams to setup.log; the prompt summary is scrubbed too.
+9. Accepted. Negative tests use fixtures, not git history: with no baseline an identical failure is not "new" once recorded; a new failing test is "new" only with the baseline; no conf = prompt byte-identical to a run with the feature's files absent (compare two dry-run prompts).
+10. Accepted. Project names validated (`^[a-z0-9][a-z0-9-]*$`). One entry `unigent project <detect|show|setup|baseline ...>`; `unigent baseline` is a short alias.
