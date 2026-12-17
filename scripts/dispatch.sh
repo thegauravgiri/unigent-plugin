@@ -19,7 +19,14 @@
 #   --budget <min>   override the level's wall-clock budget
 #   --slug <s>       short task name used in the task ID (default: from the brief's Goal line)
 #   --bootstrap      for a dormant project with no CLAUDE.md: write one (L1). Brief "-" uses templates/bootstrap-brief.md
+#   --attach <file>  copy a file (screenshot, log, PDF) into the task folder's context/ and list it in the brief the
+#                    session reads; repeatable. A missing file, or one over UNIGENT_ATTACH_MAX_MB (default 25), refuses the dispatch.
 #   --dry-run        run every check and print the command; launch nothing, write nothing
+#
+# Session reuse (setting `session-reuse` in the home, default on): a new task for a project whose session finished
+# (result done) but is still open and idle for `reuse-idle-minutes` (default 5) stops that session (the transcript is
+# kept) and starts the new one. A brief with `Fixes: <that session's task>` resumes it in place instead. A session
+# that is working, waiting for input or paused is never stopped.
 #
 # Exit codes: 0 dispatched, 2 queued (mode or cap), 3 live session: send the printed follow-up in place, 1 refused or error.
 #
@@ -42,6 +49,7 @@ fi
 
 [ $# -ge 3 ] || { sed -n '2,20p' "$0"; exit 1; }
 PROJECT=$1 LEVEL=$2 BRIEF=$3; shift 3
+ATTACH=()
 BOOTSTRAP=0 MODEL="" EFFORT="" BUDGET_O="" RESUME=0 FORCE_RESUME=0 APPROVED=0 DRY=0 SLUG=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -52,6 +60,7 @@ while [ $# -gt 0 ]; do
     --approved) APPROVED=1; shift ;;
     --slug) SLUG=$2; shift 2 ;;
     --budget) BUDGET_O=$2; shift 2 ;;
+    --attach) [ $# -ge 2 ] || die "--attach needs a file"; ATTACH+=("$2"); shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --bootstrap) BOOTSTRAP=1; shift ;;
     *) die "unknown option: $1" ;;
@@ -75,6 +84,21 @@ elif [ "$PROJ_STATUS" = dormant ]; then
 fi
 [ -f "$BRIEF" ] || die "brief not found: $BRIEF"
 BRIEF=$(cd "$(dirname "$BRIEF")" && pwd)/$(basename "$BRIEF")
+# Attachments are checked first, before anything is written, so a bad path never leaves a half-made task.
+ATTACH_MAX=${UNIGENT_ATTACH_MAX_MB:-25}; case "$ATTACH_MAX" in ''|*[!0-9]*) ATTACH_MAX=25 ;; esac
+ATTACH_ABS=() ATTACH_NAMES=()
+for f in ${ATTACH[@]+"${ATTACH[@]}"}; do
+  [ -e "$f" ] || die "attachment not found: $f"
+  [ -f "$f" ] || die "attachment is not a file: $f"
+  [ -r "$f" ] || die "attachment cannot be read: $f"
+  bytes=$(wc -c < "$f" | tr -d '[:space:]')
+  [ "$bytes" -le $((ATTACH_MAX * 1048576)) ] || die "attachment too large: $f is $((bytes / 1048576)) MB, the limit is $ATTACH_MAX MB (UNIGENT_ATTACH_MAX_MB)"
+  abs=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
+  # Names are kept, made safe for a folder; a clash gets a number so two screenshots both named image.png survive.
+  base=$(printf '%s' "$(basename "$f")" | tr -c 'A-Za-z0-9._-' '_'); name=$base; i=2
+  while printf '%s\n' ${ATTACH_NAMES[@]+"${ATTACH_NAMES[@]}"} | grep -qxF -- "$name"; do name="${i}-$base"; i=$((i+1)); done
+  ATTACH_ABS+=("$abs"); ATTACH_NAMES+=("$name")
+done
 PROJ_PATH=$(reg get "$PROJECT" Path) || die "unknown project '$PROJECT'. Onboard it first (unigent onboard), after the owner confirms the path."
 GROUP=$(reg get "$PROJECT" Group)
 
@@ -151,6 +175,27 @@ N=$(printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working"' | grep -c . || true)
 [ "$N" -lt 2 ] || queue "concurrency cap: $N sessions running"
 if [ "$MODE" = amber ] && [ "$N" -ge 1 ]; then queue "amber: no parallel sessions"; fi
 CUR=$(reg get "$PROJECT" Session)
+# Session reuse. Only a finished session (its result says done) whose process is still open and idle qualifies;
+# anything working, waiting for input or paused is left alone. The session's own state comes from claude agents.
+REUSE_OLD="" REUSE_MIN=""
+if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && [ "$PROJ_STATUS" != paused ] && reuse_enabled \
+   && ! printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
+  CUR_TASK=$(reg get "$PROJECT" "Task ID")
+  IDLE_MIN=$(idle_done_session "$CUR")
+  if [ -n "$IDLE_MIN" ] && [ "$CUR_TASK" != "-" ]; then
+    pyx -I "$CODE/scripts/hooks/hook.py" sync "$PROJECT" 2>/dev/null || true   # collect result.md from the worktree
+    CUR_RESULT="$(task_home "$PROJ_PATH" "$CUR_TASK")/result.md"
+    if [ -f "$CUR_RESULT" ] && sed -n 's/^Status:[[:space:]]*//p' "$CUR_RESULT" | head -1 | tr '[:upper:]' '[:lower:]' | grep -q '^done'; then
+      if [ -n "$FIXES" ] && [ "$FIXES" = "$CUR_TASK" ]; then
+        RESUME=1   # a fix for that very task: continue its session in place (the resume path below)
+      elif [ "$IDLE_MIN" != "?" ] && [ "$IDLE_MIN" -ge "$(reuse_idle_minutes)" ]; then
+        REUSE_OLD=$CUR; REUSE_MIN=$IDLE_MIN
+      else
+        queue "project busy: session $CUR finished and has been idle $([ "$IDLE_MIN" = "?" ] && echo "for an unknown time" || echo "$IDLE_MIN min"); it is reused after $(reuse_idle_minutes) idle minutes (session-reuse), or send a follow-up with a Fixes: line"
+      fi
+    fi
+  fi
+fi
 if [ $RESUME = 0 ] && [ "$PROJ_STATUS" != paused ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
   queue "project busy: session $CUR is still running (one session per project)"
 fi
@@ -170,17 +215,34 @@ NESTED=$(nested_repos "$PROJ_PATH")
 [ -z "$NESTED" ] || die "$PROJECT is a folder holding git repos ($(printf '%s' "$NESTED" | xargs -n1 basename | paste -sd, -)); a session would edit them in place with no branch or commit. Register each repo as its own project: unigent onboard --split $PROJECT"
 is_trusted "$PROJ_PATH" || die "$PROJECT is not trusted by Claude Code yet. The owner runs \`claude\` in $PROJ_PATH once and accepts the trust prompt."
 
-# Task branches start from the local default branch. When it holds commits origin lacks, say so: the work
-# includes them, and a deploy from origin's copy would not.
-DEFAULT=""
+# Task branches start from the project's base branch (registry Base; unset = the remote's default branch):
+# origin/<base> after a fetch, or the local <base> when there is no remote. START is that starting point.
+# Local commits on <base> that origin lacks stay in the task branch (today's behaviour), with a warning.
+DEFAULT="" BASE="" START=""
 if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  DEFAULT=$(default_branch "$PROJ_PATH")
-  if [ -n "$DEFAULT" ]; then
-    AHEAD=$(ahead_of_remote "$PROJ_PATH" "$DEFAULT")
-    if [ -n "$AHEAD" ]; then
-      set -- $AHEAD
-      echo "warning: local $DEFAULT is $1 commit$([ "$1" = 1 ] || echo s) ahead of $2 (not pushed). The task branch starts from local $DEFAULT and includes them; push before anything is deployed from $2."
+  BASE=$(base_branch "$PROJECT" "$PROJ_PATH")
+  if [ -n "$BASE" ]; then
+    HAS_ORIGIN=0; git -C "$PROJ_PATH" remote get-url origin >/dev/null 2>&1 && HAS_ORIGIN=1
+    if [ $HAS_ORIGIN = 1 ] && [ $DRY = 0 ]; then
+      GIT_TERMINAL_PROMPT=0 git -C "$PROJ_PATH" fetch -q origin "$BASE" >/dev/null 2>&1 || echo "warning: could not fetch origin $BASE; using the last known origin/$BASE"
     fi
+    LOCAL_OK=0; git -C "$PROJ_PATH" show-ref --verify --quiet "refs/heads/$BASE" && LOCAL_OK=1
+    if git -C "$PROJ_PATH" show-ref --verify --quiet "refs/remotes/origin/$BASE"; then
+      START=origin/$BASE
+      AHEAD=$(ahead_of_remote "$PROJ_PATH" "$BASE")
+      if [ -n "$AHEAD" ]; then
+        set -- $AHEAD
+        if git -C "$PROJ_PATH" merge-base --is-ancestor "$2" "$BASE"; then START=$BASE; fi
+        echo "warning: local $BASE is $1 commit$([ "$1" = 1 ] || echo s) ahead of $2 (not pushed). The task branch starts from $START$([ "$START" = "$BASE" ] && echo " and includes them" || echo "; local $BASE has diverged from $2 and its commits are not included"); push before anything is deployed from $2."
+      fi
+    elif [ $LOCAL_OK = 1 ]; then
+      START=$BASE
+      if [ $HAS_ORIGIN = 1 ]; then echo "warning: origin has no branch $BASE; the task branch starts from local $BASE."
+      else echo "warning: $PROJECT has no remote; the task branch starts from local $BASE."; fi
+    else
+      die "base branch '$BASE' of $PROJECT exists neither on origin nor locally. Fix it: unigent reg set $PROJECT Base <branch>"
+    fi
+    DEFAULT=$BASE
   fi
 fi
 
@@ -229,11 +291,19 @@ case $LEVEL in
 esac
 
 if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. Right after entering the worktree and before your first commit, rename its branch to a standard name with \`git branch -m <type>/<slug>\`: type is fix for bugs, docs for docs-only work, chore for maintenance or bootstrap, otherwise feature; slug is a short kebab-case summary of the goal; if that name already exists locally or on origin (check with \`git branch --list\` and \`git ls-remote --heads origin\`), add a suffix such as -2; never use main, master, dev, develop or a release name. Write the final branch name (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt and put it on the result's Branch: line. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
-  FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
-  if [ -n "$DEFAULT" ]; then
-    WORKSPACE="$WORKSPACE Base check, right after entering the worktree: run \`git merge-base --is-ancestor $DEFAULT HEAD\`. The task branch must contain the local $DEFAULT (which can be ahead of origin/$DEFAULT); if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base."
+  WS_RULES="Right after entering the worktree and before your first commit, rename its branch to a standard name with \`git branch -m <type>/<slug>\`: type is fix for bugs, docs for docs-only work, chore for maintenance or bootstrap, otherwise feature; slug is a short kebab-case summary of the goal; if that name already exists locally or on origin (check with \`git branch --list\` and \`git ls-remote --heads origin\`), add a suffix such as -2; never use main, master, dev, develop or a release name. Write the final branch name (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt and put it on the result's Branch: line. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
+  if [ $RESUME = 0 ] && [ -n "$START" ]; then
+    WORKSPACE="This folder is a git repository. Unigent already created this task's worktree from $START (base branch $BASE) and started this session in it: do not enter or create another. Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. $WS_RULES Base check, right after starting: run \`git merge-base --is-ancestor $START HEAD\`. The task branch must contain $START; if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base. Pull requests and merges target $BASE."
+  else
+    WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. $WS_RULES"
+    if [ -n "$START" ]; then
+      WORKSPACE="$WORKSPACE Base check, right after entering the worktree: run \`git merge-base --is-ancestor $START HEAD\`. The task branch must contain $START; if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base."
+    fi
   fi
+  if [ -n "$BASE" ] && [ $LEVEL != L0 ]; then   # keeps the later pull request mergeable: merge, never rebase shared history
+    WORKSPACE="$WORKSPACE Before writing the result, fetch and merge origin/$BASE into the task branch (a merge, no rebase of shared history; skip it only when the repository has no remote), resolve any conflicts, rerun the checks, and say in the result that you did."
+  fi
+  FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
 else
   WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."
   FILES_AT="the task folder"
@@ -261,6 +331,30 @@ if [ $RESUME = 0 ] && [ "$LEVEL" != L0 ]; then
   [ -z "$LAST_HANDOFF" ] || LAST_RULE=" The handoff of this project's previous task ($(basename "$(dirname "$LAST_HANDOFF")")) is in $TASK_DIR/context/last-handoff.md; read it if this task builds on it."
 fi
 
+ATTACH_RULE=""
+if [ ${#ATTACH_NAMES[@]} -gt 0 ]; then
+  ATTACH_RULE="
+Attached files, copied to $TASK_DIR/context/ for this task (look at them before you start): $(printf '%s, ' "${ATTACH_NAMES[@]}" | sed 's/, $//')."
+fi
+# Per-project setup and test baseline (opt-in: no config means no change to the prompt). Dispatch runs the setup
+# commands itself in a worktree it creates; for a worktree the session makes, the session is told to run them.
+PROJ_RULE="" START_SHA="" HAS_TEST=0 N_SETUP=0 N_STEPS=0
+[ -z "$START" ] || START_SHA=$(git -C "$PROJ_PATH" rev-parse --verify -q "$START^{commit}" || true)
+if [ $RESUME = 0 ]; then
+  PCFG=$(pyx -I "$CODE/scripts/projcfg.py" show "$PROJECT" 2>/dev/null || true)
+  N_SETUP=$(printf '%s\n' "$PCFG" | grep -c '^setup:' || true)
+  case $PCFG in *"changed since you confirmed"*|*"is missing"*) echo "note: $(printf '%s\n' "$PCFG" | sed -n 's/^source: none (\(.*\))$/\1/p')" ;; esac
+  N_STEPS=$(printf '%s\n' "$PCFG" | grep -cE '^(setup|copy):' || true)
+  printf '%s\n' "$PCFG" | grep -q '^test:' && HAS_TEST=1
+  if [ "$N_SETUP" -gt 0 ] && [ -z "$START" ]; then
+    PROJ_RULE="
+Worktree setup: unigent did not create your worktree, so right after entering it run these commands from its root, in order, and note any failure in the result (keep the output short): $(pyx -I "$CODE/scripts/projcfg.py" setup-commands "$PROJECT" | paste -sd';' - | sed 's/;/; /g')."
+  fi
+  if [ $HAS_TEST = 1 ] && [ "$LEVEL" != L0 ]; then
+    PROJ_RULE="$PROJ_RULE
+Test baseline: this project has a configured test command. Do not compare test failures with the base branch by hand. Before your first edit run \`unigent baseline record $PROJECT${START_SHA:+ --commit $START_SHA}\` (it does nothing when that base commit already has a baseline, and refuses when worktree setup failed). After your changes run \`unigent baseline diff $PROJECT${START_SHA:+ --commit $START_SHA}\` and put only its new failures in the result's Evidence; known failures are not yours to fix. If it says it cannot tell new from known failures (plain runner or no baseline), compare the last lines it prints."
+  fi
+fi
 PROMPT="You are the lead session for task $TASK_ID in project $PROJECT, at escalation level $LEVEL.
 Task folder (brief and context): $TASK_DIR
 1. Read $TASK_DIR/$BRIEF_NAME and this project's CLAUDE.md before anything else. Reviewed patterns (and group notes, if any) are in $TASK_DIR/context/; read the ones the brief names.$LAST_RULE
@@ -268,22 +362,36 @@ Task folder (brief and context): $TASK_DIR
 3. Workspace: $WORKSPACE
 4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing. High-risk work at any level: if it touches production, data migrations, authentication or billing, save plan.md and ask the owner (rule 6b) before you build, unless the brief says 'Plan approved by the owner'.
 5. Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as 'Reply from the owner' counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking.
-6. When you finish or get blocked, write files named exactly result.md and handoff.md in $FILES_AT, following result-format.md and handoff-format.md in $TASK_DIR/context/, then end with the task result as your final message.
+6. When you finish or get blocked, write files named exactly result.md and handoff.md in $FILES_AT, following result-format.md and handoff-format.md in $TASK_DIR/context/, then end with the task result as your final message. Keep result.md short: Summary at most 2 sentences, Evidence at most 3 lines, Open questions only real decisions; explanations, decisions and reasoning go to handoff.md, which the orchestrator reads only on request. If the brief says 'Live change: yes', add the result's Live change line and, in handoff.md, the deploy steps and how to check the app.
 6b. Nobody watches this session's terminal, so never use AskUserQuestion. When you need the owner (a decision, missing access, an ambiguity), save your work and task files, then end your turn with the task result with 'Status: needs input' and a 'Question:' block: the question, then one line per option as '- <label>: <what it means>'. The owner's answer arrives as your next message, beginning 'Reply from the owner'.
 7. Put any reusable lesson on the 'Lesson candidate:' line; do not edit files under $UNIGENT yourself.
 8. Commit messages carry no AI attribution: no Co-Authored-By trailer and no generated-by footer.
-No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY."
+No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY.$ATTACH_RULE$PROJ_RULE"
 
 # Subagent limits: none at L0/L1, one at L2, three at L3 (and role files have no Agent tool, so depth stays 1).
 NAME="$PROJECT-$TASK_ID-$LEVEL"
 session_args "$LEVEL"   # sets SESSION_ARGS (settings, subagent limits); shared with reply.sh
 ARGS=(--bg --model "$MODEL" --effort "$EFFORT" --name "$NAME" "${SESSION_ARGS[@]}")
 if [ $RESUME = 1 ]; then ARGS=(--resume "$SID" "${ARGS[@]}"); fi
+# A fresh task in a git repo gets its worktree from us, cut from START, so it starts on the project's base branch
+# (Claude Code's worktree.baseRef takes only fresh or head). `--worktree <name>` then reopens that worktree.
+# Claude Code names a worktree's branch worktree-<name>; the session renames it to <type>/<slug> as before.
+WT_NEW=""
+if [ $RESUME = 0 ] && [ -n "$START" ]; then
+  WT_TOP=$(git -C "$PROJ_PATH" rev-parse --show-toplevel)
+  WT_PATH=$WT_TOP/.claude/worktrees/$TASK_ID; WT_BRANCH=worktree-$TASK_ID
+  ARGS+=(--worktree "$TASK_ID")
+fi
 
 if [ $DRY = 1 ]; then
   echo "DRY RUN: checks passed (mode $MODE, $N running)."
   if [ -n "${LIVE_NAME:-}" ]; then echo "live session $SHORT ($LIVE_NAME): would print a follow-up to send in place (exit 3)"; exit 0; fi
   echo "task folder: $TASK_DIR ($BRIEF_NAME)"
+  [ ${#ATTACH_NAMES[@]} -eq 0 ] || echo "attachments: $(printf '%s ' "${ATTACH_NAMES[@]}")"
+  [ -z "$REUSE_OLD" ] || echo "reuse: would stop finished session $REUSE_OLD (idle $REUSE_MIN min) and start the new task"
+  if [ "$N_STEPS" -gt 0 ] && [ -n "$START" ]; then echo "setup: would run $N_STEPS step(s) in the new worktree (limit ${UNIGENT_SETUP_TIMEOUT:-240} s in total)"; fi
+  [ "$HAS_TEST" = 0 ] || [ "$LEVEL" = L0 ] || echo "baseline: test command configured; the prompt tells the session to record and diff (base commit ${START_SHA:-unknown})"
+  [ -z "$WT_NEW$START" ] || [ $RESUME = 1 ] || echo "worktree: would create $WT_PATH on branch $WT_BRANCH from $START (base $BASE)"
   printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
   echo "watchdog: $BUDGET min"
   exit 0
@@ -291,6 +399,10 @@ fi
 
 mkdir -p "$TASK_DIR/context"
 cp "$BRIEF" "$TASK_DIR/$BRIEF_NAME"
+if [ ${#ATTACH_NAMES[@]} -gt 0 ]; then
+  { printf '\n\nAttached files (in %s/context/):\n' "$TASK_DIR"; for n in "${ATTACH_NAMES[@]}"; do printf -- '- %s\n' "$n"; done; } >> "$TASK_DIR/$BRIEF_NAME"
+fi
+i=0; while [ $i -lt ${#ATTACH_ABS[@]} ]; do cp "${ATTACH_ABS[$i]}" "$TASK_DIR/context/${ATTACH_NAMES[$i]}"; i=$((i+1)); done
 if [ -n "${LIVE_NAME:-}" ]; then
   ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" followup-ready "$SHORT (live, in place)"
   tag
@@ -309,12 +421,42 @@ if [ -n "$LAST_HANDOFF" ]; then cp "$LAST_HANDOFF" "$TASK_DIR/context/last-hando
 if [ "$GROUP" != "-" ] && [ -d "$UNIGENT/groups/$GROUP/notes" ]; then cp -R "$UNIGENT/groups/$GROUP/notes" "$TASK_DIR/context/group-notes"; fi
 
 if [ "${STOP_FIRST:-0}" = 1 ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
-OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; if [ $RESUME = 0 ]; then rm -rf "$TASK_DIR"; fi; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"; die "claude --bg failed"; }
+if [ -n "$REUSE_OLD" ]; then claude stop "$REUSE_OLD" >/dev/null 2>&1 || true; fi   # keeps the transcript
+drop_worktree() { # undo our own worktree when the launch fails: it holds no commits yet
+  [ -z "$WT_NEW" ] || { git -C "$WT_TOP" worktree remove --force "$WT_PATH" >/dev/null 2>&1; git -C "$WT_TOP" branch -D "$WT_BRANCH" >/dev/null 2>&1; } || true
+}
+if [ $RESUME = 0 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
+  if git -C "$WT_TOP" show-ref --verify --quiet "refs/heads/$WT_BRANCH"; then
+    git -C "$WT_TOP" worktree add -q "$WT_PATH" "$WT_BRANCH" 2>&1 || { rm -rf "$TASK_DIR"; die "could not create the worktree $WT_PATH"; }
+  else
+    git -C "$WT_TOP" worktree add -q --no-track -b "$WT_BRANCH" "$WT_PATH" "$START" 2>&1 || { rm -rf "$TASK_DIR"; die "could not create the worktree $WT_PATH from $START"; }
+  fi
+  WT_NEW=1
+fi
+if [ -n "$START" ] && [ $RESUME = 0 ]; then printf '%s\n' "$WT_PATH" > "$TASK_DIR/worktree.txt"; fi
+# Worktree setup (only for a worktree dispatch just made, and only when the owner configured it). Bounded by a total
+# time limit, logged to the task folder; a failure is reported to the session in its prompt, never fatal.
+if [ $RESUME = 0 ] && [ -n "$START" ] && [ -d "$WT_PATH" ] && [ "$N_STEPS" -gt 0 ]; then
+  SETUP_OUT=$(pyx -I "$CODE/scripts/projcfg.py" run-setup "$PROJECT" "$WT_PATH" "$TASK_DIR/setup.log" "$(git -C "$WT_PATH" rev-parse --absolute-git-dir)/unigent-setup-status" 2>&1 || true)
+  if [ -n "$SETUP_OUT" ]; then
+    echo "$SETUP_OUT"
+    case $SETUP_OUT in
+      "setup: ok"*) PROMPT="$PROMPT
+Worktree setup already ran in your worktree (log: $TASK_DIR/setup.log); do not repeat it." ;;
+      *) PROMPT="$PROMPT
+Worktree setup did not finish. Unigent ran the project's setup commands in your worktree before you started. $SETUP_OUT
+Fix it or work around it, and say so in the result. While it is unfinished, baseline recording is refused."
+         ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" setup-failed "$(printf '%s' "$SETUP_OUT" | sed 's/^setup: \([a-z]*\).*/\1/')" ;;
+    esac
+  fi
+fi
+OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; drop_worktree; if [ $RESUME = 0 ]; then rm -rf "$TASK_DIR"; fi; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"; die "claude --bg failed"; }
 SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
 [ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }
 
 reg set "$PROJECT" Status=working "Session=$SHORT_ID" Paused=- "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" dispatched "$SHORT_ID"
+if [ -n "$REUSE_OLD" ]; then ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" reused "stopped $REUSE_OLD (task ${CUR_TASK:-?}, idle ${REUSE_MIN} min)"; fi
 tag
 pyx -I "$CODE/scripts/usage.py" --record "$TASK_ID" dispatched 2>/dev/null || true
 nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT_ID" "$BUDGET" >/dev/null 2>&1 &

@@ -43,11 +43,38 @@ Role subagents ship with the plugin: `unigent:researcher` (read-only, sourced br
 
 **Usage modes**: green (everything, L3 with approval), amber (L0 and L1 only, one at a time), red (queue new work), freeze (dispatch nothing). You set one; with the usage guard on (`unigent usage --install`, which keeps any status line you already have), your real 5-hour and weekly usage can make it stricter, never looser: 80% means amber, 95% means red. Real usage comes from Claude Code's status line, the only place that sees the limits: `unigent usage --install` makes the status line a small recorder (`scripts/hooks/usage-tap.sh`; yours keeps showing behind it) that saves a snapshot after each reply, and `unigent usage --uninstall` restores the old one. A snapshot older than 6 hours, or with values that cannot be true (a reset time in the past or more than 8 days away, no timestamp), is shown as `usage: unknown (snapshot from <time>, stale)`, never as a number. Caps: 2 working sessions at once (sessions waiting for you do not count), 1 at L3, 6 tasks a day at L1 and above (set your own number in `daily-cap` in your home folder).
 
+**Attachments**: `unigent dispatch <project> <level> <brief> --attach <file>` (repeat for more) copies a screenshot, log or PDF into the task's `context/` and lists it in the brief. Files over 25 MB (`UNIGENT_ATTACH_MAX_MB`) and missing files are refused. The orchestrator first copies anything you send into `attachments/` in your home folder, because temp screenshot folders are cleaned quickly.
+
+**Session reuse**: when a project's last session has finished (its result says done) but is still open and idle, a new task does not wait for it. After the session has been idle for 5 minutes (`reuse-idle-minutes` in your home folder) dispatch stops it, keeping its conversation, and starts the new task; the ledger records `reused`. A brief with `Fixes: <task id>` for that session's task continues it in place instead. Working, waiting and paused sessions are never stopped. Turn it off by putting `off` in `session-reuse` in your home folder.
+
 ### Onboarding your projects
 - Scans your projects folder and shows each candidate's last commit, whether it is a git repo, whether it has rules (`CLAUDE.md` or `AGENTS.md`), and whether Claude Code trusts it.
 - Pick "4 most recent", "ready now", "all", or by number. Projects without rules are registered **dormant**; one command has a session write a `CLAUDE.md` for you to review.
 - **Multi-repo folders are handled.** A folder holding `backend/` and `frontend/` as separate repos becomes two projects that share the folder's `CLAUDE.md`. Cross-repo features run as one task per repo, the second briefed with the first one's handoff.
 - **Groups** for shared rules across projects of the same client, with skills synced into each project. Nothing crosses client groups without your approval.
+
+### Worktree setup and test baselines (opt-in per project)
+A fresh task worktree has no installed dependencies, so sessions used to rediscover setup, and re-check "the same N failures as the base branch" by hand. Onboarding now proposes both, from what the repo shows (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` -> install; `composer.lock` -> `composer install`; `uv.lock`, `poetry.lock`, `requirements.txt` -> environment sync, with a note about editable installs that point at the main checkout; the test runner: pytest, vitest, jest, phpunit, pest, `go test`). Nothing is saved until you confirm: `unigent onboard --setup <project> --apply` (edit with `--setup-cmd '<cmd>'`, `--test-cmd '<cmd>'`, `--runner <name>`).
+- **Where it is stored:** your private home (`projects/<project>/project.conf`, the default), or `--store project` for `.unigent/project.conf` in the repo, shared with teammates. The repo file is only used while it still matches the exact content you confirmed (a hash is kept in your home), so a later commit cannot change what runs on your machine unnoticed.
+- **Dispatch** runs the setup commands in each new task worktree before the session starts: 240 s in total (`UNIGENT_SETUP_TIMEOUT`), output logged to the task folder's `setup.log` with secrets masked. A failure or timeout is told to the session in its prompt, never fatal.
+- **Placeholder config:** Claude Code's own [`.worktreeinclude`](https://code.claude.com/docs/en/worktrees.md) file copies git-ignored files into new worktrees; use it for placeholder test config. Unigent also supports `copy: <relative file>` lines, but never copies `.env*`, keys or credentials unless you add `copy-secrets: yes` to the home config for that project (a warning is logged).
+- **Baseline:** the first task on a base commit records which tests already fail there (`unigent baseline record`, cached by commit under `baselines/<project>/`); the session then runs `unigent baseline diff` and reports only new failures. Runners with failing-id extractors: pytest, vitest/jest, phpunit/pest, go; anything else falls back to the exit code plus the last lines.
+- No config means no change: projects keep working exactly as before.
+
+### Merged work, live changes, lessons and your usage
+
+- **Live changes:** a task whose brief says `Live change: yes` stays listed by `unigent status` as "merged, not confirmed" after its branch is merged, with the build run for the merge commit when the host shows one (GitHub Actions through `gh`, Azure Pipelines through `az`, GitLab CI through `glab`; otherwise "unknown"). Check the app as the task's `handoff.md` says, then `unigent confirm <task> [note]`.
+- **After-merge hook:** put an executable `hooks/after-merge` in your home and it runs once when unigent sees a task's branch merged, with five arguments: task id, project, branch, pull request id (`-` if none), result.md path. None ships. Neutral example, a note in a file you keep:
+
+  ```bash
+  #!/usr/bin/env bash
+  # $1 task, $2 project, $3 branch, $4 pull request id, $5 result.md
+  echo "$(date +%F) merged $2 $1 ($3, PR $4)" >> "$HOME/merged-notes.txt"
+  ```
+
+  Creating a tracker item works the same way: call your tracker's CLI or API from the script. Keep tokens in environment variables, not in the script.
+- **Lessons:** `unigent lessons` dedupes `knowledge/inbox.md`, groups it by project and group and writes draft proposals under `knowledge/proposals/`. It applies nothing; lessons from a group's projects stay in the group.
+- **Report:** `unigent report [--since DATE]` shows counts and times from the ledger and inbox only, with plain suggestions when a pattern is clear.
 
 ### Knowledge that accumulates, under review
 Each result can carry a "lesson candidate". These collect in an inbox you review weekly; only what you promote becomes a pattern that later briefs hand to sessions. Agents never write to shared knowledge themselves.
@@ -58,6 +85,7 @@ Each result can carry a "lesson candidate". These collect in an inbox you review
 - Credential-shaped strings (GitHub, OpenAI-style, Slack, AWS and Google keys, JWTs, private keys, `password=`/`token=` values) are masked before anything is written to logs, the registry or the lessons inbox.
 
 ### Hygiene
+- Each project has a **base branch**: task branches start from it and "merged" means merged into it. By default it is the remote's default branch; if your team merges into `dev` or `develop`, onboarding proposes that (it asks once, only when the branch exists on the remote and recent merges target it), or set it any time: `unigent reg set <project> Base develop`. Pull requests target the base; cleanup deletes a task branch only once it is in `origin/<base>`.
 - Finished sessions, merged worktrees and merged task branches are cleaned up automatically, but only unigent's own. Never your sessions, never unmerged work. Task branches get standard names (`feature/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`); each task records its branch name, and cleanup only touches branches a task recorded (plus old `worktree-*` ones), never one that merely looks similar.
 - Transcripts are archived to your private home folder; per-project turn logs are kept for you, not fed back into prompts.
 - No AI co-author trailers on commits, ever.
@@ -84,6 +112,7 @@ Talk to the orchestrator in plain words ("fix the failing login test in api", "p
 | `/unigent:task <request>` | route a request to a project session |
 | `/unigent:questions` / `/unigent:reply <project> <answer>` | see and answer what sessions ask |
 | `/unigent:push <project> [branch]` | push a task branch after showing what goes out |
+| `/unigent:pr <project> [branch]` | push a task branch and open a pull request into the project's Base (GitHub, Azure DevOps or GitLab, chosen from the remote URL; with no CLI it pushes and prints the link) |
 | `/unigent:onboard [selection]` | find and register projects |
 | `/unigent:cleanup [project]` | clean up finished sessions and merged worktrees now |
 | `/unigent:mode [green\|amber\|red\|freeze]` / `/unigent:queue` | usage mode and queued work |
@@ -115,6 +144,6 @@ bin/unigent dev-mode off               # back to the published GitHub version
 
 To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `unigent dev-mode status` shows which copy is active.
 
-Tests: `tests/e2e.sh` runs more than 100 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both.
+Tests: `tests/e2e.sh` runs more than 100 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both. It refuses to start when `HOME` is your real home or the unigent home lies outside `HOME` (`tests/home-guard.sh`).
 
 Design and rationale: `docs/spec.md`. How helpers are used and why: `docs/workflows.md`. Measuring whether the plan critic pays off: `docs/trial.md` and `unigent trial-report`.

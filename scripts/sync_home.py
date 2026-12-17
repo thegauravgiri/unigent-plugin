@@ -61,7 +61,7 @@ def main():
 
     gi = os.path.join(home, ".gitignore")
     lines = read(gi).splitlines()
-    missing = [x for x in (".unigent/", "start") if x not in lines]
+    missing = [x for x in (".unigent/", "start", "baselines/") if x not in lines]
     if os.path.isdir(os.path.join(home, ".git")) and missing:
         write_if_changed(gi, "\n".join(lines + missing) + "\n")
 

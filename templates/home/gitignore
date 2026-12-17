@@ -3,6 +3,7 @@ projects/*/log.md
 usage-mode
 queue.md
 briefs/
+attachments/
 .unigent/
 start
 .env
@@ -14,3 +15,4 @@ start
 roots
 __pycache__/
 .pick.tmp
+baselines/

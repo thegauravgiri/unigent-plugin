@@ -55,7 +55,9 @@ for s in json.load(sys.stdin):
 # the caps. The orchestrator can itself run in the background, in the unigent home, and the owner has sessions
 # of their own: neither takes a slot. A process waiting on a prompt counts as blocked, whatever its state says.
 task_sessions() {
-  local paused; paused=$(reg list | awk -F'\t' '$3 == "paused" {print $4}')   # a paused session takes no slot, even if it still shows
+  # A paused session takes no slot, even if it still shows. Neither does one the registry calls idle (its result is
+  # in; it only lingers, idle, until cleanup): it would otherwise hold a slot for hours.
+  local paused; paused=$(reg list | awk -F'\t' '$3 == "paused" || $3 == "idle" {print $4}')
   agents_json | pyx -I -c '
 import json, os, re, sys
 home = os.path.realpath(sys.argv[1])
@@ -174,6 +176,50 @@ default_branch() {
   [ "$b" = HEAD ] || echo "$b"
 }
 
+# base_branch <project> <repo>: the project's target ("base") branch, the one task branches start from and are
+# merged into: the registry's Base column, or when that is unset ("-") the remote's default branch (today's behaviour).
+base_branch() {
+  local b; b=$(reg get "$1" Base 2>/dev/null || true)
+  if [ -n "$b" ] && [ "$b" != "-" ]; then echo "$b"; else default_branch "$2"; fi
+}
+
+# base_ref <repo> <base>: what "merged" is measured against: origin/<base> when the remote has it, else the
+# local <base> (a repo with no remote), else nothing.
+base_ref() {
+  if git -C "$1" show-ref --verify --quiet "refs/remotes/origin/$2"; then echo "origin/$2"
+  elif git -C "$1" show-ref --verify --quiet "refs/heads/$2"; then echo "$2"; fi
+}
+
+# detect_base <repo>: prints "<branch> <reason>" when a dev/develop-style branch exists on the remote and recent
+# merge commits (last 180 days, first-parent) target it, so it is worth proposing over the remote's default
+# branch. Prints nothing otherwise. Reads local remote-tracking refs only; no network.
+detect_base() {
+  local def c n
+  def=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true); def=${def#origin/}
+  for c in develop dev development; do
+    [ "$c" != "$def" ] && git -C "$1" show-ref --verify --quiet "refs/remotes/origin/$c" || continue
+    n=$(git -C "$1" rev-list --merges --first-parent --since=180.days --count "origin/$c" 2>/dev/null || echo 0)
+    if [ "${n:-0}" -gt 0 ]; then echo "$c $n recent merge commit$([ "$n" = 1 ] || echo s) on origin/$c (remote default: ${def:-unknown})"; return 0; fi
+  done
+}
+
+# task_branch <project> <repo>: the project's latest task branch: the local branch the latest result.md names on its
+# "Branch:" line, else the task's recorded branch.txt. Dies, saying how to name one, when neither is a local branch.
+task_branch() {
+  local H cand br=""
+  H=$(pyx -I "$CODE/scripts/hooks/hook.py" home "$1" 2>/dev/null || true)
+  [ -f "$H/result.md" ] || die "no result.md for $1; name the branch: unigent <push|pr> $1 <branch>"
+  for cand in $(grep -m1 -i '^Branch:' "$H/result.md" | tr -c 'A-Za-z0-9/._-' ' '); do
+    if git -C "$2" show-ref --verify --quiet "refs/heads/$cand"; then br=$cand; break; fi
+  done
+  if [ -z "$br" ] && [ -f "$H/branch.txt" ]; then   # the recorded branch, when result.md does not name one
+    cand=$(head -1 "$H/branch.txt" | tr -d '\r ')
+    git -C "$2" show-ref --verify --quiet "refs/heads/$cand" && br=$cand
+  fi
+  [ -n "$br" ] || die "could not read a local branch from $H/result.md; name it: unigent <push|pr> $1 <branch>"
+  echo "$br"
+}
+
 # ahead_of_remote <repo> <branch>: "<count> <remote branch>" when the local branch has commits its upstream
 # (or origin/<branch>) lacks; nothing otherwise.
 ahead_of_remote() {
@@ -216,4 +262,33 @@ print(json.dumps({
   else
     SESSION_ARGS+=(--disallowedTools AskUserQuestion "Agent(general-purpose)" "Agent(Explore)" "Agent(Plan)" "Agent(fork)" "Agent(claude)" "Agent(statusline-setup)" "Agent(claude-code-guide)" "Agent(web-fetch)")
   fi
+}
+
+# Session reuse is a per-user setting in the home folder: `session-reuse` holds on or off (default on) and
+# `reuse-idle-minutes` the minutes a finished session must have been idle first (default 5).
+reuse_enabled() { [ "$(tr -d '[:space:]' < "$UNIGENT/session-reuse" 2>/dev/null | tr '[:upper:]' '[:lower:]')" != off ]; }
+reuse_idle_minutes() {
+  local n; n=$(tr -d '[:space:]' < "$UNIGENT/reuse-idle-minutes" 2>/dev/null || true)
+  case "$n" in ''|*[!0-9]*) n=5 ;; esac
+  echo "$n"
+}
+
+# idle_done_session <short-id>: prints "<idle minutes>" when that session is finished but still open: its
+# process is alive and idle, and its state is neither working, waiting for input nor stopped. The idle time is
+# the age of its transcript; "?" when no transcript is found. Prints nothing otherwise.
+idle_done_session() {
+  local full t age
+  agents_json --all | pyx -I -c '
+import json, sys
+for s in json.load(sys.stdin):
+    if s.get("id") == sys.argv[1]:
+        ok = s.get("pid") and s.get("status") == "idle" and s.get("state") not in ("working", "blocked", "failed", "stopped")
+        print("yes" if ok else "no"); break
+else:
+    print("no")' "$1" | grep -qx yes || return 0
+  full=$(full_session_id "$1")
+  t=$(ls "$HOME"/.claude/projects/*/"$full".jsonl 2>/dev/null | head -1 || true)
+  if [ -z "$t" ]; then echo "?"; return 0; fi
+  age=$(pyx -c 'import os,sys,time;print(int((time.time()-os.path.getmtime(sys.argv[1]))/60))' "$t") || { echo "?"; return 0; }
+  echo "$age"
 }

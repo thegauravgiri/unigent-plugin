@@ -14,7 +14,7 @@ Bash plus Python 3.8+ (stdlib only, no package manifest, no lockfile, no depende
 - `scripts/hooks/`: hook wrappers (`*.sh`) plus `hook.py` and `guard.py`; wired up in `hooks/hooks.json`.
 - `commands/*.md`: the `/unigent:*` slash commands. `agents/*.md`: role subagents (builder, designer, researcher, verifier).
 - `templates/`: orchestrator rules (`orchestrator.md`), task brief/result/handoff templates, and `home/` seed files copied into a new home.
-- `tests/e2e.sh`: end-to-end suite with a stub `claude`.
+- `tests/e2e.sh`: end-to-end suite with a stub `claude`; `tests/home-guard.sh` makes it refuse to run in a real home.
 - `.claude-plugin/`: `plugin.json` (version) and `marketplace.json`.
 
 ## Install and run

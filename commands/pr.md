@@ -1,0 +1,10 @@
+---
+description: Push a task branch and open a pull request into the project's Base (any git host)
+argument-hint: "<project> [branch] [--title T] [--body-file F]"
+allowed-tools: Bash
+---
+The owner asked for a pull request: $ARGUMENTS
+
+1. Run `unigent pr $ARGUMENTS --dry-run` and show the branch, remote, target, title and commits. The target comes from the registry's Base column; never name one from memory.
+2. Then run it again without `--dry-run`. Claude Code asks the owner to confirm. Report the pull request id/URL and whether it merges cleanly, or the conflicting files.
+If the dry run refuses (shared branch, nothing new, remote ahead), report why and stop.

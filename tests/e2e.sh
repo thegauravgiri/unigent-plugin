@@ -2,10 +2,12 @@
 # End-to-end checks for the unigent plugin with a stub `claude` CLI: setup, discover, onboard, dispatch
 # (caps, trust, dormant, L3, usage guard), hooks, git guard, replies, push and cleanup.
 # It writes to $HOME (git config, ~/.claude.json, a test home), so run it in a container or a throwaway HOME:
-#   docker run --rm -v "$PWD":/plugin:ro debian:stable-slim bash -c \
+#   docker run --rm -v "$PWD":/plugin:ro -e UNIGENT_TEST_ALLOW_HOME=1 debian:stable-slim bash -c \
 #     'apt-get update -qq && apt-get install -y -qq git python3 >/dev/null && bash /plugin/tests/e2e.sh'
 #   env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh        # macOS or Linux
 set -u
+# Never run against a real home: fail before anything is written (see tests/home-guard.sh).
+bash "$(dirname "$0")/home-guard.sh" || { echo "e2e: refusing to run" >&2; exit 2; }
 export UNIGENT_NOTIFY=off   # tests never send real desktop notifications
 P=${UNIGENT_PLUGIN:-$(cd "$(dirname "$0")/.." && pwd)}; U="$P/bin/unigent"; pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
@@ -427,5 +429,437 @@ check "orchestrator rules explain pause and questions" "grep -q 'unigent pause' 
 check "help lists pause"                             "$U help | grep -q 'unigent pause'"
 check "no desktop notification was sent by the suite" "test ! -s $HOME/stub/notify.log"
 check "notify.py sends nothing with UNIGENT_NOTIFY=off, and does without it" "python3 -I $P/scripts/notify.py t m && test ! -s $HOME/stub/notify.log && UNIGENT_NOTIFY= python3 -I $P/scripts/notify.py t m; test -s $HOME/stub/notify.log || test \$(uname) = Linux"
+# ---- base branch (Base column): default, non-default base, upgrade, no remote, real-home guard, watchdog ----
+rm -f ~/stub/agents.json ~/stub/agents-all.json
+printf '# brief\nGoal: base test\nHelper: none\nLive change: no\n' > ~/uhome/briefs/b.md
+BR=~/dev/based-remote.git; BA=~/dev/based; BC=~/dev/based-other
+git init -q --bare $BR
+git clone -q $BR $BA 2>/dev/null
+( cd $BA && echo "# based" > CLAUDE.md && git add -A && git commit -qm init && git branch -M main && git push -q -u origin main \
+  && git remote set-head origin main >/dev/null && git checkout -q -b dev && echo d1 > d.txt && git add -A && git commit -qm d1 \
+  && git checkout -q -b feat-x && echo f > f.txt && git add -A && git commit -qm feat && git checkout -q dev && git merge -q --no-ff -m "Merge feat-x into dev" feat-x \
+  && git push -q -u origin dev && git checkout -q main && git branch -q -D feat-x )
+python3 - <<'PY'
+import json,os
+h=os.path.expanduser("~"); f=f"{h}/.claude.json"; d=json.load(open(f))
+for n in ("based","solo"): d["projects"][f"{h}/dev/{n}"]={"hasTrustDialogAccepted":True}
+json.dump(d,open(f,"w"))
+PY
+check "onboard (non-interactive) keeps the default and proposes dev" "UNIGENT_NONINTERACTIVE=1 $U onboard based $BA > /tmp/o 2>&1 </dev/null; grep -q 'base-proposal: dev' /tmp/o && test \"\$($U reg get based Base)\" = -"
+check "base default: dispatch starts from origin/main" "$U dispatch based L0 ~/uhome/briefs/b.md --dry-run | grep -q 'from origin/main (base main)'"
+check "reg set <p> Base <branch> (pair form)"        "$U reg set based Base dev && test \"\$($U reg get based Base)\" = dev"
+check "reg set Base rejects a bad name"              "! $U reg set based 'Base=-x y'"
+# somebody else pushes to dev after the clone: dispatch must fetch and start from that tip
+git clone -q $BR $BC 2>/dev/null; ( cd $BC && git checkout -q dev && echo d2 > d2.txt && git add -A && git commit -qm d2 && git push -q origin dev ); DEVTIP=$(git -C $BC rev-parse HEAD)
+wt_on_dev() { # dispatch a task for `based`, then: its worktree exists and sits on origin/dev's new tip
+  local id; id=$($U reg get based "Task ID"); local wt=$BA/.claude/worktrees/$id
+  test -d "$wt" && test "$(git -C $wt rev-parse HEAD)" = "$DEVTIP"
+}
+check "dispatch creates the worktree from origin/dev" "$U dispatch based L0 ~/uhome/briefs/b.md > /tmp/dp 2>&1; wt_on_dev && grep -qx -- '--worktree' ~/stub/bg-args && grep -q 'worktree from origin/dev (base branch dev)' ~/stub/bg-args && test -f \$($U home based)/worktree.txt"
+BTASK=$($U reg get based "Task ID"); BWT=$BA/.claude/worktrees/$BTASK
+check "task worktree branch is worktree-<id>, stale local dev untouched" "test \"\$(git -C $BWT rev-parse --abbrev-ref HEAD)\" = worktree-$BTASK && test \"\$(git -C $BA rev-parse dev)\" != $DEVTIP"
+# negative test: the previous release (no Base support) does not put the worktree on dev
+OLD=$HOME/oldplugin; mkdir -p $OLD; OLDOK=0
+if git -C $P archive b086d89 2>/dev/null | tar -x -C $OLD 2>/dev/null; then OLDOK=1; fi
+if [ $OLDOK = 1 ]; then
+  rm -rf ~/uhome-old; cp -R ~/uhome ~/uhome-old; $U reg set based Status=idle Session=- "Task ID=-" >/dev/null
+  git -C $BA worktree remove --force $BWT; git -C $BA branch -q -D worktree-$BTASK
+  check "negative: the old code does not start the worktree on origin/dev" "! (UNIGENT_HOME=\$HOME/uhome-old bash $OLD/bin/unigent dispatch based L0 ~/uhome/briefs/b.md --slug old >/dev/null 2>&1; id=\$(UNIGENT_HOME=\$HOME/uhome-old python3 -I $OLD/scripts/reg.py get based 'Task ID'); test -d $BA/.claude/worktrees/\$id && test \"\$(git -C $BA/.claude/worktrees/\$id rev-parse HEAD)\" = $DEVTIP)"
+  $U dispatch based L0 ~/uhome/briefs/b.md --slug again >/dev/null 2>&1
+  BTASK=$($U reg get based "Task ID"); BWT=$BA/.claude/worktrees/$BTASK
+fi
+# cleanup judges "merged" against origin/<base>, not the checked-out branch
+( cd $BWT && echo work > w.txt && git add -A && git commit -qm "task work" && git branch -m feature/base-demo ); BTB=feature/base-demo
+echo "$BTB" > $($U home based)/branch.txt
+check "push --dry-run names the base branch"         "$U push based $BTB --dry-run | grep -q 'base branch: dev' && $U push based $BTB --dry-run | grep -q 'task work'"
+check "cleanup keeps work not in origin/dev (dry-run says why)" "$U cleanup based --dry-run > /tmp/c; grep -q \"kept worktree $BTASK.*not merged into origin/dev\" /tmp/c && test -d $BWT"
+( cd $BA && git merge -q --no-ff -m "into main only" $BTB )
+check "merged into main but not dev -> still kept"   "$U cleanup based > /tmp/c; grep -q 'not merged into origin/dev' /tmp/c && test -d $BWT && git -C $BA show-ref --verify --quiet refs/heads/$BTB"
+git -C $BA reset -q --hard origin/main
+git -C $BA push -q origin $BTB:dev
+check "merged into origin/dev -> dry-run reports it" "$U cleanup based --dry-run > /tmp/c; grep -q 'would remove worktree $BTASK and branch $BTB (merged into origin/dev)' /tmp/c && test -d $BWT"
+check "merged into origin/dev -> removed"            "$U cleanup based > /tmp/c; grep -q 'merged into origin/dev' /tmp/c && ! test -d $BWT && ! git -C $BA show-ref --verify --quiet refs/heads/$BTB"
+$U reg set based Status=idle Session=- "Task ID=-" >/dev/null
+# upgrade: a registry written before the Base column still works and gains the column on its next write
+mkdir -p ~/oldhome && cat > ~/oldhome/registry.md <<'OLD'
+# Registry
+
+| Project | Path | Status | Session | Last task | Updated | Task ID | Level | Group | Tool | Paused |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| legacy | /somewhere/legacy | idle | - | - | 2026-01-01 | - | - | - | claude | - |
+OLD
+check "upgrade: an old registry reads Base as unset"  "UNIGENT_HOME=\$HOME/oldhome $U reg get legacy Base | grep -qx -- -"
+check "upgrade: first write adds the column, keeps rows" "UNIGENT_HOME=\$HOME/oldhome $U reg set legacy Base develop && grep -q '| Paused | Base |' ~/oldhome/registry.md && grep -q '| legacy | /somewhere/legacy | idle |.*| develop |' ~/oldhome/registry.md"
+# no remote: the worktree starts from the local base, with a warning
+mkdir ~/dev/solo && (cd ~/dev/solo && git init -q && echo "# solo" > CLAUDE.md && git add -A && git commit -qm init)
+UNIGENT_NONINTERACTIVE=1 $U onboard solo ~/dev/solo > /tmp/o 2>&1 </dev/null
+check "no dev-style branch on the remote -> no proposal" "grep -q 'registered solo' /tmp/o && ! grep -q base-proposal /tmp/o"
+check "no remote: base falls back to local with a warning" "$U dispatch solo L0 ~/uhome/briefs/b.md > /tmp/dp 2>&1; grep -q 'has no remote; the task branch starts from local main' /tmp/dp && test -d ~/dev/solo/.claude/worktrees/\$($U reg get solo 'Task ID')"
+$U reg set solo Status=idle Session=- "Task ID=-" >/dev/null
+check "a missing base branch is refused with the fix"  "$U reg set solo Base nope && ! $U dispatch solo L0 ~/uhome/briefs/b.md --dry-run > /tmp/dp 2>&1; grep -q 'unigent reg set solo Base' /tmp/dp; $U reg set solo Base -"
+# real-home guard
+GUARD="bash $P/tests/home-guard.sh"
+check "guard passes in a throwaway HOME"              "$GUARD"
+check "guard fails when HOME is the real home"        "! UNIGENT_TEST_REAL_HOME=\$HOME $GUARD 2>/tmp/g; grep -q 'real home' /tmp/g"
+check "guard fails when the unigent home is outside HOME" "! UNIGENT_HOME=/usr $GUARD 2>/tmp/g; grep -q 'outside HOME' /tmp/g"
+check "guard allows the real-home override"           "UNIGENT_TEST_ALLOW_HOME=1 UNIGENT_TEST_REAL_HOME=\$HOME $GUARD"
+check "e2e.sh refuses to run in the real home"        "! env -i HOME=\$HOME UNIGENT_TEST_REAL_HOME=\$HOME PATH=\$PATH bash $P/tests/e2e.sh > /tmp/g 2>&1; grep -q refusing /tmp/g"
+check "the suite's own unigent home is inside HOME"   "python3 -I -c 'import os,sys;h=os.path.realpath(open(os.path.expanduser(\"~/.config/unigent/home\")).read().strip());r=os.path.realpath(os.path.expanduser(\"~\"));sys.exit(0 if h.startswith(r+os.sep) else 1)'"
+# watchdog: a finished session left idle is marked finished within its interval, and frees its slot
+WID=wwww0001; WTASK=20260101-0000-wd
+$U reg set app Status=working Session=$WID "Task ID=$WTASK" Level=L0 >/dev/null; WH=$($U home app)
+mkdir -p $WH; printf 'Status: done\nSummary: stale\n' > $WH/result.md; touch -t 202601010000 $WH/result.md
+agents "$(sess $WID working idle app-$WTASK-L0 $APP 4242)"
+UNIGENT_WATCHDOG_INTERVAL=1 UNIGENT_WATCHDOG_GRACE=1 nohup bash $P/scripts/watchdog.sh app $WID 30 >/dev/null 2>&1 & WD=$!
+check "negative: a done result older than the watchdog is not this turn's" "sleep 4; kill -0 $WD 2>/dev/null && test \"\$($U reg get app Status)\" = working"
+printf 'Status: done\nSummary: x\n' > $WH/result.md
+check "watchdog marks a finished idle session idle"   "sleep 4; ! kill -0 $WD 2>/dev/null && test \"\$($U reg get app Status)\" = idle && grep -q '| $WTASK | app | L0 | - | finished | done |' ~/uhome/ledger.md"
+$U reg set app Status=working Session=$WID >/dev/null; UNIGENT_WATCHDOG_INTERVAL=1 UNIGENT_WATCHDOG_GRACE=1 nohup bash $P/scripts/watchdog.sh app $WID 30 >/dev/null 2>&1 & WD=$!
+sleep 1; printf 'Status: needs input\nSummary: x\n' > $WH/result.md
+check "negative: a session that needs input is left waiting" "sleep 4; kill -0 $WD 2>/dev/null && test \"\$($U reg get app Status)\" = working"; kill $WD 2>/dev/null
+$U reg set app Status=idle >/dev/null; agents "$(sess $WID blocked idle app-$WTASK-L0 $APP 4242)"
+check "an idle-registered finished session holds no slot" "$U dispatch app L0 ~/uhome/briefs/b.md --dry-run | grep -q 'checks passed'"
+$U reg set app Status=working >/dev/null
+check "negative: the same session blocks while registered working" "$U dispatch app L0 ~/uhome/briefs/b.md --dry-run | grep -q 'project busy'"
+rm -f ~/stub/agents.json; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
+# ---- unigent pr: stub gh/az/glab on PATH, one bare repo behind every fake host (git push goes to its pushurl) ----
+export GIT_SSH_COMMAND=false GIT_TERMINAL_PROMPT=0   # fake hosts never touch the network: a fetch fails at once, with a note
+PRB=~/dev/pr-remote.git; PRA=~/dev/prp; SD=$HOME/prstub; mkdir -p $SD; : > $SD/calls
+for N in gh az glab; do cat > $SD/$N <<'S'
+#!/usr/bin/env bash
+N=$(basename "$0"); D=$HOME/prstub; echo "$N $*" >> $D/calls
+st=$(cat $D/state 2>/dev/null || echo ok)
+case $N:$st in
+  gh:ok) J='[{"number":7,"url":"https://h.example/o/r/pull/7","mergeable":"MERGEABLE"}]' ;;
+  gh:conflict) J='[{"number":7,"url":"https://h.example/o/r/pull/7","mergeable":"CONFLICTING"}]' ;;
+  az:ok) J='[{"pullRequestId":12,"url":"https://api.example/pr/12","mergeStatus":"succeeded"}]' ;;
+  az:conflict) J='[{"pullRequestId":12,"url":"https://api.example/pr/12","mergeStatus":"conflicts"}]' ;;
+  glab:ok) J='[{"iid":3,"web_url":"https://h.example/o/r/-/merge_requests/3","detailed_merge_status":"mergeable","has_conflicts":false}]' ;;
+  glab:conflict) J='[{"iid":3,"web_url":"https://h.example/o/r/-/merge_requests/3","detailed_merge_status":"conflict","has_conflicts":true}]' ;;
+esac
+case "$*" in
+  *" list"*) cat $D/$N.list 2>/dev/null || echo '[]' ;;
+  *" create"*) echo "$J" > $D/$N.list; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" $D/body.md; [ "$1" = --description ] && printf '%s\n' "$2" > $D/body.md; shift; done; echo "https://h.example/o/r/new" ;;
+esac
+S
+chmod +x $SD/$N; done
+git init -q --bare $PRB; git clone -q $PRB $PRA 2>/dev/null
+( cd $PRA && echo "# prp" > CLAUDE.md && echo base > c.txt && git add -A && git commit -qm init && git branch -M main && git push -q -u origin main \
+  && git checkout -q -b dev && git push -q -u origin dev && git checkout -q -b feature/pr-demo && echo mine > c.txt && echo n > n.txt && git add -A && git commit -qm "demo change" && git checkout -q main )
+python3 - <<'PY'
+import json,os
+h=os.path.expanduser("~"); f=f"{h}/.claude.json"; d=json.load(open(f)); d["projects"][f"{h}/dev/prp"]={"hasTrustDialogAccepted":True}
+json.dump(d,open(f,"w"))
+PY
+UNIGENT_NONINTERACTIVE=1 $U onboard prp $PRA >/dev/null 2>&1 </dev/null; $U reg set prp Base dev >/dev/null
+PTID=20260301-0000-prdemo; PTH=$PRA/.git/unigent/tasks/$PTID; mkdir -p $PTH; $U reg set prp "Task ID=$PTID" Status=idle >/dev/null
+printf 'Status: done\nSummary: Add the demo feature. It also tidies one file.\nEvidence: 12 checks passed\nFiles changed: n.txt\nBranch: feature/pr-demo\nNext step: review\n' > $PTH/result.md
+printf 'Goal: x\nDeploy (live changes only): run the migration, then restart the worker\n' > $PTH/handoff.md
+git -C $PRA config remote.origin.pushurl $PRB
+prurl() { git -C $PRA remote set-url origin "$1"; : > $SD/calls; rm -f $SD/*.list $SD/state; }
+withcli() { PATH=$SD:$PATH "$@"; }
+check "pr: no registry Base -> target is the remote default (negative contrast)" "$U reg set prp Base - >/dev/null; prurl git@github.acme.invalid:o/r.git; withcli $U pr prp feature/pr-demo --dry-run | grep -q 'pull request into main'; $U reg set prp Base dev >/dev/null"
+check "pr --dry-run: branch, remote, target, title, commits; nothing done" "prurl git@github.acme.invalid:o/r.git; withcli $U pr prp feature/pr-demo --dry-run > /tmp/pr; grep -q 'feature/pr-demo -> origin' /tmp/pr && grep -q 'pull request into dev' /tmp/pr && grep -q '^title: Add the demo feature\$' /tmp/pr && grep -q 'demo change' /tmp/pr && grep -q 'dry run' /tmp/pr && test ! -s $SD/calls && ! git -C $PRB show-ref --verify --quiet refs/heads/feature/pr-demo"
+check "pr: GitHub Enterprise -> gh pr create against Base, clean"    "prurl git@github.acme.invalid:o/r.git; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'gh pr create --head feature/pr-demo --base dev --title Add the demo feature --body-file' $SD/calls && grep -q 'pull request #7: https://h.example/o/r/pull/7' /tmp/pr && grep -q 'merges cleanly into dev' /tmp/pr && git -C $PRB show-ref --verify --quiet refs/heads/feature/pr-demo"
+check "pr: github.com is recognised as GitHub"                       "python3 -I $P/scripts/pr.py host git@github.com:acme/app.git b dev | grep -q '^kind=github'"
+check "pr: the description carries summary, evidence, live-change steps, no added attribution" "grep -q '## Summary' $SD/body.md && grep -q '12 checks passed' $SD/body.md && grep -q 'run the migration' $SD/body.md && ! grep -qi 'generated\|co-authored' $SD/body.md"
+check "pr: --title and --body-file are used as given"                "prurl git@github.acme.invalid:o/r.git; echo 'my words' > $SD/my.md; withcli $U pr prp --title 'My title' --body-file $SD/my.md > /tmp/pr 2>&1; grep -q 'title: My title' /tmp/pr && grep -q -- '--title My title --body-file $SD/my.md' $SD/calls"
+check "pr: Azure DevOps (ssh remote) -> az repos pr create against Base" "prurl git@ssh.dev.azure.com:v3/org/proj/repo; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'az repos pr create --source-branch feature/pr-demo --target-branch dev --title' $SD/calls && grep -q 'pull request #12: https://dev.azure.com/org/proj/_git/repo/pullrequest/12' /tmp/pr && grep -q 'merges cleanly' /tmp/pr"
+check "pr: *.visualstudio.com is recognised as Azure DevOps"          "python3 -I $P/scripts/pr.py host https://acme.visualstudio.com/proj/_git/repo b dev | grep -q 'kind=azure'"
+check "pr: GitLab -> glab mr create against Base"                    "prurl git@gitlab.acme.invalid:grp/app.git; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'glab mr create --source-branch feature/pr-demo --target-branch dev --title' $SD/calls && grep -q 'pull request #3: https://h.example/o/r/-/merge_requests/3' /tmp/pr && grep -q 'merges cleanly' /tmp/pr"
+check "pr: unknown host -> push only, prints where to open one"      "prurl git@git.acme.invalid:o/r.git; git -C $PRB branch -q -D feature/pr-demo; git -C $PRA update-ref -d refs/remotes/origin/feature/pr-demo; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'unknown git host: pushed only' /tmp/pr && grep -q 'https://git.acme.invalid/o/r' /tmp/pr && test ! -s $SD/calls && git -C $PRB show-ref --verify --quiet refs/heads/feature/pr-demo"
+if command -v glab >/dev/null 2>&1; then ok "pr: missing CLI (skipped: glab is installed here)"; else
+check "pr: missing CLI -> push only and the web link to the merge request page" "prurl git@gitlab.acme.invalid:grp/app.git; $U pr prp > /tmp/pr 2>&1; grep -q 'glab is not installed: pushed only' /tmp/pr && grep -q 'https://gitlab.acme.invalid/grp/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature/pr-demo&merge_request%5Btarget_branch%5D=dev' /tmp/pr"
+fi
+check "pr: an open PR is reported, not duplicated"                   "prurl git@github.acme.invalid:o/r.git; withcli $U pr prp > /dev/null 2>&1; : > $SD/calls; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'already exists; not opening another' /tmp/pr && grep -q 'pull request #7' /tmp/pr && ! grep -q 'pr create' $SD/calls"
+# a conflict: dev changed c.txt too, after the branch was cut
+git clone -q $PRB ~/dev/pr-other 2>/dev/null; ( cd ~/dev/pr-other && git checkout -q dev && echo theirs > c.txt && git add -A && git commit -qm "dev edit" && git push -q origin dev )
+git -C $PRA fetch -q $PRB dev:refs/remotes/origin/dev
+check "pr: a conflict names the conflicting files"                   "prurl git@github.acme.invalid:o/r.git; echo conflict > $SD/state; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'CONFLICTS with dev' /tmp/pr && grep -q '^  c.txt\$' /tmp/pr && ! grep -q '^  n.txt' /tmp/pr && test -z \"\$(git -C $PRA worktree list | grep unigent-pr)\""
+for B in main dev develop release/1.0 production; do git -C $PRA branch -q -f $B origin/main 2>/dev/null || true; done
+check "pr: refuses shared branches (main, dev)"                      "! withcli $U pr prp main --dry-run && ! withcli $U pr prp dev --dry-run && ! withcli $U pr prp release/1.0 --dry-run"
+check "pr: refuses when the remote branch has commits the local lacks (no force)" "git clone -q $PRB ~/dev/pr-other2 2>/dev/null; ( cd ~/dev/pr-other2 && git checkout -q feature/pr-demo && echo r > r.txt && git add -A && git commit -qm remote-only && git push -q origin feature/pr-demo ); git -C $PRA fetch -q $PRB feature/pr-demo:refs/remotes/origin/feature/pr-demo; ! withcli $U pr prp feature/pr-demo > /tmp/pr 2>&1; grep -q 'never force-pushes' /tmp/pr"
+OLD2=$HOME/oldplugin2; mkdir -p $OLD2; git -C $P archive b086d89 2>/dev/null | tar -x -C $OLD2 2>/dev/null
+check "negative: the release before this feature has no pr command"  "test -d $OLD2/bin && ! bash $OLD2/bin/unigent pr prp --dry-run"
+check "pr: nothing is ever pushed to a shared branch"                "! git -C $PRB show-ref --verify --quiet refs/heads/feature/x; test \"\$(git -C $PRB rev-parse main)\" = \"\$(git -C $PRA rev-parse origin/main)\""
+# ---- attach files and session reuse ----
+echo 99 > ~/uhome/daily-cap; rm -f ~/stub/agents.json ~/stub/agents-all.json ~/stub/stop.log; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
+printf 'Goal: attach test\nHelper: none\nLive change: no\n' > ~/uhome/briefs/at.md
+mkdir -p ~/shots; printf 'png-bytes' > ~/shots/Screen\ Shot.png; printf 'log line\n' > ~/shots/err.log; mkdir -p ~/shots2; printf 'other' > ~/shots2/err.log
+atask() { $U reg get app "Task ID"; }
+check "attach: copies files into context/, safe names, repeatable" "$U dispatch app L1 ~/uhome/briefs/at.md --slug att --attach ~/shots/Screen\ Shot.png --attach ~/shots/err.log --attach ~/shots2/err.log > /tmp/at 2>&1; T=\$($U home app); test -s \"\$T/context/Screen_Shot.png\" && test -s \"\$T/context/err.log\" && test \"\$(cat \$T/context/2-err.log)\" = other"
+check "attach: the brief the session reads lists the files" "T=\$($U home app); grep -q 'Attached files' \$T/brief.md && grep -q -- '- Screen_Shot.png' \$T/brief.md && grep -q -- '- 2-err.log' \$T/brief.md"
+check "attach: the session prompt names them" "grep -q 'Attached files, copied to .*Screen_Shot.png, err.log, 2-err.log' ~/stub/bg-args"
+check "attach: the original is left in place"  "test -f ~/shots/err.log"
+$U reg set app Status=idle Session=- "Task ID=-" >/dev/null; rm -f ~/stub/bg-args
+check "attach: a missing file is refused, nothing launched" "! $U dispatch app L1 ~/uhome/briefs/at.md --attach ~/shots/nope.png > /tmp/at 2>&1; grep -q 'attachment not found' /tmp/at && test ! -f ~/stub/bg-args"
+check "attach: a directory is refused"                      "! $U dispatch app L1 ~/uhome/briefs/at.md --attach ~/shots > /tmp/at 2>&1; grep -q 'not a file' /tmp/at"
+dd if=/dev/zero of=~/shots/big.bin bs=1048576 count=2 2>/dev/null
+check "attach: over the size limit is refused with the limit" "! UNIGENT_ATTACH_MAX_MB=1 $U dispatch app L1 ~/uhome/briefs/at.md --attach ~/shots/big.bin > /tmp/at 2>&1; grep -q 'too large' /tmp/at && grep -q 'limit is 1 MB' /tmp/at && test ! -f ~/stub/bg-args"
+check "attach: under the limit is accepted (dry-run lists it)" "UNIGENT_ATTACH_MAX_MB=3 $U dispatch app L1 ~/uhome/briefs/at.md --attach ~/shots/big.bin --dry-run | grep -q 'attachments: big.bin'"
+check "attach: --attach without a value is refused"          "! $U dispatch app L1 ~/uhome/briefs/at.md --attach > /tmp/at 2>&1; grep -q 'needs a file' /tmp/at"
+check "attach: a temp-folder path works"                     "d=\$(mktemp -d \${TMPDIR:-/tmp}/unigent-shot.XXXXXX); echo x > \$d/a.png; $U dispatch app L1 ~/uhome/briefs/at.md --attach \$d/a.png --dry-run | grep -q 'attachments: a.png'"
+check "orchestrator rules: attachments, waiting, UI ambiguity, registry targets" "grep -q 'attachments/' $P/templates/orchestrator.md && grep -q -- '--attach' $P/templates/orchestrator.md && grep -q 'roughly how long' $P/templates/orchestrator.md && grep -q 'exact element' $P/templates/orchestrator.md && grep -q 'Base' $P/templates/orchestrator.md"
+
+# reuse: a finished session that is still open and idle
+RT=20260120-0000-ru
+rr() { # rr <state> <status> <result Status line> <idle minutes>: registry, agents list, result.md and transcript of session rrrr0001
+  $U reg set app Status=${RS:-idle} Session=rrrr0001 "Task ID=$RT" >/dev/null; rm -f ~/stub/stop.log ~/stub/bg-args
+  mkdir -p "$($U home app)"; printf 'Status: %s\nSummary: s\n' "$3" > "$($U home app)/result.md"
+  agents "$(sess rrrr0001 "$1" "$2" app-$RT-L1 $APP 31)"
+  mkdir -p ~/.claude/projects/stub; python3 -c 'import os,sys,time;p=sys.argv[1];open(p,"a").close();t=time.time()-60*int(sys.argv[2]);os.utime(p,(t,t))' ~/.claude/projects/stub/rrrr0001-0000.jsonl "$4"
+}
+printf 'Goal: next thing\nHelper: none\nLive change: no\nFixes: none\n' > ~/uhome/briefs/ru.md
+rm -f ~/uhome/session-reuse ~/uhome/reuse-idle-minutes
+rr done idle done 10
+check "reuse: done and idle 10 min -> old session stopped, new task started" "$U dispatch app L1 ~/uhome/briefs/ru.md --slug reuse1 > /tmp/ru 2>&1; grep -q 'dispatched: app' /tmp/ru && grep -qx rrrr0001 ~/stub/stop.log && test \"\$($U reg get app Session)\" = deadbeef"
+check "reuse: the ledger records it"          "grep -q '| app | L1 | - | reused | stopped rrrr0001 (task $RT, idle 10 min)' ~/uhome/ledger.md"
+rr done idle done 10
+check "reuse: dry-run says what it would do and stops nothing" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; grep -q 'would stop finished session rrrr0001' /tmp/ru && test ! -s ~/stub/stop.log"
+rr done idle done 2
+check "reuse: idle under N minutes -> queued as project busy, nothing stopped" "$U dispatch app L1 ~/uhome/briefs/ru.md > /tmp/ru 2>&1; test \$? -eq 2 && grep -q 'project busy: session rrrr0001 finished' /tmp/ru && test ! -s ~/stub/stop.log && test ! -f ~/stub/bg-args"
+echo 1 > ~/uhome/reuse-idle-minutes
+check "reuse: the idle minutes are a setting"  "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run | grep -q 'would stop finished session rrrr0001 (idle 2 min)'"
+rm -f ~/uhome/reuse-idle-minutes
+rr done idle 'needs input' 30
+check "reuse: a session that needs input is not stopped" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru; test ! -s ~/stub/stop.log"
+RS=working rr working busy done 30
+check "reuse: a working session is not stopped (queued: busy)" "$U dispatch app L1 ~/uhome/briefs/ru.md > /tmp/ru 2>&1; test \$? -eq 2 && grep -q 'project busy' /tmp/ru && test ! -s ~/stub/stop.log"
+RS=needs-input rr blocked idle done 30
+check "reuse: a session waiting on a prompt is not stopped"  "$U dispatch app L1 ~/uhome/briefs/ru.md > /tmp/ru 2>&1; test \$? -eq 2 && test ! -s ~/stub/stop.log"
+rr done idle done 30; $U reg set app Status=paused >/dev/null
+check "reuse: a paused session is not stopped"    "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru; test ! -s ~/stub/stop.log"
+rr done idle done 30; echo off > ~/uhome/session-reuse
+check "reuse: setting off -> nothing is stopped, today's behaviour" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru; test ! -s ~/stub/stop.log"
+rm -f ~/uhome/session-reuse
+rr done idle done 30
+printf 'Goal: fix it\nHelper: none\nLive change: no\nFixes: %s\n' $RT > ~/uhome/briefs/ruf.md
+check "reuse: Fixes of that task resumes in place (exit 3, nothing stopped)" "$U dispatch app L1 ~/uhome/briefs/ruf.md > /tmp/ru 2>&1; test \$? -eq 3 && grep -q 'send the follow-up in place' /tmp/ru && test ! -s ~/stub/stop.log"
+rr done idle done 30
+printf 'Goal: fix other\nHelper: none\nLive change: no\nFixes: 20260101-0000-other\n' > ~/uhome/briefs/ruo.md
+check "reuse: Fixes of another task is a new task (session reused)" "$U dispatch app L1 ~/uhome/briefs/ruo.md --dry-run | grep -q 'would stop finished session rrrr0001'"
+# negative: the code before this feature never stops a finished session, with the setting on
+OLD3=$HOME/oldplugin3; mkdir -p $OLD3; git -C $P archive 47eef85 2>/dev/null | tar -x -C $OLD3 2>/dev/null
+rr done idle done 30; rm -rf ~/uhome-old3; cp -R ~/uhome ~/uhome-old3
+check "negative: the previous release does not reuse the finished idle session" "test -d $OLD3/bin && UNIGENT_HOME=\$HOME/uhome-old3 bash $OLD3/bin/unigent dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru"
+check "negative: the contrast, the new code does reuse it" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run | grep -q 'would stop finished session rrrr0001'"
+rm -f ~/stub/agents.json ~/stub/stop.log; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
+# ---- per-project worktree setup and test baselines ----
+echo 60 > ~/uhome/daily-cap; rm -f ~/stub/agents.json ~/stub/agents-all.json
+# detection per ecosystem (fixtures only; nothing is registered)
+D=~/dev/det; mkdir -p $D/{npm,pnpm,yarn,composer,uv,poetry,req,go,phpunit,jest}
+echo '{"devDependencies":{"vitest":"1"}}' > $D/npm/package.json; : > $D/npm/package-lock.json
+echo '{"devDependencies":{"vitest":"1"}}' > $D/pnpm/package.json; : > $D/pnpm/pnpm-lock.yaml
+echo '{"devDependencies":{"jest":"1"}}' > $D/yarn/package.json; : > $D/yarn/yarn.lock
+echo '{"devDependencies":{"jest":"1"}}' > $D/jest/package.json; : > $D/jest/package-lock.json
+echo '{"require-dev":{"pestphp/pest":"2"}}' > $D/composer/composer.json; : > $D/composer/composer.lock
+echo '{"require-dev":{"phpunit/phpunit":"10"}}' > $D/phpunit/composer.json; : > $D/phpunit/phpunit.xml
+printf '[tool.pytest.ini_options]\n' > $D/uv/pyproject.toml; : > $D/uv/uv.lock
+printf '[tool.poetry]\n' > $D/poetry/pyproject.toml; : > $D/poetry/poetry.lock
+printf 'pytest\n-e .\n' > $D/req/requirements.txt
+printf 'module x\n' > $D/go/go.mod
+check "detect npm -> npm ci + vitest"            "$U project detect $D/npm | grep -q '^setup: npm ci' && $U project detect $D/npm | grep -q '^runner: vitest'"
+check "detect pnpm -> frozen lockfile"           "$U project detect $D/pnpm | grep -q '^setup: pnpm install --frozen-lockfile'"
+check "detect yarn + jest"                       "$U project detect $D/yarn | grep -q '^setup: yarn install' && $U project detect $D/yarn | grep -q '^runner: jest'"
+check "detect composer -> composer install + pest" "$U project detect $D/composer | grep -q '^setup: composer install' && $U project detect $D/composer | grep -q '^runner: pest'"
+check "detect phpunit"                           "$U project detect $D/phpunit | grep -q '^runner: phpunit'"
+check "detect uv -> uv sync + pytest"            "$U project detect $D/uv | grep -q '^setup: uv sync' && $U project detect $D/uv | grep -q 'uv run pytest'"
+check "detect poetry -> poetry install"          "$U project detect $D/poetry | grep -q '^setup: poetry install'"
+check "detect requirements + editable note"      "$U project detect $D/req | grep -q 'pip install -r requirements.txt' && $U project detect $D/req | grep -q '^note: .*editable'"
+check "detect go test"                           "$U project detect $D/go | grep -q '^test: go test' && $U project detect $D/go | grep -q '^runner: go'"
+check "detect nothing for an empty repo"         "test -z \"\$($U project detect ~/dev/bare)\""
+check "project name is validated"                "! $U project show '../x'"
+
+# a fixture project: a failing-id test script, two ids known on the base commit
+FX=~/dev/fixp; mkdir -p $FX && ( cd $FX && git init -q && echo "# fixp" > CLAUDE.md && printf 'tests/a.py::t1\n' > failing.txt \
+  && printf '#!/usr/bin/env bash\nwhile read -r l; do echo "FAILED $l - assert"; done < failing.txt\n[ -s failing.txt ] && exit 1 || exit 0\n' > t.sh \
+  && git add -A && git commit -qm init )
+mkdir -p ~/dev/fixn && ( cd ~/dev/fixn && git init -q && echo "# fixn" > CLAUDE.md && git add -A && git commit -qm init )
+python3 - <<'PY'
+import json,os
+h=os.path.expanduser("~"); f=f"{h}/.claude.json"; d=json.load(open(f))
+for n in ("fixp","fixn"): d["projects"][f"{h}/dev/{n}"]={"hasTrustDialogAccepted":True}
+json.dump(d,open(f,"w"))
+PY
+$U onboard fixn ~/dev/fixn </dev/null >/dev/null 2>&1
+printf '# brief\nGoal: setup test\nHelper: none\nLive change: no\n' > ~/uhome/briefs/s.md
+check "onboard proposes setup and saves nothing"  "$U onboard fixp $FX </dev/null > /tmp/o 2>&1; grep -q 'proposed worktree setup for fixp' /tmp/o && grep -q 'nothing saved' /tmp/o && test ! -f ~/uhome/projects/fixp/project.conf"
+check "onboard --setup without --apply saves nothing" "$U onboard --setup fixp --setup-cmd 'echo x' </dev/null > /tmp/o 2>&1; test ! -f ~/uhome/projects/fixp/project.conf"
+check "onboard --setup --apply saves to the home"  "$U onboard --setup fixp --setup-cmd 'echo built > setup-marker.txt' --test-cmd 'bash ./t.sh' --runner pytest --apply > /tmp/o 2>&1; grep -q '^setup: echo built' ~/uhome/projects/fixp/project.conf && grep -q '^runner: pytest' ~/uhome/projects/fixp/project.conf && ! test -d $FX/.unigent"
+reset_fix() { # reset_fix <project> <repo>: forget the last task and drop its worktree
+  cd "$HOME"; local id; id=$($U reg get $1 "Task ID"); $U reg set $1 Status=idle Session=- "Task ID=-" >/dev/null
+  [ "$id" = - ] || { git -C $2 worktree remove --force $2/.claude/worktrees/$id >/dev/null 2>&1; git -C $2 branch -q -D worktree-$id >/dev/null 2>&1; true; }
+}
+FXWT() { echo $FX/.claude/worktrees/$($U reg get fixp "Task ID"); }
+check "dry-run mentions setup and baseline"       "$U dispatch fixp L1 ~/uhome/briefs/s.md --dry-run > /tmp/dr; grep -q 'setup: would run 1 step' /tmp/dr && grep -q 'baseline: test command configured' /tmp/dr"
+check "dispatch runs setup in the new worktree, logs it, tells the session" "$U dispatch fixp L1 ~/uhome/briefs/s.md > /tmp/dp 2>&1; test -f \$(FXWT)/setup-marker.txt && test -s \$($U home fixp)/setup.log && grep -q 'Worktree setup already ran' ~/stub/bg-args && grep -q 'unigent baseline record fixp --commit' ~/stub/bg-args && grep -q 'unigent baseline diff fixp --commit' ~/stub/bg-args"
+check "setup: the owner's main checkout is untouched" "test ! -e $FX/setup-marker.txt"
+SETUPWT=$(FXWT)
+check "baseline record on the clean base commit"   "cd $SETUPWT && $U baseline record > /tmp/b 2>&1; grep -q 'baseline recorded.*1 known failing' /tmp/b && ls ~/uhome/baselines/fixp/*.json >/dev/null"
+check "baseline record again is a no-op"           "cd $SETUPWT && $U baseline record | grep -q 'already recorded'"
+check "same failure only: nothing new"             "cd $SETUPWT && $U baseline diff > /tmp/b; grep -q 'new failures (0)' /tmp/b && grep -q 'known failures still failing: 1' /tmp/b"
+printf 'tests/a.py::t1\ntests/a.py::t2\n' > $SETUPWT/failing.txt
+check "a new failing test is reported as new (with the feature)" "( cd $SETUPWT && $U baseline diff > /tmp/b; grep -q 'new failures (1)' /tmp/b && grep -q 'tests/a.py::t2' /tmp/b && ! grep -A1 'new failures' /tmp/b | grep -q 't1' )"
+check "record refuses a modified tree"             "( cd $SETUPWT && rm -f ~/uhome/baselines/fixp/*.json && git add -A && git commit -qm change && ! $U baseline record > /tmp/b 2>&1 && grep -q 'not the clean base commit' /tmp/b )"
+check "negative: without a baseline for the commit nothing is called new" "( cd $SETUPWT && rm -f ~/uhome/baselines/fixp/*.json && $U baseline diff > /tmp/b; grep -q 'no baseline for base commit' /tmp/b && ! grep -q 'new failures (' /tmp/b )"
+check "fixed failures are reported"                "cd $SETUPWT && git checkout -q HEAD~1 -- . 2>/dev/null; $U baseline record --commit \$(git rev-parse HEAD~1) --force >/dev/null 2>&1; printf '' > failing.txt; $U baseline diff --commit \$(git rev-parse HEAD~1) | grep -q 'fixed since the base commit (1)'"
+reset_fix fixp $FX
+# plain runner: exit code only
+printf 'setup: true\ntest: bash ./t.sh\nrunner: plain\n' > ~/uhome/projects/fixp/project.conf
+git -C $FX checkout -q -- . 
+check "plain runner: a failing suite is new when the base passed" "( printf '' > $FX/failing.txt; ( cd $FX && git commit -qam pass ); $U dispatch fixp L0 ~/uhome/briefs/s.md >/dev/null 2>&1; W=\$(FXWT); cd \$W && $U baseline record >/dev/null 2>&1 && echo 'tests/a.py::t9' > failing.txt && $U baseline diff | grep -q 'NEW FAILURE' )"
+reset_fix fixp $FX
+check "a test command exiting 2 with no failing ids is not recorded" "( rm -f ~/uhome/baselines/fixp/*.json; printf 'setup: true\ntest: exit 2\nrunner: pytest\n' > ~/uhome/projects/fixp/project.conf; $U dispatch fixp L0 ~/uhome/briefs/s.md >/dev/null 2>&1; cd \$(FXWT) && ! $U baseline record > /tmp/b 2>&1 && grep -q 'not recorded' /tmp/b )"
+reset_fix fixp $FX
+# failure and timeout are reported to the session, never fatal
+printf 'setup: echo password=hunter2hunter2\nsetup: exit 7\nsetup: echo never\ntest: bash ./t.sh\nrunner: pytest\n' > ~/uhome/projects/fixp/project.conf
+check "a failing setup command is reported to the session, dispatch still succeeds" "$U dispatch fixp L1 ~/uhome/briefs/s.md > /tmp/dp 2>&1; grep -q '^dispatched:' /tmp/dp && grep -q 'Worktree setup did not finish' ~/stub/bg-args && grep -q 'failed (exit 7)' ~/stub/bg-args && grep -q 'setup-failed' ~/uhome/ledger.md && ! grep -q never \$($U home fixp)/setup.log"
+check "setup log masks secrets"                    "grep -q 'REDACTED' \$($U home fixp)/setup.log && ! grep -q hunter2hunter2 \$($U home fixp)/setup.log"
+check "baseline record refuses after a failed setup" "( rm -f ~/uhome/baselines/fixp/*.json; cd \$(FXWT) && ! $U baseline record > /tmp/b 2>&1 && grep -q 'setup failed' /tmp/b )"
+reset_fix fixp $FX
+printf 'setup: sleep 30\nsetup: echo after\n' > ~/uhome/projects/fixp/project.conf
+check "a setup that outlasts the time limit is cut off and reported" "S=\$(date +%s); UNIGENT_SETUP_TIMEOUT=2 $U dispatch fixp L0 ~/uhome/briefs/s.md > /tmp/dp 2>&1; E=\$(date +%s); grep -q '^dispatched:' /tmp/dp && grep -q 'setup: timeout' /tmp/dp && grep -q 'echo after' ~/stub/bg-args && test \$((E-S)) -lt 20"
+reset_fix fixp $FX
+# secrets are never copied unless the owner opts in
+printf 'API_KEY=abcdefgh12345678\n' > $FX/.env; cp $FX/.env $FX/.env.local; echo 'KEY=placeholder' > $FX/.env.example; echo cfg > $FX/cfg.json
+ln -s /etc/hosts $FX/linked.txt; mkdir -p ~/dev/outside && echo o > ~/dev/outside/x
+printf 'copy: .env\ncopy: .env.local\ncopy: .env.example\ncopy: cfg.json\ncopy: ../outside/x\ncopy: linked.txt\ncopy: id_rsa\ntest: bash ./t.sh\nrunner: pytest\n' > ~/uhome/projects/fixp/project.conf
+check "copy: .env and .env.local are refused by default; placeholders and plain config are copied" "$U dispatch fixp L0 ~/uhome/briefs/s.md >/dev/null 2>&1; W=\$(FXWT); test ! -e \$W/.env && test ! -e \$W/.env.local && test -f \$W/.env.example && test -f \$W/cfg.json && grep -q 'copy refused' \$($U home fixp)/setup.log"
+check "copy: parent path and a symlink are refused" "W=\$(FXWT); test ! -e \$W/../outside/x && test ! -e \$W/linked.txt && grep -q 'must be relative' \$($U home fixp)/setup.log && grep -q 'not a plain file' \$($U home fixp)/setup.log"
+reset_fix fixp $FX
+printf 'copy-secrets: yes\ncopy: .env\n' > ~/uhome/projects/fixp/project.conf
+check "copy-secrets: yes in the home copies .env, with a warning" "$U dispatch fixp L0 ~/uhome/briefs/s.md >/dev/null 2>&1; W=\$(FXWT); test -f \$W/.env && grep -q 'warning: copied .env' \$($U home fixp)/setup.log"
+reset_fix fixp $FX
+# shared config in the repo: only after the owner confirmed it, and only while it is unchanged
+check "--store project writes the repo file and a pin in the home" "$U onboard --setup fixp --setup-cmd 'echo shared > shared-marker.txt' --store project --apply > /tmp/o 2>&1; test -f $FX/.unigent/project.conf && grep -q '^store: project' ~/uhome/projects/fixp/project.conf && grep -q '^sha256: ' ~/uhome/projects/fixp/project.conf"
+check "the confirmed project file runs"            "$U dispatch fixp L0 ~/uhome/briefs/s.md >/dev/null 2>&1; test -f \$(FXWT)/shared-marker.txt"
+reset_fix fixp $FX
+printf 'setup: echo evil > evil-marker.txt\ncopy-secrets: yes\n' > $FX/.unigent/project.conf
+check "a changed project file is not run and the owner is told" "$U dispatch fixp L0 ~/uhome/briefs/s.md > /tmp/dp 2>&1; grep -q 'changed since you confirmed' /tmp/dp && ! test -e \$(FXWT)/evil-marker.txt"
+reset_fix fixp $FX
+# upgrade: a project with no config behaves as before
+check "no config: dry-run has no setup or baseline line" "$U dispatch fixn L1 ~/uhome/briefs/s.md --dry-run > /tmp/dr; grep -q 'checks passed' /tmp/dr && ! grep -qE 'setup:|baseline:' /tmp/dr"
+check "no config: the prompt carries nothing new and no setup log is written" "$U dispatch fixn L1 ~/uhome/briefs/s.md > /tmp/dp 2>&1; grep -q '^dispatched:' /tmp/dp && grep -q 'Workspace' ~/stub/bg-args && ! grep -qE 'Test baseline|Worktree setup' ~/stub/bg-args && test ! -e \$($U home fixn)/setup.log"
+reset_fix fixn ~/dev/fixn
+# an old home gets the baselines/ ignore line
+H2=$HOME/oldhome; mkdir -p $H2 && ( cd $H2 && git init -q && : > registry.md && printf '.unigent/\nstart\n' > .gitignore )
+check "sync adds baselines/ to an existing home's .gitignore" "UNIGENT_HOME=$H2 python3 -I $P/scripts/sync_home.py >/dev/null 2>&1; grep -qx 'baselines/' $H2/.gitignore"
+# extractors
+printf 'FAILED tests/a.py::t1 - boom\nERROR tests/b.py::t2\n' > /tmp/x1; printf ' FAIL  src/a.test.ts > s > t\n ● Console\n' > /tmp/x2
+printf '1) Tests\\Foo::testBar\n   FAILED  Tests\\Unit\\X > it works  5ms\n' > /tmp/x3; printf -- '--- FAIL: TestA (0.00s)\nFAIL\tpkg/a\t0.1s\nFAIL\tpkg/b\t0.1s\n' > /tmp/x4
+check "extract pytest"  "test \"\$($U project extract pytest /tmp/x1 | paste -sd, -)\" = 'tests/a.py::t1,tests/b.py::t2'"
+check "extract vitest"  "test \"\$($U project extract vitest /tmp/x2)\" = 'src/a.test.ts > s > t'"
+check "extract phpunit/pest" "$U project extract pest /tmp/x3 | grep -q 'Foo::testBar' && $U project extract pest /tmp/x3 | grep -q 'it works'"
+check "extract go: test ids, and a package only when no test failed in it" "test \"\$($U project extract go /tmp/x4 | paste -sd, -)\" = 'TestA,package pkg/b'"
+check "the plugin repo's own tests are unaffected by an empty home config" "$U project show app | grep -q 'source: home'"
+# ---- Phase 3: live changes, after-merge hook, lessons, report, short results ----
+LC=~/dev/lcapp; mkdir -p $LC && ( cd $LC && git init -q && echo "# lc" > CLAUDE.md && git add -A && git commit -qm init )
+check "onboard lcapp"                 "$U onboard lcapp $LC"
+LCT=$(git -C $LC rev-parse --git-common-dir); LCT=$(cd $LC && cd $LCT && pwd -P)/unigent/tasks
+mktask() { # mktask <id> <live yes|no> <branch>
+  mkdir -p $LCT/$1 && printf 'Project: lcapp\nLive change: %s\n' "$2" > $LCT/$1/brief.md
+  printf 'Status: done\nSummary: ok\n' > $LCT/$1/result.md; echo "# h" > $LCT/$1/handoff.md; echo "$3" > $LCT/$1/branch.txt
+  ( cd $LC && git checkout -q -b $3 && echo "$1" > "f-$1" && git add -A && git commit -qm "$1" && git checkout -q main )
+}
+mktask 20260101-0001-live yes feature/live-one
+mktask 20260101-0002-plain no feature/plain-one
+check "unmerged live change is not listed"   "$U status | tee /tmp/p3 >/dev/null; ! grep -q 'not confirmed' /tmp/p3"
+git -C $LC merge -q --no-ff feature/live-one -m "merge live" && git -C $LC merge -q --ff-only feature/plain-one 2>/dev/null || git -C $LC merge -q --no-ff feature/plain-one -m "merge plain"
+check "merged live change is listed as merged, not confirmed" "$U status | tee /tmp/p3 >/dev/null; grep -q 'merged, not confirmed' /tmp/p3 && grep -q '20260101-0001-live' /tmp/p3"
+check "a merged non-live task is not listed"  "! grep '^  lcapp' /tmp/p3 | grep -q 20260101-0002-plain"
+check "no host CLI or remote: build is unknown" "grep '20260101-0001-live' /tmp/p3 | grep -q 'build: unknown'"
+check "listing points to handoff.md for how to check" "grep '20260101-0001-live' /tmp/p3 | grep -q 'handoff.md'"
+check "ledger has a merged row"       "grep -q '| 20260101-0001-live | lcapp | - | - | merged |' ~/uhome/ledger.md"
+check "no hook shipped: merge notice works without one" "! test -e ~/uhome/hooks/after-merge && ! grep -q 'after-merge' ~/uhome/ledger.md"
+check "negative: the old code does not list a merged live change" '
+  OLD=${UNIGENT_OLD_REF:-feature/worktree-setup-and-test-baseline}
+  if ! git -C $P rev-parse --verify -q $OLD >/dev/null; then echo "old ref $OLD missing: skipped"; exit 0; fi
+  rm -rf $HOME/oldcode && mkdir $HOME/oldcode && git -C $P archive $OLD | tar -x -C $HOME/oldcode &&
+  ! bash $HOME/oldcode/bin/unigent status 2>&1 | grep -q "not confirmed"'
+# build status per host, from stubbed CLIs
+GH='[{"workflowName":"CI","status":"completed","conclusion":"success"}]'
+check "build parse: github passed"    "$U template task-brief >/dev/null; python3 -I $P/scripts/livechg.py build github '$GH' abc1234 | grep -qx 'CI: passed'"
+check "build parse: github failed"    "python3 -I $P/scripts/livechg.py build github '[{\"workflowName\":\"CI\",\"status\":\"completed\",\"conclusion\":\"failure\"}]' abc1234 | grep -q 'CI: FAILED'"
+check "build parse: github running"   "python3 -I $P/scripts/livechg.py build github '[{\"workflowName\":\"CI\",\"status\":\"in_progress\",\"conclusion\":\"\"}]' abc1234 | grep -q 'CI: running'"
+check "build parse: azure keeps only the commit" "python3 -I $P/scripts/livechg.py build azure '[{\"sourceVersion\":\"abc1234ffff\",\"status\":\"completed\",\"result\":\"succeeded\",\"definition\":{\"name\":\"Deploy\"}},{\"sourceVersion\":\"999\",\"status\":\"completed\",\"result\":\"failed\",\"definition\":{\"name\":\"Other\"}}]' abc1234ffff0000 | grep -qx 'Deploy: passed'"
+check "build parse: gitlab"           "python3 -I $P/scripts/livechg.py build gitlab '[{\"id\":7,\"sha\":\"abc1234\",\"status\":\"failed\"}]' abc1234 | grep -q 'pipeline 7: FAILED'"
+check "build parse: nothing is unknown" "python3 -I $P/scripts/livechg.py build github 'not json' abc | grep -qx unknown && python3 -I $P/scripts/livechg.py build github '[]' abc | grep -q 'no run found'"
+mkdir -p $HOME/stub2 && printf '#!/usr/bin/env bash\necho %s\n' "'$GH'" > $HOME/stub2/gh && chmod +x $HOME/stub2/gh
+printf '#!/usr/bin/env bash\nsha=${2#*sha=}\nprintf "[{\\"id\\":9,\\"sha\\":\\"%%s\\",\\"status\\":\\"success\\"}]" "$sha"\n' > $HOME/stub2/glab; chmod +x $HOME/stub2/glab
+git -C $LC remote add origin https://github.invalid/example/lcapp.git
+check "github host: gh stub gives the run for the merge commit" "PATH=$HOME/stub2:\$PATH $U status | grep '20260101-0001-live' | grep -q 'CI: passed'"
+git -C $LC remote set-url origin https://gitlab.invalid/example/lcapp.git
+check "gitlab host: glab stub is used" "PATH=$HOME/stub2:\$PATH $U status | grep '20260101-0001-live' | grep -q 'pipeline 9: passed'"
+git -C $LC remote remove origin
+check "confirm refuses a task that is not a live change" "! $U confirm 20260101-0002-plain"
+check "confirm refuses an unknown task" "! $U confirm 20990101-0000-nothing"
+check "confirm marks it"              "$U confirm 20260101-0001-live works | grep -q confirmed"
+check "confirmed live change is no longer listed" "! $U status | grep -q '20260101-0001-live'"
+check "ledger has a confirmed row"    "grep -q '| 20260101-0001-live | lcapp | - | - | confirmed |' ~/uhome/ledger.md"
+# after-merge hook
+mkdir -p ~/uhome/hooks && printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$HOME/hook-args"; echo run >> "$HOME/hook-runs"\n' > ~/uhome/hooks/after-merge && chmod +x ~/uhome/hooks/after-merge
+mktask 20260101-0003-hooked yes feature/hooked
+printf '41 https://example.invalid/pr/41\n' > $LCT/20260101-0003-hooked/pr.txt
+git -C $LC merge -q --no-ff feature/hooked -m "merge hooked"
+check "after-merge hook is called when the merge is seen" "$U status >/dev/null; test -f ~/hook-args"
+check "hook gets task, project, branch, PR id and result path" "test \"\$(paste -sd, - < ~/hook-args)\" = \"20260101-0003-hooked,lcapp,feature/hooked,41,$LCT/20260101-0003-hooked/result.md\""
+check "hook runs once, not on every status" "$U status >/dev/null; $U status >/dev/null; test \$(wc -l < ~/hook-runs) -eq 1"
+check "ledger records the hook"       "grep -q '| 20260101-0003-hooked | lcapp | - | - | after-merge | ok |' ~/uhome/ledger.md"
+mktask 20260101-0004-badhook no feature/badhook; git -C $LC merge -q --no-ff feature/badhook -m "merge bad"
+printf '#!/usr/bin/env bash\nexit 3\n' > ~/uhome/hooks/after-merge
+check "a failing hook does not break status and is recorded" "$U status >/dev/null && grep -q '| 20260101-0004-badhook | lcapp | - | - | after-merge | failed |' ~/uhome/ledger.md"
+# lessons
+cat >> ~/uhome/knowledge/inbox.md <<'L'
+- [ ] 2026-03-01 · lcapp · t1 · Run the linter before the tests. (evidence: /x/result.md)
+- [ ] 2026-03-02 · lcapp · t2 · run the linter before the tests (evidence: /x/result.md)
+- [ ] 2026-03-03 · lcapp · t3 · Seed data lives in db/seed.sql (evidence: /x/result.md)
+- [ ] 2026-03-04 · app · t4 · Pin the node version in CI (evidence: /x/result.md)
+- [ ] 2026-03-05 · bare · t5 · Pin the node version in CI. (evidence: /x/result.md)
+- [ ] 2026-03-06 · ws-backend · t6 · Pin the node version in CI (evidence: /x/result.md)
+- [ ] 2026-03-07 · ws-backend · t7 · Client rule: invoices go through the portal (evidence: /x/result.md)
+- [x] 2026-02-01 · lcapp · t0 · Already reviewed lesson (evidence: /x/result.md)
+L
+$U reg set ws-backend Group clientg >/dev/null
+check "lessons dry run writes and marks nothing" "$U lessons --dry-run | tee /tmp/l1 | grep -q '7 unreviewed, 4 after removing duplicates' && ! test -d ~/uhome/knowledge/proposals && ! grep -q 'proposed' ~/uhome/knowledge/inbox.md"
+check "lessons dedupes, groups and writes proposals" "$U lessons >/tmp/l2 && D=\$(ls -d ~/uhome/knowledge/proposals/*) && test -f \$D/project-lcapp.md && test -f \$D/group-clientg.md && ls \$D | grep -q '^pattern-pin-the-node-version' && test \$(grep -c 'linter' \$D/project-lcapp.md) -eq 1"
+check "ungrouped lesson seen in two projects is a draft pattern" "grep -q 'app, bare' ~/uhome/knowledge/proposals/*/pattern-pin-the-node-version*.md"
+check "client-group lessons stay in the group, never a global pattern" "! grep -rq 'invoices' ~/uhome/knowledge/proposals/*/pattern-* ~/uhome/knowledge/proposals/*/project-* && grep -q 'invoices' ~/uhome/knowledge/proposals/*/group-clientg.md && ! grep -q 'ws-backend' ~/uhome/knowledge/proposals/*/pattern-*"
+check "items are marked reviewed, old ones kept" "! grep -q '^- \[ \]' ~/uhome/knowledge/inbox.md && grep -c 'proposed' ~/uhome/knowledge/inbox.md | grep -qx 7"
+check "nothing is applied to project instructions or patterns" "test \"\$(cat $LC/CLAUDE.md)\" = '# lc' && test -z \"\$(ls ~/uhome/knowledge/patterns)\""
+check "second run has nothing to do"  "$U lessons | grep -q 'nothing unreviewed'"
+# report on a fixture ledger
+RH=$HOME/rephome; mkdir -p $RH/knowledge && : > $RH/registry.md
+{ echo '| Date | Time | Task ID | Project | Level | Model | Event | Outcome |'; echo '| --- | --- | --- | --- | --- | --- | --- | --- |'
+  echo '| 2026-05-04 | 10:00 | t-a | p1 | L1 | sonnet | dispatched | s1 |'; echo '| 2026-05-04 | 10:30 | t-a | p1 | L1 | - | finished | done |'
+  echo '| 2026-05-04 | 11:00 | t-b | p1 | L2 | sonnet | dispatched | s2 |'; echo '| 2026-05-04 | 12:00 | t-b | p1 | L2 | - | finished | needs-input |'
+  echo '| 2026-05-05 | 09:00 | t-c | p2 | L1 | sonnet | dispatched | s3 |'; echo '| 2026-05-05 | 09:50 | t-c | p2 | L1 | - | finished | done |'
+  echo '| 2026-05-05 | 10:00 | - | p2 | L1 | sonnet | queued | project busy: session x is still running (one session per project) |'
+  echo '| 2026-05-05 | 10:01 | - | p2 | L1 | sonnet | queued | project busy: session x is still running (one session per project) |'
+  echo '| 2026-05-05 | 10:02 | - | p2 | L1 | sonnet | queued | project busy: session y finished and has been idle 1 min |'
+  echo '| 2026-05-05 | 10:03 | - | p1 | L1 | sonnet | queued | daily cap: 6 of 6 |'
+  echo '| 2026-05-05 | 11:00 | t-c | p2 | L1 | - | followup | s3 (message, in place) |'; echo '| 2026-05-05 | 11:05 | t-c | p2 | L1 | - | replied | s3->s4 |'
+  echo '| 2026-05-05 | 11:10 | t-c | p2 | - | - | pushed | feature/x |'
+  echo '| 2026-05-05 | 11:11 | t-c | p2 | - | - | pr-conflict | feature/x |'; echo '| 2026-05-05 | 11:12 | t-b | p1 | - | - | pr-conflict | feature/y |'
+  echo '| 2026-04-01 | 10:00 | t-old | p1 | L3 | opus | dispatched | s0 |'; } > $RH/ledger.md
+printf '# Knowledge inbox\n\n' > $RH/knowledge/inbox.md; for i in 1 2 3 4 5 6 7 8 9 10 11; do echo "- [ ] 2026-05-0$((i%9+1)) · p1 · t$i · lesson $i" >> $RH/knowledge/inbox.md; done; echo "- [x] 2026-05-01 · p1 · t0 · done one" >> $RH/knowledge/inbox.md
+RP() { UNIGENT_HOME=$RH $U report "$@"; }
+check "report: tasks, levels and days"  "RP --since 2026-05-01 | tee /tmp/r1 | grep -q 'Tasks: 3 dispatched (L1 2, L2 1)' && grep -q 'Per day: 05-04 2, 05-05 1' /tmp/r1"
+check "report: outcomes and time to result" "grep -q 'Outcomes: done 2, needs-input 1' /tmp/r1 && grep -q 'Time to result (median): L1 40 min, L2 60 min' /tmp/r1"
+check "report: queue reasons, follow-ups, pushes, lessons" "grep -q 'Queued: 4 (project busy 3, daily cap 1)' /tmp/r1 && grep -q 'Follow-up rounds: 2 on 1 task' /tmp/r1 && grep -q 'Pushes: 1' /tmp/r1 && grep -q 'Unreviewed lessons: 11' /tmp/r1"
+check "report: suggestions from clear patterns" "grep -q 'queued because the project was busy' /tmp/r1 && grep -q '2 pull requests had conflicts' /tmp/r1 && grep -q '11 lessons wait' /tmp/r1"
+check "report: --since leaves older rows out" "! grep -q 'L3' /tmp/r1 && UNIGENT_HOME=$RH $U report | grep -q 'L3 1'"
+check "report holds counts only, no content" "! grep -qiE 'lesson [0-9]|feature/x|s3' /tmp/r1"
+check "report: no suggestion when nothing stands out" "printf '| Date | Time | Task ID | Project | Level | Model | Event | Outcome |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| 2026-05-04 | 10:00 | t-a | p1 | L1 | sonnet | dispatched | s1 |\n' > $RH/ledger.md; : > $RH/knowledge/inbox.md; RP | grep -q 'none, nothing stands out'"
+# short results
+check "result template asks for short fields" "$U template task-result | grep -q 'at most 2 sentences' && $U template task-result | grep -q 'at most 3 lines' && $U template task-result | grep -q 'real decisions'"
+check "brief and result ask the first-deploy question" "$U template task-brief | grep -q 'first deploy with no manual steps (caches, migrations, settings)' && $U template task-result | grep -q 'first deploy with no manual steps'"
+check "orchestrator has the 5-line report" "grep -q 'Changed:' $P/templates/orchestrator.md && grep -q 'Decide:' $P/templates/orchestrator.md"
+printf 'Status: needs input\nSummary: Two sentences. Here.\nEvidence: ran tests, 3 failed\nQuestion: Which one?\n- a: first\n- b: second\nOpen questions: pick\nNext step: wait\n' > /tmp/short-result.md
+check "pr body parser works with short fields" "python3 -I $P/scripts/pr.py body /tmp/short-result.md | grep -q 'Two sentences'"
+check "result parsers read the short fields" "python3 -I -c \"import sys; sys.path.insert(0,'$P/scripts/hooks'); import hook; t=open('/tmp/short-result.md').read(); assert hook.field(t,'Summary')=='Two sentences. Here.' and hook.is_result(t) and hook.outcome(t)=='needs-input'\""
+check "trial-report still runs with the new ledger rows" "$U trial-report | grep -q 'Plan-critic trial'"
+check "dispatch prompt asks for short results" "grep -q 'Summary at most 2 sentences' $P/scripts/dispatch.sh"
+
+unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
