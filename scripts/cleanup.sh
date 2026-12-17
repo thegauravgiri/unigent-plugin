@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # cleanup.sh [<project>] [--dry-run] [--auto]
 # Removes finished background sessions (done, stopped or failed) of registered projects, with their
-# worktrees, but only when nothing would be lost: the worktree's branch is merged into the main checkout's
-# HEAD and it has no uncommitted or untracked files. Unmerged work is listed and left alone, and so is the
+# worktrees, but only when nothing would be lost: the worktree's branch is merged into the project's base
+# branch (registry Base; unset = the remote's default branch): in origin/<base>, or in the local <base> when
+# there is no remote, and it has no uncommitted or untracked files. Unmerged work is listed and left alone, and so is the
 # project's current session while the registry says it is working or waiting for the owner.
 # Then, once a project has no unigent sessions left in the list, removes merged leftover worktrees (L3
 # helpers) and deletes fully merged task branches. Only unigent's own: sessions named <project>-…, and
@@ -48,10 +49,11 @@ recorded() { # recorded <repo> <branch>: 0 if a task folder named it in branch.t
   return 1
 }
 
-merged() { # merged <repo-main> <worktree-path>: 0 if the worktree's HEAD is in main's HEAD and it is clean
+# BASEREF (set per project below): the ref "merged" is measured against, origin/<base> or local <base>.
+merged() { # merged <repo-main> <worktree-path>: 0 if the worktree's HEAD is in BASEREF and it is clean
   local head; head=$(git -C "$2" rev-parse HEAD 2>/dev/null) || return 1
   [ -z "$(git -C "$2" status --porcelain --untracked-files=no 2>/dev/null)" ] || return 1
-  git -C "$1" merge-base --is-ancestor "$head" HEAD
+  git -C "$1" merge-base --is-ancestor "$head" "$BASEREF"
 }
 saved() { # saved <repo-main> <worktree-path>: merged, and no untracked files either
   merged "$1" "$2" && [ -z "$(git -C "$2" status --porcelain 2>/dev/null)" ]
@@ -101,6 +103,15 @@ for s in json.load(sys.stdin):
 reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
   [ -z "$ONLY" ] || [ "$ONLY" = "$NAME" ] || continue
   IS_GIT=0; git -C "$P" rev-parse --is-inside-work-tree >/dev/null 2>&1 && IS_GIT=1
+  BASE="" BASEREF=HEAD
+  if [ $IS_GIT = 1 ]; then
+    BASE=$(base_branch "$NAME" "$P")
+    if [ -n "$BASE" ]; then
+      git -C "$P" remote get-url origin >/dev/null 2>&1 && GIT_TERMINAL_PROMPT=0 git -C "$P" fetch -q origin "$BASE" >/dev/null 2>&1
+      BASEREF=$(base_ref "$P" "$BASE")
+      if [ -z "$BASEREF" ]; then BASEREF=HEAD; BASE=$(git -C "$P" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD); fi
+    fi
+  fi
 
   # 1. finished sessions
   sessions "$P" finished "$NAME" | while read -r ID SID SNAME; do
@@ -114,10 +125,10 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
     if [ $IS_GIT = 1 ]; then
       WHY=$(unsafe "$P" "$NAME" "$SNAME")
       if [ -n "$WHY" ]; then
-        say "$NAME: kept session $ID ($WHY): not merged into $(git -C "$P" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main) yet, or has uncommitted or untracked files"; continue
+        say "$NAME: kept session $ID ($WHY): not merged into $BASEREF yet, or has uncommitted or untracked files"; continue
       fi
     fi
-    if [ $DRY = 1 ]; then say "$NAME: would remove session $ID ($SNAME) and its merged worktree, if it has one"; continue; fi
+    if [ $DRY = 1 ]; then say "$NAME: would remove session $ID ($SNAME) and its worktree, if it has one (nothing unmerged into $BASEREF, no uncommitted files)"; continue; fi
     OUT=$(claude rm "$ID" 2>&1)
     if printf '%s' "$OUT" | grep -q '^removed'; then say "$NAME: removed session $ID ($SNAME)"; continue; fi
     WT=$(printf '%s' "$OUT" | sed -n 's/.*worktree is still at “\(.*\)”.*/\1/p' | head -1)
@@ -125,7 +136,7 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
     if [ -n "$WT" ] && [ -n "$DISCARD" ] && [ $IS_GIT = 1 ] && merged "$P" "$WT"; then
       claude rm "$ID" --discard-unpushed "$DISCARD" >/dev/null && say "$NAME: removed session $ID and its merged worktree"
     else
-      say "$NAME: kept session $ID (${WT:-no worktree}): not merged into $(git -C "$P" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main) yet, or has uncommitted changes"
+      say "$NAME: kept session $ID (${WT:-no worktree}): not merged into $BASEREF yet, or has uncommitted changes"
     fi
   done
 
@@ -141,10 +152,10 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
       recorded "$P" "$BR" || continue       # no task recorded this branch: not ours
       ours "$P" "$BR" "$MARK" || continue   # existed before onboarding: not ours
       if merged "$P" "$WT"; then
-        if [ $DRY = 1 ]; then say "$NAME: would remove merged worktree $(basename "$WT") and branch $BR"; continue; fi
-        git -C "$P" worktree remove --force "$WT" && git -C "$P" branch -D "$BR" >/dev/null && say "$NAME: removed merged worktree $(basename "$WT") and branch $BR"
+        if [ $DRY = 1 ]; then say "$NAME: would remove worktree $(basename "$WT") and branch $BR (merged into $BASEREF)"; continue; fi
+        git -C "$P" worktree remove --force "$WT" && git -C "$P" branch -D "$BR" >/dev/null && say "$NAME: removed worktree $(basename "$WT") and branch $BR (merged into $BASEREF)"
       else
-        say "$NAME: kept worktree $(basename "$WT") (branch $BR not merged)"
+        say "$NAME: kept worktree $(basename "$WT") (branch $BR not merged into $BASEREF, or has uncommitted changes)"
       fi
     done
     if [ $DRY = 0 ]; then git -C "$P" worktree prune; fi
@@ -156,9 +167,10 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
     [ -n "$BR" ] && git -C "$P" show-ref --verify --quiet "refs/heads/$BR" || continue
     recorded "$P" "$BR" || continue
     ours "$P" "$BR" "$MARK" || continue
-    if ! git -C "$P" worktree list --porcelain | grep -qxF "branch refs/heads/$BR" && git -C "$P" merge-base --is-ancestor "$BR" HEAD; then
-      if [ $DRY = 1 ]; then say "$NAME: would delete merged branch $BR"; continue; fi
-      git -C "$P" branch -d "$BR" >/dev/null && say "$NAME: deleted merged branch $BR"
+    if ! git -C "$P" worktree list --porcelain | grep -qxF "branch refs/heads/$BR" && git -C "$P" merge-base --is-ancestor "$BR" "$BASEREF"; then
+      if [ $DRY = 1 ]; then say "$NAME: would delete branch $BR (merged into $BASEREF)"; continue; fi
+      # -D, because -d judges against the checked-out branch, not the base; the check above is the safeguard
+      git -C "$P" branch -D "$BR" >/dev/null && say "$NAME: deleted branch $BR (merged into $BASEREF)"
     fi
   done
 done

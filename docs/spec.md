@@ -107,6 +107,8 @@ unigent/
 | Level | L0 to L3, chosen at dispatch |
 | Group | The client, community or personal group, or none |
 | Tool | claude (default) or antigravity |
+| Paused | When the session was paused on purpose, or `-` |
+| Base | The project's target ("base") branch: where task branches start and what they are merged into. `-` (unset) means the remote's default branch. Set with `unigent reg set <project> Base <branch>` |
 
 The registry holds no credentials, tokens or client data.
 
@@ -186,7 +188,8 @@ Steps 2 to 4 run through `scripts/dispatch.sh <project> <level> <brief>`. In ord
 - Background sessions need no open terminal and survive sleep.
 - A finished or waiting session left unattended for about an hour has its process stopped; the conversation stays on disk and replying resumes it. Ctrl+T pins a session so it keeps running.
 - A reboot stops running sessions. Those that had progressed within 48 hours show as failed, and attaching or replying restarts them. The registry must record this.
-- In a git repository, a background session moves into its own worktree before editing, then renames the branch Claude Code gave it (`worktree-<name>`) to `<type>/<slug>` (`fix`, `docs`, `chore`, otherwise `feature`; a numeric suffix if the name is taken; never a shared-branch name) and records it in `branch.txt` in the task folder. Cleanup deletes only branches recorded that way (and legacy `worktree-*` ones) that are merged and were created after onboarding; push defaults to the recorded branch.
+- **Base branch.** Each project has a base branch (registry `Base`; unset = the remote's default branch, today's behaviour). Dispatch fetches it and creates the task worktree itself from `origin/<base>` (the local `<base>` when there is no remote, with a warning; local commits on `<base>` that origin lacks stay in, with a warning), then starts the session in that worktree with `claude --bg --worktree <task-id>` (Claude Code's `worktree.baseRef` takes only `fresh` or `head`, not a branch). Cleanup counts a task branch as merged when it is in `origin/<base>` (local `<base>` with no remote), never against the main checkout's current branch, and its dry-run names the reason per item. Push prints the base as the pull-request target. Onboarding proposes a `dev`/`develop`-style branch when it exists on the remote and recent merge commits target it, and asks once; non-interactive onboarding keeps the default.
+- In a git repository, a background session works in its own worktree (created by dispatch, see above) before editing, then renames the branch Claude Code gave it (`worktree-<name>`) to `<type>/<slug>` (`fix`, `docs`, `chore`, otherwise `feature`; a numeric suffix if the name is taken; never a shared-branch name) and records it in `branch.txt` in the task folder. Cleanup deletes only branches recorded that way (and legacy `worktree-*` ones) that are merged and were created after onboarding; push defaults to the recorded branch.
 - `--bg` cannot be combined with `-p`.
 - Each session uses subscription quota independently.
 - Agent view is a research preview, so commands and shortcuts may change.

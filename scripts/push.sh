@@ -3,7 +3,8 @@
 # Pushes a task branch to the project's remote, only when the owner asked for it in so many words.
 # Default branch: the one named on the "Branch:" line of the project's latest result.md, else the task's recorded branch.txt.
 # Never forces, never pushes main/master/dev/develop/release/production branches, and refuses a branch with
-# no commits beyond what the remote already has. --dry-run lists what would go out and changes nothing.
+# no commits beyond what the remote already has. Prints the project's base branch (registry Base), the branch a
+# pull request or merge targets. --dry-run lists what would go out and changes nothing.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 PROJECT=${1:?usage: push.sh <project> [<branch>] [--dry-run]}; shift
@@ -32,18 +33,21 @@ esac
 REMOTE=$(git -C "$P" config "branch.$BRANCH.remote" 2>/dev/null || echo origin)
 git -C "$P" remote get-url "$REMOTE" >/dev/null 2>&1 || die "no remote '$REMOTE' in $P"
 
+TARGET=$(base_branch "$PROJECT" "$P")   # the base branch: what the commits below are measured against, and what a PR targets
 git -C "$P" fetch -q "$REMOTE" 2>/dev/null || echo "note: could not fetch $REMOTE; comparing with the last known state"
 if git -C "$P" show-ref --verify --quiet "refs/remotes/$REMOTE/$BRANCH"; then
   BASE="$REMOTE/$BRANCH"
   git -C "$P" merge-base --is-ancestor "$BASE" "$BRANCH" || die "$REMOTE/$BRANCH has commits that $BRANCH lacks; unigent never force-pushes. Pull or rebase first."
 else
-  DEF=$(git -C "$P" symbolic-ref -q --short "refs/remotes/$REMOTE/HEAD" 2>/dev/null || echo "$REMOTE/main")
+  DEF=$REMOTE/$TARGET   # a branch the remote does not have yet: what is new is what the base lacks
+  git -C "$P" show-ref --verify --quiet "refs/remotes/$DEF" || DEF=$(git -C "$P" symbolic-ref -q --short "refs/remotes/$REMOTE/HEAD" 2>/dev/null || echo "$DEF")
   BASE=$(git -C "$P" merge-base "$BRANCH" "$DEF" 2>/dev/null || echo "")
 fi
 COMMITS=$(git -C "$P" log --format='  %h %s' ${BASE:+"$BASE"..}"$BRANCH")
 [ -n "$COMMITS" ] || die "$BRANCH has nothing new for $REMOTE"
 echo "$PROJECT: $BRANCH -> $REMOTE ($(git -C "$P" remote get-url "$REMOTE" | sed -E 's#^[a-z]+://[^@/]*@#https://#'))"
 echo "$COMMITS"
+echo "base branch: ${TARGET:-unknown} (open the pull request against it)"
 if git -C "$P" log --format='%B' ${BASE:+"$BASE"..}"$BRANCH" | grep -qi '^co-authored-by:.*\(claude\|anthropic\)'; then
   die "a commit carries an AI co-author trailer; fix the commit before pushing"
 fi

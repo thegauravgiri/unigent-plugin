@@ -3,6 +3,7 @@
 
   reg.py get <project> [Column]       print one column (default: the whole row as Column=value lines)
   reg.py set <project> Column=value…  update columns; Updated is set to today automatically
+                                      (a single-word column also takes the pair form: set <project> Base dev)
   reg.py add <project> <path> [group] [tool] [status]
   reg.py rm <project>                 remove a project's row (offboarding; files are untouched)
   reg.py match <cwd>                  print the project whose Path contains cwd (longest match); exit 1 if none
@@ -12,6 +13,7 @@ Run with `python3 -I`. Writes are locked and atomic, so hooks and scripts can ca
 """
 import datetime
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -19,7 +21,7 @@ from paths import home, locked  # noqa: E402
 ROOT = home()
 REG = os.path.join(ROOT, "registry.md")
 LOCK = os.path.join(ROOT, ".registry.lock")
-COLS = ["Project", "Path", "Status", "Session", "Last task", "Updated", "Task ID", "Level", "Group", "Tool", "Paused"]
+COLS = ["Project", "Path", "Status", "Session", "Last task", "Updated", "Task ID", "Level", "Group", "Tool", "Paused", "Base"]
 STATUSES = {"dormant", "idle", "working", "needs-input", "failed", "stopped", "queued", "paused"}
 
 
@@ -80,10 +82,17 @@ def main(argv):
                     print(f"{c}={r[c]}")
         elif cmd == "set":
             r = find(rows, args[0]) or die(f"unknown project: {args[0]}")
-            for kv in args[1:]:
-                k, _, v = kv.partition("=")
+            rest, pairs = args[1:], []
+            while rest:
+                if "=" not in rest[0] and rest[0] in COLS and len(rest) > 1:   # `Base dev`
+                    pairs.append((rest[0], rest[1])); rest = rest[2:]
+                else:
+                    k, _, v = rest[0].partition("="); pairs.append((k, v)); rest = rest[1:]
+            for k, v in pairs:
                 if k not in COLS or k in ("Project",):
                     die(f"bad column: {k}")
+                if k == "Base" and v not in ("", "-") and not re.fullmatch(r"[A-Za-z0-9._/][A-Za-z0-9._/-]*", v):
+                    die(f"bad branch name for Base: {v}")
                 if k == "Status" and v not in STATUSES:
                     die(f"bad status: {v} (use {', '.join(sorted(STATUSES))})")
                 r[k] = clean(v)

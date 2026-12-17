@@ -170,17 +170,34 @@ NESTED=$(nested_repos "$PROJ_PATH")
 [ -z "$NESTED" ] || die "$PROJECT is a folder holding git repos ($(printf '%s' "$NESTED" | xargs -n1 basename | paste -sd, -)); a session would edit them in place with no branch or commit. Register each repo as its own project: unigent onboard --split $PROJECT"
 is_trusted "$PROJ_PATH" || die "$PROJECT is not trusted by Claude Code yet. The owner runs \`claude\` in $PROJ_PATH once and accepts the trust prompt."
 
-# Task branches start from the local default branch. When it holds commits origin lacks, say so: the work
-# includes them, and a deploy from origin's copy would not.
-DEFAULT=""
+# Task branches start from the project's base branch (registry Base; unset = the remote's default branch):
+# origin/<base> after a fetch, or the local <base> when there is no remote. START is that starting point.
+# Local commits on <base> that origin lacks stay in the task branch (today's behaviour), with a warning.
+DEFAULT="" BASE="" START=""
 if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  DEFAULT=$(default_branch "$PROJ_PATH")
-  if [ -n "$DEFAULT" ]; then
-    AHEAD=$(ahead_of_remote "$PROJ_PATH" "$DEFAULT")
-    if [ -n "$AHEAD" ]; then
-      set -- $AHEAD
-      echo "warning: local $DEFAULT is $1 commit$([ "$1" = 1 ] || echo s) ahead of $2 (not pushed). The task branch starts from local $DEFAULT and includes them; push before anything is deployed from $2."
+  BASE=$(base_branch "$PROJECT" "$PROJ_PATH")
+  if [ -n "$BASE" ]; then
+    HAS_ORIGIN=0; git -C "$PROJ_PATH" remote get-url origin >/dev/null 2>&1 && HAS_ORIGIN=1
+    if [ $HAS_ORIGIN = 1 ] && [ $DRY = 0 ]; then
+      GIT_TERMINAL_PROMPT=0 git -C "$PROJ_PATH" fetch -q origin "$BASE" >/dev/null 2>&1 || echo "warning: could not fetch origin $BASE; using the last known origin/$BASE"
     fi
+    LOCAL_OK=0; git -C "$PROJ_PATH" show-ref --verify --quiet "refs/heads/$BASE" && LOCAL_OK=1
+    if git -C "$PROJ_PATH" show-ref --verify --quiet "refs/remotes/origin/$BASE"; then
+      START=origin/$BASE
+      AHEAD=$(ahead_of_remote "$PROJ_PATH" "$BASE")
+      if [ -n "$AHEAD" ]; then
+        set -- $AHEAD
+        if git -C "$PROJ_PATH" merge-base --is-ancestor "$2" "$BASE"; then START=$BASE; fi
+        echo "warning: local $BASE is $1 commit$([ "$1" = 1 ] || echo s) ahead of $2 (not pushed). The task branch starts from $START$([ "$START" = "$BASE" ] && echo " and includes them" || echo "; local $BASE has diverged from $2 and its commits are not included"); push before anything is deployed from $2."
+      fi
+    elif [ $LOCAL_OK = 1 ]; then
+      START=$BASE
+      if [ $HAS_ORIGIN = 1 ]; then echo "warning: origin has no branch $BASE; the task branch starts from local $BASE."
+      else echo "warning: $PROJECT has no remote; the task branch starts from local $BASE."; fi
+    else
+      die "base branch '$BASE' of $PROJECT exists neither on origin nor locally. Fix it: unigent reg set $PROJECT Base <branch>"
+    fi
+    DEFAULT=$BASE
   fi
 fi
 
@@ -229,11 +246,16 @@ case $LEVEL in
 esac
 
 if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. Right after entering the worktree and before your first commit, rename its branch to a standard name with \`git branch -m <type>/<slug>\`: type is fix for bugs, docs for docs-only work, chore for maintenance or bootstrap, otherwise feature; slug is a short kebab-case summary of the goal; if that name already exists locally or on origin (check with \`git branch --list\` and \`git ls-remote --heads origin\`), add a suffix such as -2; never use main, master, dev, develop or a release name. Write the final branch name (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt and put it on the result's Branch: line. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
-  FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
-  if [ -n "$DEFAULT" ]; then
-    WORKSPACE="$WORKSPACE Base check, right after entering the worktree: run \`git merge-base --is-ancestor $DEFAULT HEAD\`. The task branch must contain the local $DEFAULT (which can be ahead of origin/$DEFAULT); if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base."
+  WS_RULES="Right after entering the worktree and before your first commit, rename its branch to a standard name with \`git branch -m <type>/<slug>\`: type is fix for bugs, docs for docs-only work, chore for maintenance or bootstrap, otherwise feature; slug is a short kebab-case summary of the goal; if that name already exists locally or on origin (check with \`git branch --list\` and \`git ls-remote --heads origin\`), add a suffix such as -2; never use main, master, dev, develop or a release name. Write the final branch name (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt and put it on the result's Branch: line. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
+  if [ $RESUME = 0 ] && [ -n "$START" ]; then
+    WORKSPACE="This folder is a git repository. Unigent already created this task's worktree from $START (base branch $BASE) and started this session in it: do not enter or create another. Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. $WS_RULES Base check, right after starting: run \`git merge-base --is-ancestor $START HEAD\`. The task branch must contain $START; if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base. Pull requests and merges target $BASE."
+  else
+    WORKSPACE="This folder is a git repository. Before your first edit, enter a worktree for this task (EnterWorktree). Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. $WS_RULES"
+    if [ -n "$START" ]; then
+      WORKSPACE="$WORKSPACE Base check, right after entering the worktree: run \`git merge-base --is-ancestor $START HEAD\`. The task branch must contain $START; if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base."
+    fi
   fi
+  FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
 else
   WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."
   FILES_AT="the task folder"
@@ -279,11 +301,21 @@ NAME="$PROJECT-$TASK_ID-$LEVEL"
 session_args "$LEVEL"   # sets SESSION_ARGS (settings, subagent limits); shared with reply.sh
 ARGS=(--bg --model "$MODEL" --effort "$EFFORT" --name "$NAME" "${SESSION_ARGS[@]}")
 if [ $RESUME = 1 ]; then ARGS=(--resume "$SID" "${ARGS[@]}"); fi
+# A fresh task in a git repo gets its worktree from us, cut from START, so it starts on the project's base branch
+# (Claude Code's worktree.baseRef takes only fresh or head). `--worktree <name>` then reopens that worktree.
+# Claude Code names a worktree's branch worktree-<name>; the session renames it to <type>/<slug> as before.
+WT_NEW=""
+if [ $RESUME = 0 ] && [ -n "$START" ]; then
+  WT_TOP=$(git -C "$PROJ_PATH" rev-parse --show-toplevel)
+  WT_PATH=$WT_TOP/.claude/worktrees/$TASK_ID; WT_BRANCH=worktree-$TASK_ID
+  ARGS+=(--worktree "$TASK_ID")
+fi
 
 if [ $DRY = 1 ]; then
   echo "DRY RUN: checks passed (mode $MODE, $N running)."
   if [ -n "${LIVE_NAME:-}" ]; then echo "live session $SHORT ($LIVE_NAME): would print a follow-up to send in place (exit 3)"; exit 0; fi
   echo "task folder: $TASK_DIR ($BRIEF_NAME)"
+  [ -z "$WT_NEW$START" ] || [ $RESUME = 1 ] || echo "worktree: would create $WT_PATH on branch $WT_BRANCH from $START (base $BASE)"
   printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
   echo "watchdog: $BUDGET min"
   exit 0
@@ -309,7 +341,19 @@ if [ -n "$LAST_HANDOFF" ]; then cp "$LAST_HANDOFF" "$TASK_DIR/context/last-hando
 if [ "$GROUP" != "-" ] && [ -d "$UNIGENT/groups/$GROUP/notes" ]; then cp -R "$UNIGENT/groups/$GROUP/notes" "$TASK_DIR/context/group-notes"; fi
 
 if [ "${STOP_FIRST:-0}" = 1 ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
-OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; if [ $RESUME = 0 ]; then rm -rf "$TASK_DIR"; fi; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"; die "claude --bg failed"; }
+drop_worktree() { # undo our own worktree when the launch fails: it holds no commits yet
+  [ -z "$WT_NEW" ] || { git -C "$WT_TOP" worktree remove --force "$WT_PATH" >/dev/null 2>&1; git -C "$WT_TOP" branch -D "$WT_BRANCH" >/dev/null 2>&1; } || true
+}
+if [ $RESUME = 0 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
+  if git -C "$WT_TOP" show-ref --verify --quiet "refs/heads/$WT_BRANCH"; then
+    git -C "$WT_TOP" worktree add -q "$WT_PATH" "$WT_BRANCH" 2>&1 || { rm -rf "$TASK_DIR"; die "could not create the worktree $WT_PATH"; }
+  else
+    git -C "$WT_TOP" worktree add -q --no-track -b "$WT_BRANCH" "$WT_PATH" "$START" 2>&1 || { rm -rf "$TASK_DIR"; die "could not create the worktree $WT_PATH from $START"; }
+  fi
+  WT_NEW=1
+fi
+if [ -n "$START" ] && [ $RESUME = 0 ]; then printf '%s\n' "$WT_PATH" > "$TASK_DIR/worktree.txt"; fi
+OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; drop_worktree; if [ $RESUME = 0 ]; then rm -rf "$TASK_DIR"; fi; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"; die "claude --bg failed"; }
 SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
 [ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }
 

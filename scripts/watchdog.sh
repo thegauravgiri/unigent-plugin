@@ -30,11 +30,34 @@ else:
     print("unknown")' "$1"
 }
 
+# A session that wrote its result and then sat idle (its process alive, so it still looks like it waits) is
+# finished, not waiting. Once result.md says done and has been quiet for a grace period, record it: the project
+# goes idle, the ledger gets its "finished" row if the Stop hook never wrote one, and the watchdog ends, so
+# nothing keeps the project "working" or its slot for hours. A "needs input" result is a real wait: left alone.
+GRACE=${UNIGENT_WATCHDOG_GRACE:-120}
+finished_quietly() {
+  local tid home r age
+  [ "$(reg get "$PROJECT" Session)" = "$SID" ] || return 1
+  tid=$(reg get "$PROJECT" "Task ID"); [ "$tid" != "-" ] || return 1
+  pyx -I "$CODE/scripts/hooks/hook.py" sync "$PROJECT" 2>/dev/null || true   # collect result.md from the worktree
+  home=$(pyx -I "$CODE/scripts/hooks/hook.py" home "$PROJECT" 2>/dev/null) || return 1
+  r="$home/result.md"; [ -f "$r" ] || return 1
+  sed -n 's/^Status:[[:space:]]*//p' "$r" | head -1 | tr '[:upper:]' '[:lower:]' | grep -q '^done' || return 1
+  age=$(pyx -c 'import os,sys,time;print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$r") || return 1
+  [ "$age" -ge "$GRACE" ]
+}
+mark_finished() {
+  local tid; tid=$(reg get "$PROJECT" "Task ID")
+  grep -q "| $tid | $PROJECT | .* | finished |" "$UNIGENT/ledger.md" 2>/dev/null || \
+    ledger "$tid" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" finished "done"
+  case "$(reg get "$PROJECT" Status)" in working|needs-input) reg set "$PROJECT" Status=idle ;; esac
+}
+
 while :; do
   superseded && exit 0
   case "$(raw_state "$SID")" in
     working) [ "$(date +%s)" -ge "$DEADLINE" ] && break; sleep "$INTERVAL" ;;
-    blocked) sleep "$INTERVAL" ;;
+    blocked) if finished_quietly; then mark_finished; exit 0; fi; sleep "$INTERVAL" ;;
     *) exit 0 ;;   # finished, stopped or gone
   esac
 done

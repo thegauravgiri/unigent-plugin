@@ -55,7 +55,9 @@ for s in json.load(sys.stdin):
 # the caps. The orchestrator can itself run in the background, in the unigent home, and the owner has sessions
 # of their own: neither takes a slot. A process waiting on a prompt counts as blocked, whatever its state says.
 task_sessions() {
-  local paused; paused=$(reg list | awk -F'\t' '$3 == "paused" {print $4}')   # a paused session takes no slot, even if it still shows
+  # A paused session takes no slot, even if it still shows. Neither does one the registry calls idle (its result is
+  # in; it only lingers, idle, until cleanup): it would otherwise hold a slot for hours.
+  local paused; paused=$(reg list | awk -F'\t' '$3 == "paused" || $3 == "idle" {print $4}')
   agents_json | pyx -I -c '
 import json, os, re, sys
 home = os.path.realpath(sys.argv[1])
@@ -172,6 +174,33 @@ default_branch() {
   done
   b=$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
   [ "$b" = HEAD ] || echo "$b"
+}
+
+# base_branch <project> <repo>: the project's target ("base") branch, the one task branches start from and are
+# merged into: the registry's Base column, or when that is unset ("-") the remote's default branch (today's behaviour).
+base_branch() {
+  local b; b=$(reg get "$1" Base 2>/dev/null || true)
+  if [ -n "$b" ] && [ "$b" != "-" ]; then echo "$b"; else default_branch "$2"; fi
+}
+
+# base_ref <repo> <base>: what "merged" is measured against: origin/<base> when the remote has it, else the
+# local <base> (a repo with no remote), else nothing.
+base_ref() {
+  if git -C "$1" show-ref --verify --quiet "refs/remotes/origin/$2"; then echo "origin/$2"
+  elif git -C "$1" show-ref --verify --quiet "refs/heads/$2"; then echo "$2"; fi
+}
+
+# detect_base <repo>: prints "<branch> <reason>" when a dev/develop-style branch exists on the remote and recent
+# merge commits (last 180 days, first-parent) target it, so it is worth proposing over the remote's default
+# branch. Prints nothing otherwise. Reads local remote-tracking refs only; no network.
+detect_base() {
+  local def c n
+  def=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true); def=${def#origin/}
+  for c in develop dev development; do
+    [ "$c" != "$def" ] && git -C "$1" show-ref --verify --quiet "refs/remotes/origin/$c" || continue
+    n=$(git -C "$1" rev-list --merges --first-parent --since=180.days --count "origin/$c" 2>/dev/null || echo 0)
+    if [ "${n:-0}" -gt 0 ]; then echo "$c $n recent merge commit$([ "$n" = 1 ] || echo s) on origin/$c (remote default: ${def:-unknown})"; return 0; fi
+  done
 }
 
 # ahead_of_remote <repo> <branch>: "<count> <remote branch>" when the local branch has commits its upstream

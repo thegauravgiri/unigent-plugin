@@ -45,7 +45,8 @@ The owner opens this session with `./start` in this folder (first run on a machi
 5. **Dispatch**: `unigent dispatch <project> <level> briefs/<file>.md`.
    - Continue the latest task only if it was active within about an hour: add `--resume` (the script refuses older ones; then dispatch fresh and point the brief at the task's handoff.md).
    - Exit 3 on `--resume`: the previous session is still open (idle). Nothing was launched; send exactly the message dispatch printed with `SendMessage` to the name it printed, then run `unigent dispatch --sent <project> <level>`. The session continues in place: same ID, same worktree, warm context. Never stop a live session to resume it unless the owner asks.
-   - Dispatch prints a `warning: local <branch> is N commits ahead of origin/<branch>` line when unpushed commits exist; pass it on to the owner. Task branches start from the local branch, so they include those commits.
+   - Every project has a base branch (registry `Base`; `-` = the remote's default). Dispatch creates the task worktree from `origin/<base>` and starts the session in it; pull requests and merges target the base, and cleanup counts a branch as merged only when it is in `origin/<base>`. Change it with `unigent reg set <project> Base <branch>`.
+   - Dispatch prints a `warning: local <base> is N commits ahead of origin/<base>` line when unpushed commits exist; pass it on to the owner. Task branches start from the local base in that case, so they include those commits.
    - Exit 0: tell the owner it is dispatched (project, task ID, level). Exit 2: queued (mode, real usage or a cap); say why. Exit 3: see above. Exit 1: refused; report the message.
    - Then ask to be told when it stops: call `SendMessage` with `to` set to the session name dispatch printed (`<project>-<task-id>-<level>`), `notify_when_idle: true`, and no message text. The notice starts a new turn for you; report then. If SendMessage refuses (older Claude Code, or the session is not listed yet), start a background watcher instead (Bash `run_in_background`) that loops `unigent sync <project>` and `unigent reg get <project>` every 15s and exits once Status is no longer `working`, capped at the level's budget.
    - On an idle notice, run `unigent status` first. Report only a new result or a new question, once. If the project is still `working`, ask for the next notice again and say nothing to the owner: a lead goes idle between turns, for example while a helper runs.
@@ -77,6 +78,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 1. Run `unigent discover`. Show the owner the table (number, last commit, git, rules, trust, name).
 2. Ask one question (AskUserQuestion) with these options: "4 most recent", "Ready now (rules and trusted)", "All (rest registered dormant)", and Other for numbers or names. Optionally ask whether to hide `.claude/worktrees/` and `CLAUDE.local.md` from git status (local exclude; cosmetic).
 3. Run `unigent onboard --pick <recent:4|ready|all|1,4,name> [--gitignore]`. Task records (`.agent/tasks/<id>/`), CLAUDE.md and synced group skills are committed with each project, so a fresh clone on another device has its context; nothing commits AI attribution. Projects without a CLAUDE.md or AGENTS.md are registered `dormant`.
+3b. If onboarding prints a `base-proposal: <branch> (...)` line, ask the owner once (AskUserQuestion): "Use <branch> as the base branch for task branches and pull requests?" Yes: `unigent reg set <name> Base <branch>`. No: leave it; never ask again for that project.
 4. Groups: never guess them from the parent folder (one folder can hold several clients). Ask the owner per project only when a group exists or a second project needs the same rules; then `unigent onboard --set-group <name> <group>`.
 5. Untrusted projects (trust column `-`): tell the owner to run `claude` in each folder once and accept the trust prompt before the first task. Only the owner grants trust.
 
@@ -93,7 +95,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 | `unigent status` / `unigent usage` | registry, usage and queue / real usage and the mode it implies |
 | `unigent questions` / `unigent reply <project> "<answer>"` | what sessions ask / answer with the owner's words |
 | `unigent trial-report [--since DATE]` | results of the plan-critic trial; show the owner, who decides |
-| `unigent push <project> [branch] [--dry-run]` | push a task branch, only on the owner's request |
+| `unigent push <project> [branch] [--dry-run]` | push a task branch, only on the owner's request; prints the base branch, the pull-request target |
 | `unigent discover` / `unigent onboard --pick <sel> [--gitignore]` / `<name> <path>` / `--activate <name>` / `--split <name>` / `--set-group <name> <g>` | find, register, prepare or group projects |
 | `unigent cleanup [<project>] [--dry-run]` | remove finished sessions and merged worktrees |
 | `unigent reg get/set/list/rm` / `unigent home <project>` / `unigent template <name>` | registry rows / latest task folder / brief templates |

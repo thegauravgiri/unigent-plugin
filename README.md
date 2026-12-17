@@ -58,6 +58,7 @@ Each result can carry a "lesson candidate". These collect in an inbox you review
 - Credential-shaped strings (GitHub, OpenAI-style, Slack, AWS and Google keys, JWTs, private keys, `password=`/`token=` values) are masked before anything is written to logs, the registry or the lessons inbox.
 
 ### Hygiene
+- Each project has a **base branch**: task branches start from it and "merged" means merged into it. By default it is the remote's default branch; if your team merges into `dev` or `develop`, onboarding proposes that (it asks once, only when the branch exists on the remote and recent merges target it), or set it any time: `unigent reg set <project> Base develop`. Pull requests target the base; cleanup deletes a task branch only once it is in `origin/<base>`.
 - Finished sessions, merged worktrees and merged task branches are cleaned up automatically, but only unigent's own. Never your sessions, never unmerged work. Task branches get standard names (`feature/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`); each task records its branch name, and cleanup only touches branches a task recorded (plus old `worktree-*` ones), never one that merely looks similar.
 - Transcripts are archived to your private home folder; per-project turn logs are kept for you, not fed back into prompts.
 - No AI co-author trailers on commits, ever.
@@ -115,6 +116,6 @@ bin/unigent dev-mode off               # back to the published GitHub version
 
 To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `unigent dev-mode status` shows which copy is active.
 
-Tests: `tests/e2e.sh` runs more than 100 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both.
+Tests: `tests/e2e.sh` runs more than 100 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both. It refuses to start when `HOME` is your real home or the unigent home lies outside `HOME` (`tests/home-guard.sh`).
 
 Design and rationale: `docs/spec.md`. How helpers are used and why: `docs/workflows.md`. Measuring whether the plan critic pays off: `docs/trial.md` and `unigent trial-report`.

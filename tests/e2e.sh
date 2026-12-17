@@ -2,10 +2,12 @@
 # End-to-end checks for the unigent plugin with a stub `claude` CLI: setup, discover, onboard, dispatch
 # (caps, trust, dormant, L3, usage guard), hooks, git guard, replies, push and cleanup.
 # It writes to $HOME (git config, ~/.claude.json, a test home), so run it in a container or a throwaway HOME:
-#   docker run --rm -v "$PWD":/plugin:ro debian:stable-slim bash -c \
+#   docker run --rm -v "$PWD":/plugin:ro -e UNIGENT_TEST_ALLOW_HOME=1 debian:stable-slim bash -c \
 #     'apt-get update -qq && apt-get install -y -qq git python3 >/dev/null && bash /plugin/tests/e2e.sh'
 #   env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh        # macOS or Linux
 set -u
+# Never run against a real home: fail before anything is written (see tests/home-guard.sh).
+bash "$(dirname "$0")/home-guard.sh" || { echo "e2e: refusing to run" >&2; exit 2; }
 export UNIGENT_NOTIFY=off   # tests never send real desktop notifications
 P=${UNIGENT_PLUGIN:-$(cd "$(dirname "$0")/.." && pwd)}; U="$P/bin/unigent"; pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
@@ -427,5 +429,96 @@ check "orchestrator rules explain pause and questions" "grep -q 'unigent pause' 
 check "help lists pause"                             "$U help | grep -q 'unigent pause'"
 check "no desktop notification was sent by the suite" "test ! -s $HOME/stub/notify.log"
 check "notify.py sends nothing with UNIGENT_NOTIFY=off, and does without it" "python3 -I $P/scripts/notify.py t m && test ! -s $HOME/stub/notify.log && UNIGENT_NOTIFY= python3 -I $P/scripts/notify.py t m; test -s $HOME/stub/notify.log || test \$(uname) = Linux"
+# ---- base branch (Base column): default, non-default base, upgrade, no remote, real-home guard, watchdog ----
+rm -f ~/stub/agents.json ~/stub/agents-all.json
+printf '# brief\nGoal: base test\nHelper: none\nLive change: no\n' > ~/uhome/briefs/b.md
+BR=~/dev/based-remote.git; BA=~/dev/based; BC=~/dev/based-other
+git init -q --bare $BR
+git clone -q $BR $BA 2>/dev/null
+( cd $BA && echo "# based" > CLAUDE.md && git add -A && git commit -qm init && git branch -M main && git push -q -u origin main \
+  && git remote set-head origin main >/dev/null && git checkout -q -b dev && echo d1 > d.txt && git add -A && git commit -qm d1 \
+  && git checkout -q -b feat-x && echo f > f.txt && git add -A && git commit -qm feat && git checkout -q dev && git merge -q --no-ff -m "Merge feat-x into dev" feat-x \
+  && git push -q -u origin dev && git checkout -q main && git branch -q -D feat-x )
+python3 - <<'PY'
+import json,os
+h=os.path.expanduser("~"); f=f"{h}/.claude.json"; d=json.load(open(f))
+for n in ("based","solo"): d["projects"][f"{h}/dev/{n}"]={"hasTrustDialogAccepted":True}
+json.dump(d,open(f,"w"))
+PY
+check "onboard (non-interactive) keeps the default and proposes dev" "UNIGENT_NONINTERACTIVE=1 $U onboard based $BA > /tmp/o 2>&1 </dev/null; grep -q 'base-proposal: dev' /tmp/o && test \"\$($U reg get based Base)\" = -"
+check "base default: dispatch starts from origin/main" "$U dispatch based L0 ~/uhome/briefs/b.md --dry-run | grep -q 'from origin/main (base main)'"
+check "reg set <p> Base <branch> (pair form)"        "$U reg set based Base dev && test \"\$($U reg get based Base)\" = dev"
+check "reg set Base rejects a bad name"              "! $U reg set based 'Base=-x y'"
+# somebody else pushes to dev after the clone: dispatch must fetch and start from that tip
+git clone -q $BR $BC 2>/dev/null; ( cd $BC && git checkout -q dev && echo d2 > d2.txt && git add -A && git commit -qm d2 && git push -q origin dev ); DEVTIP=$(git -C $BC rev-parse HEAD)
+wt_on_dev() { # dispatch a task for `based`, then: its worktree exists and sits on origin/dev's new tip
+  local id; id=$($U reg get based "Task ID"); local wt=$BA/.claude/worktrees/$id
+  test -d "$wt" && test "$(git -C $wt rev-parse HEAD)" = "$DEVTIP"
+}
+check "dispatch creates the worktree from origin/dev" "$U dispatch based L0 ~/uhome/briefs/b.md > /tmp/dp 2>&1; wt_on_dev && grep -qx -- '--worktree' ~/stub/bg-args && grep -q 'worktree from origin/dev (base branch dev)' ~/stub/bg-args && test -f \$($U home based)/worktree.txt"
+BTASK=$($U reg get based "Task ID"); BWT=$BA/.claude/worktrees/$BTASK
+check "task worktree branch is worktree-<id>, stale local dev untouched" "test \"\$(git -C $BWT rev-parse --abbrev-ref HEAD)\" = worktree-$BTASK && test \"\$(git -C $BA rev-parse dev)\" != $DEVTIP"
+# negative test: the previous release (no Base support) does not put the worktree on dev
+OLD=$HOME/oldplugin; mkdir -p $OLD; OLDOK=0
+if git -C $P archive b086d89 2>/dev/null | tar -x -C $OLD 2>/dev/null; then OLDOK=1; fi
+if [ $OLDOK = 1 ]; then
+  rm -rf ~/uhome-old; cp -R ~/uhome ~/uhome-old; $U reg set based Status=idle Session=- "Task ID=-" >/dev/null
+  git -C $BA worktree remove --force $BWT; git -C $BA branch -q -D worktree-$BTASK
+  check "negative: the old code does not start the worktree on origin/dev" "! (UNIGENT_HOME=\$HOME/uhome-old bash $OLD/bin/unigent dispatch based L0 ~/uhome/briefs/b.md --slug old >/dev/null 2>&1; id=\$(UNIGENT_HOME=\$HOME/uhome-old python3 -I $OLD/scripts/reg.py get based 'Task ID'); test -d $BA/.claude/worktrees/\$id && test \"\$(git -C $BA/.claude/worktrees/\$id rev-parse HEAD)\" = $DEVTIP)"
+  $U dispatch based L0 ~/uhome/briefs/b.md --slug again >/dev/null 2>&1
+  BTASK=$($U reg get based "Task ID"); BWT=$BA/.claude/worktrees/$BTASK
+fi
+# cleanup judges "merged" against origin/<base>, not the checked-out branch
+( cd $BWT && echo work > w.txt && git add -A && git commit -qm "task work" && git branch -m feature/base-demo ); BTB=feature/base-demo
+echo "$BTB" > $($U home based)/branch.txt
+check "push --dry-run names the base branch"         "$U push based $BTB --dry-run | grep -q 'base branch: dev' && $U push based $BTB --dry-run | grep -q 'task work'"
+check "cleanup keeps work not in origin/dev (dry-run says why)" "$U cleanup based --dry-run > /tmp/c; grep -q \"kept worktree $BTASK.*not merged into origin/dev\" /tmp/c && test -d $BWT"
+( cd $BA && git merge -q --no-ff -m "into main only" $BTB )
+check "merged into main but not dev -> still kept"   "$U cleanup based > /tmp/c; grep -q 'not merged into origin/dev' /tmp/c && test -d $BWT && git -C $BA show-ref --verify --quiet refs/heads/$BTB"
+git -C $BA reset -q --hard origin/main
+git -C $BA push -q origin $BTB:dev
+check "merged into origin/dev -> dry-run reports it" "$U cleanup based --dry-run > /tmp/c; grep -q 'would remove worktree $BTASK and branch $BTB (merged into origin/dev)' /tmp/c && test -d $BWT"
+check "merged into origin/dev -> removed"            "$U cleanup based > /tmp/c; grep -q 'merged into origin/dev' /tmp/c && ! test -d $BWT && ! git -C $BA show-ref --verify --quiet refs/heads/$BTB"
+$U reg set based Status=idle Session=- "Task ID=-" >/dev/null
+# upgrade: a registry written before the Base column still works and gains the column on its next write
+mkdir -p ~/oldhome && cat > ~/oldhome/registry.md <<'OLD'
+# Registry
+
+| Project | Path | Status | Session | Last task | Updated | Task ID | Level | Group | Tool | Paused |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| legacy | /somewhere/legacy | idle | - | - | 2026-01-01 | - | - | - | claude | - |
+OLD
+check "upgrade: an old registry reads Base as unset"  "UNIGENT_HOME=\$HOME/oldhome $U reg get legacy Base | grep -qx -- -"
+check "upgrade: first write adds the column, keeps rows" "UNIGENT_HOME=\$HOME/oldhome $U reg set legacy Base develop && grep -q '| Paused | Base |' ~/oldhome/registry.md && grep -q '| legacy | /somewhere/legacy | idle |.*| develop |' ~/oldhome/registry.md"
+# no remote: the worktree starts from the local base, with a warning
+mkdir ~/dev/solo && (cd ~/dev/solo && git init -q && echo "# solo" > CLAUDE.md && git add -A && git commit -qm init)
+UNIGENT_NONINTERACTIVE=1 $U onboard solo ~/dev/solo > /tmp/o 2>&1 </dev/null
+check "no dev-style branch on the remote -> no proposal" "grep -q 'registered solo' /tmp/o && ! grep -q base-proposal /tmp/o"
+check "no remote: base falls back to local with a warning" "$U dispatch solo L0 ~/uhome/briefs/b.md > /tmp/dp 2>&1; grep -q 'has no remote; the task branch starts from local main' /tmp/dp && test -d ~/dev/solo/.claude/worktrees/\$($U reg get solo 'Task ID')"
+$U reg set solo Status=idle Session=- "Task ID=-" >/dev/null
+check "a missing base branch is refused with the fix"  "$U reg set solo Base nope && ! $U dispatch solo L0 ~/uhome/briefs/b.md --dry-run > /tmp/dp 2>&1; grep -q 'unigent reg set solo Base' /tmp/dp; $U reg set solo Base -"
+# real-home guard
+GUARD="bash $P/tests/home-guard.sh"
+check "guard passes in a throwaway HOME"              "$GUARD"
+check "guard fails when HOME is the real home"        "! UNIGENT_TEST_REAL_HOME=\$HOME $GUARD 2>/tmp/g; grep -q 'real home' /tmp/g"
+check "guard fails when the unigent home is outside HOME" "! UNIGENT_HOME=/usr $GUARD 2>/tmp/g; grep -q 'outside HOME' /tmp/g"
+check "guard allows the real-home override"           "UNIGENT_TEST_ALLOW_HOME=1 UNIGENT_TEST_REAL_HOME=\$HOME $GUARD"
+check "e2e.sh refuses to run in the real home"        "! env -i HOME=\$HOME UNIGENT_TEST_REAL_HOME=\$HOME PATH=\$PATH bash $P/tests/e2e.sh > /tmp/g 2>&1; grep -q refusing /tmp/g"
+check "the suite's own unigent home is inside HOME"   "python3 -I -c 'import os,sys;h=os.path.realpath(open(os.path.expanduser(\"~/.config/unigent/home\")).read().strip());r=os.path.realpath(os.path.expanduser(\"~\"));sys.exit(0 if h.startswith(r+os.sep) else 1)'"
+# watchdog: a finished session left idle is marked finished within its interval, and frees its slot
+WID=wwww0001; WTASK=20260101-0000-wd
+$U reg set app Status=working Session=$WID "Task ID=$WTASK" Level=L0 >/dev/null; WH=$($U home app)
+mkdir -p $WH; printf 'Status: done\nSummary: x\n' > $WH/result.md; touch -t 202601010000 $WH/result.md
+agents "$(sess $WID working idle app-$WTASK-L0 $APP 4242)"
+UNIGENT_WATCHDOG_INTERVAL=1 UNIGENT_WATCHDOG_GRACE=1 nohup bash $P/scripts/watchdog.sh app $WID 30 >/dev/null 2>&1 & WD=$!
+check "watchdog marks a finished idle session idle"   "sleep 4; ! kill -0 $WD 2>/dev/null && test \"\$($U reg get app Status)\" = idle && grep -q '| $WTASK | app | L0 | - | finished | done |' ~/uhome/ledger.md"
+$U reg set app Status=working Session=$WID >/dev/null; printf 'Status: needs input\nSummary: x\n' > $WH/result.md; touch -t 202601010000 $WH/result.md
+UNIGENT_WATCHDOG_INTERVAL=1 UNIGENT_WATCHDOG_GRACE=1 nohup bash $P/scripts/watchdog.sh app $WID 30 >/dev/null 2>&1 & WD=$!
+check "negative: a session that needs input is left waiting" "sleep 4; kill -0 $WD 2>/dev/null && test \"\$($U reg get app Status)\" = working"; kill $WD 2>/dev/null
+$U reg set app Status=idle >/dev/null; agents "$(sess $WID blocked idle app-$WTASK-L0 $APP 4242)"
+check "an idle-registered finished session holds no slot" "$U dispatch app L0 ~/uhome/briefs/b.md --dry-run | grep -q 'checks passed'"
+$U reg set app Status=working >/dev/null
+check "negative: the same session blocks while registered working" "$U dispatch app L0 ~/uhome/briefs/b.md --dry-run | grep -q 'project busy'"
+rm -f ~/stub/agents.json; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
