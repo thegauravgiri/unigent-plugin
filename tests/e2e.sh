@@ -522,5 +522,66 @@ check "an idle-registered finished session holds no slot" "$U dispatch app L0 ~/
 $U reg set app Status=working >/dev/null
 check "negative: the same session blocks while registered working" "$U dispatch app L0 ~/uhome/briefs/b.md --dry-run | grep -q 'project busy'"
 rm -f ~/stub/agents.json; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
+# ---- unigent pr: stub gh/az/glab on PATH, one bare repo behind every fake host (git push goes to its pushurl) ----
+export GIT_SSH_COMMAND=false GIT_TERMINAL_PROMPT=0   # fake hosts never touch the network: a fetch fails at once, with a note
+PRB=~/dev/pr-remote.git; PRA=~/dev/prp; SD=$HOME/prstub; mkdir -p $SD; : > $SD/calls
+for N in gh az glab; do cat > $SD/$N <<'S'
+#!/usr/bin/env bash
+N=$(basename "$0"); D=$HOME/prstub; echo "$N $*" >> $D/calls
+st=$(cat $D/state 2>/dev/null || echo ok)
+case $N:$st in
+  gh:ok) J='[{"number":7,"url":"https://h.example/o/r/pull/7","mergeable":"MERGEABLE"}]' ;;
+  gh:conflict) J='[{"number":7,"url":"https://h.example/o/r/pull/7","mergeable":"CONFLICTING"}]' ;;
+  az:ok) J='[{"pullRequestId":12,"url":"https://api.example/pr/12","mergeStatus":"succeeded"}]' ;;
+  az:conflict) J='[{"pullRequestId":12,"url":"https://api.example/pr/12","mergeStatus":"conflicts"}]' ;;
+  glab:ok) J='[{"iid":3,"web_url":"https://h.example/o/r/-/merge_requests/3","detailed_merge_status":"mergeable","has_conflicts":false}]' ;;
+  glab:conflict) J='[{"iid":3,"web_url":"https://h.example/o/r/-/merge_requests/3","detailed_merge_status":"conflict","has_conflicts":true}]' ;;
+esac
+case "$*" in
+  *" list"*) cat $D/$N.list 2>/dev/null || echo '[]' ;;
+  *" create"*) echo "$J" > $D/$N.list; while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" $D/body.md; [ "$1" = --description ] && printf '%s\n' "$2" > $D/body.md; shift; done; echo "https://h.example/o/r/new" ;;
+esac
+S
+chmod +x $SD/$N; done
+git init -q --bare $PRB; git clone -q $PRB $PRA 2>/dev/null
+( cd $PRA && echo "# prp" > CLAUDE.md && echo base > c.txt && git add -A && git commit -qm init && git branch -M main && git push -q -u origin main \
+  && git checkout -q -b dev && git push -q -u origin dev && git checkout -q -b feature/pr-demo && echo mine > c.txt && echo n > n.txt && git add -A && git commit -qm "demo change" && git checkout -q main )
+python3 - <<'PY'
+import json,os
+h=os.path.expanduser("~"); f=f"{h}/.claude.json"; d=json.load(open(f)); d["projects"][f"{h}/dev/prp"]={"hasTrustDialogAccepted":True}
+json.dump(d,open(f,"w"))
+PY
+UNIGENT_NONINTERACTIVE=1 $U onboard prp $PRA >/dev/null 2>&1 </dev/null; $U reg set prp Base dev >/dev/null
+PTID=20260301-0000-prdemo; PTH=$PRA/.git/unigent/tasks/$PTID; mkdir -p $PTH; $U reg set prp "Task ID=$PTID" Status=idle >/dev/null
+printf 'Status: done\nSummary: Add the demo feature. It also tidies one file.\nEvidence: 12 checks passed\nFiles changed: n.txt\nBranch: feature/pr-demo\nNext step: review\n' > $PTH/result.md
+printf 'Goal: x\nDeploy (live changes only): run the migration, then restart the worker\n' > $PTH/handoff.md
+git -C $PRA config remote.origin.pushurl $PRB
+prurl() { git -C $PRA remote set-url origin "$1"; : > $SD/calls; rm -f $SD/*.list $SD/state; }
+withcli() { PATH=$SD:$PATH "$@"; }
+check "pr: no registry Base -> target is the remote default (negative contrast)" "$U reg set prp Base - >/dev/null; prurl git@github.acme.invalid:o/r.git; withcli $U pr prp feature/pr-demo --dry-run | grep -q 'pull request into main'; $U reg set prp Base dev >/dev/null"
+check "pr --dry-run: branch, remote, target, title, commits; nothing done" "prurl git@github.acme.invalid:o/r.git; withcli $U pr prp feature/pr-demo --dry-run > /tmp/pr; grep -q 'feature/pr-demo -> origin' /tmp/pr && grep -q 'pull request into dev' /tmp/pr && grep -q '^title: Add the demo feature\$' /tmp/pr && grep -q 'demo change' /tmp/pr && grep -q 'dry run' /tmp/pr && test ! -s $SD/calls && ! git -C $PRB show-ref --verify --quiet refs/heads/feature/pr-demo"
+check "pr: GitHub Enterprise -> gh pr create against Base, clean"    "prurl git@github.acme.invalid:o/r.git; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'gh pr create --head feature/pr-demo --base dev --title Add the demo feature --body-file' $SD/calls && grep -q 'pull request #7: https://h.example/o/r/pull/7' /tmp/pr && grep -q 'merges cleanly into dev' /tmp/pr && git -C $PRB show-ref --verify --quiet refs/heads/feature/pr-demo"
+check "pr: github.com is recognised as GitHub"                       "python3 -I $P/scripts/pr.py host git@github.com:acme/app.git b dev | grep -q '^kind=github'"
+check "pr: the description carries summary, evidence, live-change steps, no added attribution" "grep -q '## Summary' $SD/body.md && grep -q '12 checks passed' $SD/body.md && grep -q 'run the migration' $SD/body.md && ! grep -qi 'generated\|co-authored' $SD/body.md"
+check "pr: --title and --body-file are used as given"                "prurl git@github.acme.invalid:o/r.git; echo 'my words' > $SD/my.md; withcli $U pr prp --title 'My title' --body-file $SD/my.md > /tmp/pr 2>&1; grep -q 'title: My title' /tmp/pr && grep -q -- '--title My title --body-file $SD/my.md' $SD/calls"
+check "pr: Azure DevOps (ssh remote) -> az repos pr create against Base" "prurl git@ssh.dev.azure.com:v3/org/proj/repo; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'az repos pr create --source-branch feature/pr-demo --target-branch dev --title' $SD/calls && grep -q 'pull request #12: https://dev.azure.com/org/proj/_git/repo/pullrequest/12' /tmp/pr && grep -q 'merges cleanly' /tmp/pr"
+check "pr: *.visualstudio.com is recognised as Azure DevOps"          "python3 -I $P/scripts/pr.py host https://acme.visualstudio.com/proj/_git/repo b dev | grep -q 'kind=azure'"
+check "pr: GitLab -> glab mr create against Base"                    "prurl git@gitlab.acme.invalid:grp/app.git; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'glab mr create --source-branch feature/pr-demo --target-branch dev --title' $SD/calls && grep -q 'pull request #3: https://h.example/o/r/-/merge_requests/3' /tmp/pr && grep -q 'merges cleanly' /tmp/pr"
+check "pr: unknown host -> push only, prints where to open one"      "prurl git@git.acme.invalid:o/r.git; git -C $PRB branch -q -D feature/pr-demo; git -C $PRA update-ref -d refs/remotes/origin/feature/pr-demo; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'unknown git host: pushed only' /tmp/pr && grep -q 'https://git.acme.invalid/o/r' /tmp/pr && test ! -s $SD/calls && git -C $PRB show-ref --verify --quiet refs/heads/feature/pr-demo"
+if command -v glab >/dev/null 2>&1; then ok "pr: missing CLI (skipped: glab is installed here)"; else
+check "pr: missing CLI -> push only and the web link to the merge request page" "prurl git@gitlab.acme.invalid:grp/app.git; $U pr prp > /tmp/pr 2>&1; grep -q 'glab is not installed: pushed only' /tmp/pr && grep -q 'https://gitlab.acme.invalid/grp/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature/pr-demo&merge_request%5Btarget_branch%5D=dev' /tmp/pr"
+fi
+check "pr: an open PR is reported, not duplicated"                   "prurl git@github.acme.invalid:o/r.git; withcli $U pr prp > /dev/null 2>&1; : > $SD/calls; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'already exists; not opening another' /tmp/pr && grep -q 'pull request #7' /tmp/pr && ! grep -q 'pr create' $SD/calls"
+# a conflict: dev changed c.txt too, after the branch was cut
+git clone -q $PRB ~/dev/pr-other 2>/dev/null; ( cd ~/dev/pr-other && git checkout -q dev && echo theirs > c.txt && git add -A && git commit -qm "dev edit" && git push -q origin dev )
+git -C $PRA fetch -q $PRB dev:refs/remotes/origin/dev
+check "pr: a conflict names the conflicting files"                   "prurl git@github.acme.invalid:o/r.git; echo conflict > $SD/state; withcli $U pr prp > /tmp/pr 2>&1; grep -q 'CONFLICTS with dev' /tmp/pr && grep -q '^  c.txt\$' /tmp/pr && ! grep -q '^  n.txt' /tmp/pr && test -z \"\$(git -C $PRA worktree list | grep unigent-pr)\""
+for B in main dev develop release/1.0 production; do git -C $PRA branch -q -f $B origin/main 2>/dev/null || true; done
+check "pr: refuses shared branches (main, dev)"                      "! withcli $U pr prp main --dry-run && ! withcli $U pr prp dev --dry-run && ! withcli $U pr prp release/1.0 --dry-run"
+check "pr: refuses when the remote branch has commits the local lacks (no force)" "git clone -q $PRB ~/dev/pr-other2 2>/dev/null; ( cd ~/dev/pr-other2 && git checkout -q feature/pr-demo && echo r > r.txt && git add -A && git commit -qm remote-only && git push -q origin feature/pr-demo ); git -C $PRA fetch -q $PRB feature/pr-demo:refs/remotes/origin/feature/pr-demo; ! withcli $U pr prp feature/pr-demo > /tmp/pr 2>&1; grep -q 'never force-pushes' /tmp/pr"
+OLD2=$HOME/oldplugin2; mkdir -p $OLD2; git -C $P archive b086d89 2>/dev/null | tar -x -C $OLD2 2>/dev/null
+check "negative: the release before this feature has no pr command"  "test -d $OLD2/bin && ! bash $OLD2/bin/unigent pr prp --dry-run"
+check "pr: nothing is ever pushed to a shared branch"                "! git -C $PRB show-ref --verify --quiet refs/heads/feature/x; test \"\$(git -C $PRB rev-parse main)\" = \"\$(git -C $PRA rev-parse origin/main)\""
+unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

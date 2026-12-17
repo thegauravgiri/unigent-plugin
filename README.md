@@ -85,6 +85,7 @@ Talk to the orchestrator in plain words ("fix the failing login test in api", "p
 | `/unigent:task <request>` | route a request to a project session |
 | `/unigent:questions` / `/unigent:reply <project> <answer>` | see and answer what sessions ask |
 | `/unigent:push <project> [branch]` | push a task branch after showing what goes out |
+| `/unigent:pr <project> [branch]` | push a task branch and open a pull request into the project's Base (GitHub, Azure DevOps or GitLab, chosen from the remote URL; with no CLI it pushes and prints the link) |
 | `/unigent:onboard [selection]` | find and register projects |
 | `/unigent:cleanup [project]` | clean up finished sessions and merged worktrees now |
 | `/unigent:mode [green\|amber\|red\|freeze]` / `/unigent:queue` | usage mode and queued work |

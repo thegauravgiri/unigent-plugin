@@ -13,18 +13,7 @@ for a in "$@"; do case "$a" in --dry-run) DRY=1 ;; *) BRANCH=$a ;; esac; done
 P=$(reg get "$PROJECT" Path) || die "unknown project: $PROJECT"
 git -C "$P" rev-parse --git-dir >/dev/null 2>&1 || die "$PROJECT is not a git repository"
 
-if [ -z "$BRANCH" ]; then
-  H=$(pyx -I "$CODE/scripts/hooks/hook.py" home "$PROJECT" 2>/dev/null || true)
-  [ -f "$H/result.md" ] || die "no result.md for $PROJECT; name the branch: push.sh $PROJECT <branch>"
-  for cand in $(grep -m1 -i '^Branch:' "$H/result.md" | tr -c 'A-Za-z0-9/._-' ' '); do
-    if git -C "$P" show-ref --verify --quiet "refs/heads/$cand"; then BRANCH=$cand; break; fi
-  done
-  if [ -z "$BRANCH" ] && [ -f "$H/branch.txt" ]; then   # the recorded branch, when result.md does not name one
-    cand=$(head -1 "$H/branch.txt" | tr -d '\r ')
-    git -C "$P" show-ref --verify --quiet "refs/heads/$cand" && BRANCH=$cand
-  fi
-  [ -n "$BRANCH" ] || die "could not read a local branch from $H/result.md; name it: push.sh $PROJECT <branch>"
-fi
+[ -n "$BRANCH" ] || BRANCH=$(task_branch "$PROJECT" "$P")
 git -C "$P" show-ref --verify --quiet "refs/heads/$BRANCH" || die "no local branch $BRANCH in $P"
 case "$BRANCH" in
   main|master|dev|develop|development|production|prod|staging|release|release/*|hotfix/main)

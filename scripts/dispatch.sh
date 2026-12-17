@@ -255,6 +255,9 @@ if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       WORKSPACE="$WORKSPACE Base check, right after entering the worktree: run \`git merge-base --is-ancestor $START HEAD\`. The task branch must contain $START; if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base."
     fi
   fi
+  if [ -n "$BASE" ] && [ $LEVEL != L0 ]; then   # keeps the later pull request mergeable: merge, never rebase shared history
+    WORKSPACE="$WORKSPACE Before writing the result, fetch and merge origin/$BASE into the task branch (a merge, no rebase of shared history; skip it only when the repository has no remote), resolve any conflicts, rerun the checks, and say in the result that you did."
+  fi
   FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
 else
   WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."

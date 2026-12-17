@@ -203,6 +203,23 @@ detect_base() {
   done
 }
 
+# task_branch <project> <repo>: the project's latest task branch: the local branch the latest result.md names on its
+# "Branch:" line, else the task's recorded branch.txt. Dies, saying how to name one, when neither is a local branch.
+task_branch() {
+  local H cand br=""
+  H=$(pyx -I "$CODE/scripts/hooks/hook.py" home "$1" 2>/dev/null || true)
+  [ -f "$H/result.md" ] || die "no result.md for $1; name the branch: unigent <push|pr> $1 <branch>"
+  for cand in $(grep -m1 -i '^Branch:' "$H/result.md" | tr -c 'A-Za-z0-9/._-' ' '); do
+    if git -C "$2" show-ref --verify --quiet "refs/heads/$cand"; then br=$cand; break; fi
+  done
+  if [ -z "$br" ] && [ -f "$H/branch.txt" ]; then   # the recorded branch, when result.md does not name one
+    cand=$(head -1 "$H/branch.txt" | tr -d '\r ')
+    git -C "$2" show-ref --verify --quiet "refs/heads/$cand" && br=$cand
+  fi
+  [ -n "$br" ] || die "could not read a local branch from $H/result.md; name it: unigent <push|pr> $1 <branch>"
+  echo "$br"
+}
+
 # ahead_of_remote <repo> <branch>: "<count> <remote branch>" when the local branch has commits its upstream
 # (or origin/<branch>) lacks; nothing otherwise.
 ahead_of_remote() {
