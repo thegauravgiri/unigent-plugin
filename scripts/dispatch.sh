@@ -336,6 +336,25 @@ if [ ${#ATTACH_NAMES[@]} -gt 0 ]; then
   ATTACH_RULE="
 Attached files, copied to $TASK_DIR/context/ for this task (look at them before you start): $(printf '%s, ' "${ATTACH_NAMES[@]}" | sed 's/, $//')."
 fi
+# Per-project setup and test baseline (opt-in: no config means no change to the prompt). Dispatch runs the setup
+# commands itself in a worktree it creates; for a worktree the session makes, the session is told to run them.
+PROJ_RULE="" START_SHA="" HAS_TEST=0 N_SETUP=0 N_STEPS=0
+[ -z "$START" ] || START_SHA=$(git -C "$PROJ_PATH" rev-parse --verify -q "$START^{commit}" || true)
+if [ $RESUME = 0 ]; then
+  PCFG=$(pyx -I "$CODE/scripts/projcfg.py" show "$PROJECT" 2>/dev/null || true)
+  N_SETUP=$(printf '%s\n' "$PCFG" | grep -c '^setup:' || true)
+  case $PCFG in *"changed since you confirmed"*|*"is missing"*) echo "note: $(printf '%s\n' "$PCFG" | sed -n 's/^source: none (\(.*\))$/\1/p')" ;; esac
+  N_STEPS=$(printf '%s\n' "$PCFG" | grep -cE '^(setup|copy):' || true)
+  printf '%s\n' "$PCFG" | grep -q '^test:' && HAS_TEST=1
+  if [ "$N_SETUP" -gt 0 ] && [ -z "$START" ]; then
+    PROJ_RULE="
+Worktree setup: unigent did not create your worktree, so right after entering it run these commands from its root, in order, and note any failure in the result (keep the output short): $(pyx -I "$CODE/scripts/projcfg.py" setup-commands "$PROJECT" | paste -sd';' - | sed 's/;/; /g')."
+  fi
+  if [ $HAS_TEST = 1 ] && [ "$LEVEL" != L0 ]; then
+    PROJ_RULE="$PROJ_RULE
+Test baseline: this project has a configured test command. Do not compare test failures with the base branch by hand. Before your first edit run \`unigent baseline record $PROJECT${START_SHA:+ --commit $START_SHA}\` (it does nothing when that base commit already has a baseline, and refuses when worktree setup failed). After your changes run \`unigent baseline diff $PROJECT${START_SHA:+ --commit $START_SHA}\` and put only its new failures in the result's Evidence; known failures are not yours to fix. If it says it cannot tell new from known failures (plain runner or no baseline), compare the last lines it prints."
+  fi
+fi
 PROMPT="You are the lead session for task $TASK_ID in project $PROJECT, at escalation level $LEVEL.
 Task folder (brief and context): $TASK_DIR
 1. Read $TASK_DIR/$BRIEF_NAME and this project's CLAUDE.md before anything else. Reviewed patterns (and group notes, if any) are in $TASK_DIR/context/; read the ones the brief names.$LAST_RULE
@@ -347,7 +366,7 @@ Task folder (brief and context): $TASK_DIR
 6b. Nobody watches this session's terminal, so never use AskUserQuestion. When you need the owner (a decision, missing access, an ambiguity), save your work and task files, then end your turn with the task result with 'Status: needs input' and a 'Question:' block: the question, then one line per option as '- <label>: <what it means>'. The owner's answer arrives as your next message, beginning 'Reply from the owner'.
 7. Put any reusable lesson on the 'Lesson candidate:' line; do not edit files under $UNIGENT yourself.
 8. Commit messages carry no AI attribution: no Co-Authored-By trailer and no generated-by footer.
-No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY.$ATTACH_RULE"
+No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY.$ATTACH_RULE$PROJ_RULE"
 
 # Subagent limits: none at L0/L1, one at L2, three at L3 (and role files have no Agent tool, so depth stays 1).
 NAME="$PROJECT-$TASK_ID-$LEVEL"
@@ -370,6 +389,8 @@ if [ $DRY = 1 ]; then
   echo "task folder: $TASK_DIR ($BRIEF_NAME)"
   [ ${#ATTACH_NAMES[@]} -eq 0 ] || echo "attachments: $(printf '%s ' "${ATTACH_NAMES[@]}")"
   [ -z "$REUSE_OLD" ] || echo "reuse: would stop finished session $REUSE_OLD (idle $REUSE_MIN min) and start the new task"
+  if [ "$N_STEPS" -gt 0 ] && [ -n "$START" ]; then echo "setup: would run $N_STEPS step(s) in the new worktree (limit ${UNIGENT_SETUP_TIMEOUT:-240} s in total)"; fi
+  [ "$HAS_TEST" = 0 ] || [ "$LEVEL" = L0 ] || echo "baseline: test command configured; the prompt tells the session to record and diff (base commit ${START_SHA:-unknown})"
   [ -z "$WT_NEW$START" ] || [ $RESUME = 1 ] || echo "worktree: would create $WT_PATH on branch $WT_BRANCH from $START (base $BASE)"
   printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
   echo "watchdog: $BUDGET min"
@@ -413,6 +434,22 @@ if [ $RESUME = 0 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
   WT_NEW=1
 fi
 if [ -n "$START" ] && [ $RESUME = 0 ]; then printf '%s\n' "$WT_PATH" > "$TASK_DIR/worktree.txt"; fi
+# Worktree setup (only for a worktree dispatch just made, and only when the owner configured it). Bounded by a total
+# time limit, logged to the task folder; a failure is reported to the session in its prompt, never fatal.
+if [ $RESUME = 0 ] && [ -n "$START" ] && [ -d "$WT_PATH" ] && [ "$N_STEPS" -gt 0 ]; then
+  SETUP_OUT=$(pyx -I "$CODE/scripts/projcfg.py" run-setup "$PROJECT" "$WT_PATH" "$TASK_DIR/setup.log" "$(git -C "$WT_PATH" rev-parse --absolute-git-dir)/unigent-setup-status" 2>&1 || true)
+  if [ -n "$SETUP_OUT" ]; then
+    echo "$SETUP_OUT"
+    case $SETUP_OUT in
+      "setup: ok"*) PROMPT="$PROMPT
+Worktree setup already ran in your worktree (log: $TASK_DIR/setup.log); do not repeat it." ;;
+      *) PROMPT="$PROMPT
+Worktree setup did not finish. Unigent ran the project's setup commands in your worktree before you started. $SETUP_OUT
+Fix it or work around it, and say so in the result. While it is unfinished, baseline recording is refused."
+         ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" setup-failed "$(printf '%s' "$SETUP_OUT" | sed 's/^setup: \([a-z]*\).*/\1/')" ;;
+    esac
+  fi
+fi
 OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; drop_worktree; if [ $RESUME = 0 ]; then rm -rf "$TASK_DIR"; fi; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"; die "claude --bg failed"; }
 SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
 [ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }

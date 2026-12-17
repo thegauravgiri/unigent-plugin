@@ -53,6 +53,14 @@ Role subagents ship with the plugin: `unigent:researcher` (read-only, sourced br
 - **Multi-repo folders are handled.** A folder holding `backend/` and `frontend/` as separate repos becomes two projects that share the folder's `CLAUDE.md`. Cross-repo features run as one task per repo, the second briefed with the first one's handoff.
 - **Groups** for shared rules across projects of the same client, with skills synced into each project. Nothing crosses client groups without your approval.
 
+### Worktree setup and test baselines (opt-in per project)
+A fresh task worktree has no installed dependencies, so sessions used to rediscover setup, and re-check "the same N failures as the base branch" by hand. Onboarding now proposes both, from what the repo shows (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` -> install; `composer.lock` -> `composer install`; `uv.lock`, `poetry.lock`, `requirements.txt` -> environment sync, with a note about editable installs that point at the main checkout; the test runner: pytest, vitest, jest, phpunit, pest, `go test`). Nothing is saved until you confirm: `unigent onboard --setup <project> --apply` (edit with `--setup-cmd '<cmd>'`, `--test-cmd '<cmd>'`, `--runner <name>`).
+- **Where it is stored:** your private home (`projects/<project>/project.conf`, the default), or `--store project` for `.unigent/project.conf` in the repo, shared with teammates. The repo file is only used while it still matches the exact content you confirmed (a hash is kept in your home), so a later commit cannot change what runs on your machine unnoticed.
+- **Dispatch** runs the setup commands in each new task worktree before the session starts: 240 s in total (`UNIGENT_SETUP_TIMEOUT`), output logged to the task folder's `setup.log` with secrets masked. A failure or timeout is told to the session in its prompt, never fatal.
+- **Placeholder config:** Claude Code's own [`.worktreeinclude`](https://code.claude.com/docs/en/worktrees.md) file copies git-ignored files into new worktrees; use it for placeholder test config. Unigent also supports `copy: <relative file>` lines, but never copies `.env*`, keys or credentials unless you add `copy-secrets: yes` to the home config for that project (a warning is logged).
+- **Baseline:** the first task on a base commit records which tests already fail there (`unigent baseline record`, cached by commit under `baselines/<project>/`); the session then runs `unigent baseline diff` and reports only new failures. Runners with failing-id extractors: pytest, vitest/jest, phpunit/pest, go; anything else falls back to the exit code plus the last lines.
+- No config means no change: projects keep working exactly as before.
+
 ### Knowledge that accumulates, under review
 Each result can carry a "lesson candidate". These collect in an inbox you review weekly; only what you promote becomes a pattern that later briefs hand to sessions. Agents never write to shared knowledge themselves.
 

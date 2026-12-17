@@ -13,6 +13,8 @@ case "$cmd" in
     exec bash "$S/$cmd.sh" "$@" ;;
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
   reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;
+  project)    exec $UNIGENT_PY -I "$S/projcfg.py" "$@" ;;
+  baseline)   exec $UNIGENT_PY -I "$S/projcfg.py" baseline "$@" ;;
   questions)  exec $UNIGENT_PY -I "$S/questions.py" "$@" ;;
   trial-report) exec $UNIGENT_PY -I "$S/trial_report.py" "$@" ;;
   home)       exec $UNIGENT_PY -I "$S/hooks/hook.py" home "$@" ;;
@@ -37,6 +39,8 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent usage [--json]                 5-hour and weekly usage, and the mode it implies
   unigent trial-report [--since DATE]    plan-critic trial: metrics and the keep/drop rule
   unigent reg get|set|list|rm ...        registry rows
+  unigent project show|detect|write ...  worktree setup commands and test command of a project (onboard --setup sets them)
+  unigent baseline record|diff|status [project] [--commit SHA]   known test failures of a base commit
   unigent home <project>                 folder of the project's latest task
   unigent template <name>                print a brief or result template
   unigent setup [home] [--roots <dir>]   one-time setup;  unigent start [--new]  open the orchestrator

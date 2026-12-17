@@ -9,6 +9,9 @@
 # Registers projects after the owner has confirmed them. Projects stay outside unigent.
 #   A project with a CLAUDE.md or AGENTS.md is registered idle (ready). One without, or with --dormant, is
 #   registered dormant: known by name, prepared on first use with --activate.
+# --setup <project> [--store home|project] [--setup-cmd C]... [--test-cmd C] [--apply]: proposes the worktree setup and test
+#   commands the repo shows (lockfiles, test runner). Without --apply it only prints; on a terminal it asks. --apply saves it:
+#   in the home (default) or, with --store project, in .unigent/project.conf for teammates (pinned by hash).
 # --pick takes the numbers or names from scripts/discover.py, comma-separated, or: recent:<n>, ready (has rules
 #   and is trusted), all.
 # Task records (.agent/tasks/<id>/) are committed with the work, so .agent/ is not ignored. Optional
@@ -79,6 +82,25 @@ propose_base() { # propose_base <name> <path> <chosen>: set Base from --base, or
   fi
 }
 
+propose_setup() { # propose_setup <name> <store> <apply 0|1> <test-cmd> [--setup C]...: show what the repo suggests, save on confirmation
+  local name=$1 store=$2 apply=$3 tcmd=$4 p cur ans; shift 4
+  p=$(reg get "$name" Path)
+  git -C "$p" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "  $name is not a git repository: no worktree setup to propose"; return 0; }
+  echo "  proposed worktree setup for $name (what the repo shows):"
+  if [ $# -gt 0 ] || [ -n "$tcmd" ]; then
+    { while [ $# -gt 0 ]; do [ "$1" != --setup ] || printf 'setup: %s\n' "$2"; shift 2; done; [ -z "$tcmd" ] || printf 'test: %s\n' "$tcmd"; } | sed 's/^/    /'
+  fi
+  pyx -I "$CODE/scripts/projcfg.py" detect "$p" | sed 's/^/    /'
+  cur=$(pyx -I "$CODE/scripts/projcfg.py" show "$name" 2>/dev/null | sed -n '1p')
+  [ "$apply" = 1 ] || { [ -t 0 ] && [ "${UNIGENT_NONINTERACTIVE:-0}" != 1 ] && { printf '  Save this to the %s? [y/N] ' "$store"; read -r ans || ans=n; case "$ans" in [yY]*) apply=1 ;; esac; }; }
+  if [ "$apply" = 1 ]; then
+    local targs=(); [ -z "$tcmd" ] || targs=(--test "$tcmd")
+    pyx -I "$CODE/scripts/projcfg.py" write "$name" --store "$store" "$@" ${targs[@]+"${targs[@]}"} | sed 's/^/  /'
+  else
+    echo "  nothing saved ($cur). To accept as shown: unigent onboard --setup $name --apply   (edit with --setup-cmd '<cmd>' / --test-cmd '<cmd>'; share with the team: --store project)"
+  fi
+}
+
 register() { # register <name> <path> <group> <tool> <gi> <dormant> [<base>]
   local name=$1 p=$2 group=$3 tool=$4 gi=$5 dormant=$6 base=${7:-} status=idle
   [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "project name '$name': lowercase letters, digits and dashes"
@@ -96,6 +118,7 @@ register() { # register <name> <path> <group> <tool> <gi> <dormant> [<base>]
   fi
   echo "registered $name ($status) -> $p"
   propose_base "$name" "$p" "$base"
+  if [ "$status" = idle ]; then propose_setup "$name" home 0 ""; fi
   is_trusted "$p" || echo "  not trusted yet: run \`claude\` in $p once and accept the trust prompt before its first task"
   if [ "$status" = idle ]; then wire_group "$name"; fi
 }
@@ -141,6 +164,23 @@ case "${1:-}" in
     reg set "$NAME" Status=idle
     wire_group "$NAME"
     echo "activated $NAME"
+    exit 0 ;;
+
+  --setup)
+    NAME=${2:?usage: onboard.sh --setup <project> [--store home|project] [--setup-cmd C]... [--test-cmd C] [--apply]}; shift 2
+    STORE=home APPLY=0 TEST_CMD="" RUNNER="" SC=()
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --store) STORE=${2:?--store takes home or project}; shift 2 ;;
+        --setup-cmd) SC+=(--setup "${2:?--setup-cmd needs a command}"); shift 2 ;;
+        --test-cmd) TEST_CMD=${2:?--test-cmd needs a command}; shift 2 ;;
+        --runner) RUNNER=${2:?--runner needs a name}; shift 2 ;;
+        --apply) APPLY=1; shift ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
+    [ -z "$RUNNER" ] || SC+=(--runner "$RUNNER")
+    propose_setup "$NAME" "$STORE" "$APPLY" "$TEST_CMD" ${SC[@]+"${SC[@]}"}
     exit 0 ;;
 
   --pick)
