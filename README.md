@@ -61,6 +61,21 @@ A fresh task worktree has no installed dependencies, so sessions used to redisco
 - **Baseline:** the first task on a base commit records which tests already fail there (`unigent baseline record`, cached by commit under `baselines/<project>/`); the session then runs `unigent baseline diff` and reports only new failures. Runners with failing-id extractors: pytest, vitest/jest, phpunit/pest, go; anything else falls back to the exit code plus the last lines.
 - No config means no change: projects keep working exactly as before.
 
+### Merged work, live changes, lessons and your usage
+
+- **Live changes:** a task whose brief says `Live change: yes` stays listed by `unigent status` as "merged, not confirmed" after its branch is merged, with the build run for the merge commit when the host shows one (GitHub Actions through `gh`, Azure Pipelines through `az`, GitLab CI through `glab`; otherwise "unknown"). Check the app as the task's `handoff.md` says, then `unigent confirm <task> [note]`.
+- **After-merge hook:** put an executable `hooks/after-merge` in your home and it runs once when unigent sees a task's branch merged, with five arguments: task id, project, branch, pull request id (`-` if none), result.md path. None ships. Neutral example, a note in a file you keep:
+
+  ```bash
+  #!/usr/bin/env bash
+  # $1 task, $2 project, $3 branch, $4 pull request id, $5 result.md
+  echo "$(date +%F) merged $2 $1 ($3, PR $4)" >> "$HOME/merged-notes.txt"
+  ```
+
+  Creating a tracker item works the same way: call your tracker's CLI or API from the script. Keep tokens in environment variables, not in the script.
+- **Lessons:** `unigent lessons` dedupes `knowledge/inbox.md`, groups it by project and group and writes draft proposals under `knowledge/proposals/`. It applies nothing; lessons from a group's projects stay in the group.
+- **Report:** `unigent report [--since DATE]` shows counts and times from the ledger and inbox only, with plain suggestions when a pattern is clear.
+
 ### Knowledge that accumulates, under review
 Each result can carry a "lesson candidate". These collect in an inbox you review weekly; only what you promote becomes a pattern that later briefs hand to sessions. Agents never write to shared knowledge themselves.
 

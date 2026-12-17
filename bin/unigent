@@ -16,6 +16,9 @@ case "$cmd" in
   project)    exec $UNIGENT_PY -I "$S/projcfg.py" "$@" ;;
   baseline)   exec $UNIGENT_PY -I "$S/projcfg.py" baseline "$@" ;;
   questions)  exec $UNIGENT_PY -I "$S/questions.py" "$@" ;;
+  confirm)    exec $UNIGENT_PY -I "$S/livechg.py" confirm "$@" ;;
+  lessons)    exec $UNIGENT_PY -I "$S/lessons.py" "$@" ;;
+  report)     exec $UNIGENT_PY -I "$S/report.py" "$@" ;;
   trial-report) exec $UNIGENT_PY -I "$S/trial_report.py" "$@" ;;
   home)       exec $UNIGENT_PY -I "$S/hooks/hook.py" home "$@" ;;
   sync)       exec $UNIGENT_PY -I "$S/hooks/hook.py" sync "$@" ;;
@@ -37,6 +40,9 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F]   push and open a pull request into Base
   unigent onboard ... | discover | cleanup [project] [--dry-run]
   unigent usage [--json]                 5-hour and weekly usage, and the mode it implies
+  unigent confirm <task> [note]          confirm that a merged live change works on the live system
+  unigent lessons [--dry-run]            review knowledge/inbox.md: dedupe, group, write draft proposals (applies nothing)
+  unigent report [--since DATE]          your usage from the ledger and inbox: counts, times, suggestions
   unigent trial-report [--since DATE]    plan-critic trial: metrics and the keep/drop rule
   unigent reg get|set|list|rm ...        registry rows
   unigent project show|detect|write ...  worktree setup commands and test command of a project (onboard --setup sets them)

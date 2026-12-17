@@ -752,6 +752,114 @@ check "extract vitest"  "test \"\$($U project extract vitest /tmp/x2)\" = 'src/a
 check "extract phpunit/pest" "$U project extract pest /tmp/x3 | grep -q 'Foo::testBar' && $U project extract pest /tmp/x3 | grep -q 'it works'"
 check "extract go: test ids, and a package only when no test failed in it" "test \"\$($U project extract go /tmp/x4 | paste -sd, -)\" = 'TestA,package pkg/b'"
 check "the plugin repo's own tests are unaffected by an empty home config" "$U project show app | grep -q 'source: home'"
+# ---- Phase 3: live changes, after-merge hook, lessons, report, short results ----
+LC=~/dev/lcapp; mkdir -p $LC && ( cd $LC && git init -q && echo "# lc" > CLAUDE.md && git add -A && git commit -qm init )
+check "onboard lcapp"                 "$U onboard lcapp $LC"
+LCT=$(git -C $LC rev-parse --git-common-dir); LCT=$(cd $LC && cd $LCT && pwd -P)/unigent/tasks
+mktask() { # mktask <id> <live yes|no> <branch>
+  mkdir -p $LCT/$1 && printf 'Project: lcapp\nLive change: %s\n' "$2" > $LCT/$1/brief.md
+  printf 'Status: done\nSummary: ok\n' > $LCT/$1/result.md; echo "# h" > $LCT/$1/handoff.md; echo "$3" > $LCT/$1/branch.txt
+  ( cd $LC && git checkout -q -b $3 && echo "$1" > "f-$1" && git add -A && git commit -qm "$1" && git checkout -q main )
+}
+mktask 20260101-0001-live yes feature/live-one
+mktask 20260101-0002-plain no feature/plain-one
+check "unmerged live change is not listed"   "$U status | tee /tmp/p3 >/dev/null; ! grep -q 'not confirmed' /tmp/p3"
+git -C $LC merge -q --no-ff feature/live-one -m "merge live" && git -C $LC merge -q --ff-only feature/plain-one 2>/dev/null || git -C $LC merge -q --no-ff feature/plain-one -m "merge plain"
+check "merged live change is listed as merged, not confirmed" "$U status | tee /tmp/p3 >/dev/null; grep -q 'merged, not confirmed' /tmp/p3 && grep -q '20260101-0001-live' /tmp/p3"
+check "a merged non-live task is not listed"  "! grep '^  lcapp' /tmp/p3 | grep -q 20260101-0002-plain"
+check "no host CLI or remote: build is unknown" "grep '20260101-0001-live' /tmp/p3 | grep -q 'build: unknown'"
+check "listing points to handoff.md for how to check" "grep '20260101-0001-live' /tmp/p3 | grep -q 'handoff.md'"
+check "ledger has a merged row"       "grep -q '| 20260101-0001-live | lcapp | - | - | merged |' ~/uhome/ledger.md"
+check "no hook shipped: merge notice works without one" "! test -e ~/uhome/hooks/after-merge && ! grep -q 'after-merge' ~/uhome/ledger.md"
+check "negative: the old code does not list a merged live change" '
+  OLD=${UNIGENT_OLD_REF:-feature/worktree-setup-and-test-baseline}
+  if ! git -C $P rev-parse --verify -q $OLD >/dev/null; then echo "old ref $OLD missing: skipped"; exit 0; fi
+  rm -rf $HOME/oldcode && mkdir $HOME/oldcode && git -C $P archive $OLD | tar -x -C $HOME/oldcode &&
+  ! bash $HOME/oldcode/bin/unigent status 2>&1 | grep -q "not confirmed"'
+# build status per host, from stubbed CLIs
+GH='[{"workflowName":"CI","status":"completed","conclusion":"success"}]'
+check "build parse: github passed"    "$U template task-brief >/dev/null; python3 -I $P/scripts/livechg.py build github '$GH' abc1234 | grep -qx 'CI: passed'"
+check "build parse: github failed"    "python3 -I $P/scripts/livechg.py build github '[{\"workflowName\":\"CI\",\"status\":\"completed\",\"conclusion\":\"failure\"}]' abc1234 | grep -q 'CI: FAILED'"
+check "build parse: github running"   "python3 -I $P/scripts/livechg.py build github '[{\"workflowName\":\"CI\",\"status\":\"in_progress\",\"conclusion\":\"\"}]' abc1234 | grep -q 'CI: running'"
+check "build parse: azure keeps only the commit" "python3 -I $P/scripts/livechg.py build azure '[{\"sourceVersion\":\"abc1234ffff\",\"status\":\"completed\",\"result\":\"succeeded\",\"definition\":{\"name\":\"Deploy\"}},{\"sourceVersion\":\"999\",\"status\":\"completed\",\"result\":\"failed\",\"definition\":{\"name\":\"Other\"}}]' abc1234ffff0000 | grep -qx 'Deploy: passed'"
+check "build parse: gitlab"           "python3 -I $P/scripts/livechg.py build gitlab '[{\"id\":7,\"sha\":\"abc1234\",\"status\":\"failed\"}]' abc1234 | grep -q 'pipeline 7: FAILED'"
+check "build parse: nothing is unknown" "python3 -I $P/scripts/livechg.py build github 'not json' abc | grep -qx unknown && python3 -I $P/scripts/livechg.py build github '[]' abc | grep -q 'no run found'"
+mkdir -p $HOME/stub2 && printf '#!/usr/bin/env bash\necho %s\n' "'$GH'" > $HOME/stub2/gh && chmod +x $HOME/stub2/gh
+printf '#!/usr/bin/env bash\nsha=${2#*sha=}\nprintf "[{\\"id\\":9,\\"sha\\":\\"%%s\\",\\"status\\":\\"success\\"}]" "$sha"\n' > $HOME/stub2/glab; chmod +x $HOME/stub2/glab
+git -C $LC remote add origin https://github.invalid/example/lcapp.git
+check "github host: gh stub gives the run for the merge commit" "PATH=$HOME/stub2:\$PATH $U status | grep '20260101-0001-live' | grep -q 'CI: passed'"
+git -C $LC remote set-url origin https://gitlab.invalid/example/lcapp.git
+check "gitlab host: glab stub is used" "PATH=$HOME/stub2:\$PATH $U status | grep '20260101-0001-live' | grep -q 'pipeline 9: passed'"
+git -C $LC remote remove origin
+check "confirm refuses a task that is not a live change" "! $U confirm 20260101-0002-plain"
+check "confirm refuses an unknown task" "! $U confirm 20990101-0000-nothing"
+check "confirm marks it"              "$U confirm 20260101-0001-live works | grep -q confirmed"
+check "confirmed live change is no longer listed" "! $U status | grep -q '20260101-0001-live'"
+check "ledger has a confirmed row"    "grep -q '| 20260101-0001-live | lcapp | - | - | confirmed |' ~/uhome/ledger.md"
+# after-merge hook
+mkdir -p ~/uhome/hooks && printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$HOME/hook-args"; echo run >> "$HOME/hook-runs"\n' > ~/uhome/hooks/after-merge && chmod +x ~/uhome/hooks/after-merge
+mktask 20260101-0003-hooked yes feature/hooked
+printf '41 https://example.invalid/pr/41\n' > $LCT/20260101-0003-hooked/pr.txt
+git -C $LC merge -q --no-ff feature/hooked -m "merge hooked"
+check "after-merge hook is called when the merge is seen" "$U status >/dev/null; test -f ~/hook-args"
+check "hook gets task, project, branch, PR id and result path" "test \"\$(paste -sd, - < ~/hook-args)\" = \"20260101-0003-hooked,lcapp,feature/hooked,41,$LCT/20260101-0003-hooked/result.md\""
+check "hook runs once, not on every status" "$U status >/dev/null; $U status >/dev/null; test \$(wc -l < ~/hook-runs) -eq 1"
+check "ledger records the hook"       "grep -q '| 20260101-0003-hooked | lcapp | - | - | after-merge | ok |' ~/uhome/ledger.md"
+mktask 20260101-0004-badhook no feature/badhook; git -C $LC merge -q --no-ff feature/badhook -m "merge bad"
+printf '#!/usr/bin/env bash\nexit 3\n' > ~/uhome/hooks/after-merge
+check "a failing hook does not break status and is recorded" "$U status >/dev/null && grep -q '| 20260101-0004-badhook | lcapp | - | - | after-merge | failed |' ~/uhome/ledger.md"
+# lessons
+cat >> ~/uhome/knowledge/inbox.md <<'L'
+- [ ] 2026-03-01 · lcapp · t1 · Run the linter before the tests. (evidence: /x/result.md)
+- [ ] 2026-03-02 · lcapp · t2 · run the linter before the tests (evidence: /x/result.md)
+- [ ] 2026-03-03 · lcapp · t3 · Seed data lives in db/seed.sql (evidence: /x/result.md)
+- [ ] 2026-03-04 · app · t4 · Pin the node version in CI (evidence: /x/result.md)
+- [ ] 2026-03-05 · bare · t5 · Pin the node version in CI. (evidence: /x/result.md)
+- [ ] 2026-03-06 · ws-backend · t6 · Pin the node version in CI (evidence: /x/result.md)
+- [ ] 2026-03-07 · ws-backend · t7 · Client rule: invoices go through the portal (evidence: /x/result.md)
+- [x] 2026-02-01 · lcapp · t0 · Already reviewed lesson (evidence: /x/result.md)
+L
+$U reg set ws-backend Group clientg >/dev/null
+check "lessons dry run writes and marks nothing" "$U lessons --dry-run | tee /tmp/l1 | grep -q '7 unreviewed, 4 after removing duplicates' && ! test -d ~/uhome/knowledge/proposals && ! grep -q 'proposed' ~/uhome/knowledge/inbox.md"
+check "lessons dedupes, groups and writes proposals" "$U lessons >/tmp/l2 && D=\$(ls -d ~/uhome/knowledge/proposals/*) && test -f \$D/project-lcapp.md && test -f \$D/group-clientg.md && ls \$D | grep -q '^pattern-pin-the-node-version' && test \$(grep -c 'linter' \$D/project-lcapp.md) -eq 1"
+check "ungrouped lesson seen in two projects is a draft pattern" "grep -q 'app, bare' ~/uhome/knowledge/proposals/*/pattern-pin-the-node-version*.md"
+check "client-group lessons stay in the group, never a global pattern" "! grep -rq 'invoices' ~/uhome/knowledge/proposals/*/pattern-* ~/uhome/knowledge/proposals/*/project-* && grep -q 'invoices' ~/uhome/knowledge/proposals/*/group-clientg.md && ! grep -q 'ws-backend' ~/uhome/knowledge/proposals/*/pattern-*"
+check "items are marked reviewed, old ones kept" "! grep -q '^- \[ \]' ~/uhome/knowledge/inbox.md && grep -c 'proposed' ~/uhome/knowledge/inbox.md | grep -qx 7"
+check "nothing is applied to project instructions or patterns" "test \"\$(cat $LC/CLAUDE.md)\" = '# lc' && test -z \"\$(ls ~/uhome/knowledge/patterns)\""
+check "second run has nothing to do"  "$U lessons | grep -q 'nothing unreviewed'"
+# report on a fixture ledger
+RH=$HOME/rephome; mkdir -p $RH/knowledge && : > $RH/registry.md
+{ echo '| Date | Time | Task ID | Project | Level | Model | Event | Outcome |'; echo '| --- | --- | --- | --- | --- | --- | --- | --- |'
+  echo '| 2026-05-04 | 10:00 | t-a | p1 | L1 | sonnet | dispatched | s1 |'; echo '| 2026-05-04 | 10:30 | t-a | p1 | L1 | - | finished | done |'
+  echo '| 2026-05-04 | 11:00 | t-b | p1 | L2 | sonnet | dispatched | s2 |'; echo '| 2026-05-04 | 12:00 | t-b | p1 | L2 | - | finished | needs-input |'
+  echo '| 2026-05-05 | 09:00 | t-c | p2 | L1 | sonnet | dispatched | s3 |'; echo '| 2026-05-05 | 09:50 | t-c | p2 | L1 | - | finished | done |'
+  echo '| 2026-05-05 | 10:00 | - | p2 | L1 | sonnet | queued | project busy: session x is still running (one session per project) |'
+  echo '| 2026-05-05 | 10:01 | - | p2 | L1 | sonnet | queued | project busy: session x is still running (one session per project) |'
+  echo '| 2026-05-05 | 10:02 | - | p2 | L1 | sonnet | queued | project busy: session y finished and has been idle 1 min |'
+  echo '| 2026-05-05 | 10:03 | - | p1 | L1 | sonnet | queued | daily cap: 6 of 6 |'
+  echo '| 2026-05-05 | 11:00 | t-c | p2 | L1 | - | followup | s3 (message, in place) |'; echo '| 2026-05-05 | 11:05 | t-c | p2 | L1 | - | replied | s3->s4 |'
+  echo '| 2026-05-05 | 11:10 | t-c | p2 | - | - | pushed | feature/x |'
+  echo '| 2026-05-05 | 11:11 | t-c | p2 | - | - | pr-conflict | feature/x |'; echo '| 2026-05-05 | 11:12 | t-b | p1 | - | - | pr-conflict | feature/y |'
+  echo '| 2026-04-01 | 10:00 | t-old | p1 | L3 | opus | dispatched | s0 |'; } > $RH/ledger.md
+printf '# Knowledge inbox\n\n' > $RH/knowledge/inbox.md; for i in 1 2 3 4 5 6 7 8 9 10 11; do echo "- [ ] 2026-05-0$((i%9+1)) · p1 · t$i · lesson $i" >> $RH/knowledge/inbox.md; done; echo "- [x] 2026-05-01 · p1 · t0 · done one" >> $RH/knowledge/inbox.md
+RP() { UNIGENT_HOME=$RH $U report "$@"; }
+check "report: tasks, levels and days"  "RP --since 2026-05-01 | tee /tmp/r1 | grep -q 'Tasks: 3 dispatched (L1 2, L2 1)' && grep -q 'Per day: 05-04 2, 05-05 1' /tmp/r1"
+check "report: outcomes and time to result" "grep -q 'Outcomes: done 2, needs-input 1' /tmp/r1 && grep -q 'Time to result (median): L1 40 min, L2 60 min' /tmp/r1"
+check "report: queue reasons, follow-ups, pushes, lessons" "grep -q 'Queued: 4 (project busy 3, daily cap 1)' /tmp/r1 && grep -q 'Follow-up rounds: 2 on 1 task' /tmp/r1 && grep -q 'Pushes: 1' /tmp/r1 && grep -q 'Unreviewed lessons: 11' /tmp/r1"
+check "report: suggestions from clear patterns" "grep -q 'queued because the project was busy' /tmp/r1 && grep -q '2 pull requests had conflicts' /tmp/r1 && grep -q '11 lessons wait' /tmp/r1"
+check "report: --since leaves older rows out" "! grep -q 'L3' /tmp/r1 && UNIGENT_HOME=$RH $U report | grep -q 'L3 1'"
+check "report holds counts only, no content" "! grep -qiE 'lesson [0-9]|feature/x|s3' /tmp/r1"
+check "report: no suggestion when nothing stands out" "printf '| Date | Time | Task ID | Project | Level | Model | Event | Outcome |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| 2026-05-04 | 10:00 | t-a | p1 | L1 | sonnet | dispatched | s1 |\n' > $RH/ledger.md; : > $RH/knowledge/inbox.md; RP | grep -q 'none, nothing stands out'"
+# short results
+check "result template asks for short fields" "$U template task-result | grep -q 'at most 2 sentences' && $U template task-result | grep -q 'at most 3 lines' && $U template task-result | grep -q 'real decisions'"
+check "brief and result ask the first-deploy question" "$U template task-brief | grep -q 'first deploy with no manual steps (caches, migrations, settings)' && $U template task-result | grep -q 'first deploy with no manual steps'"
+check "orchestrator has the 5-line report" "grep -q 'Changed:' $P/templates/orchestrator.md && grep -q 'Decide:' $P/templates/orchestrator.md"
+printf 'Status: needs input\nSummary: Two sentences. Here.\nEvidence: ran tests, 3 failed\nQuestion: Which one?\n- a: first\n- b: second\nOpen questions: pick\nNext step: wait\n' > /tmp/short-result.md
+check "pr body parser works with short fields" "python3 -I $P/scripts/pr.py body /tmp/short-result.md | grep -q 'Two sentences'"
+check "result parsers read the short fields" "python3 -I -c \"import sys; sys.path.insert(0,'$P/scripts/hooks'); import hook; t=open('/tmp/short-result.md').read(); assert hook.field(t,'Summary')=='Two sentences. Here.' and hook.is_result(t) and hook.outcome(t)=='needs-input'\""
+check "trial-report still runs with the new ledger rows" "$U trial-report | grep -q 'Plan-critic trial'"
+check "dispatch prompt asks for short results" "grep -q 'Summary at most 2 sentences' $P/scripts/dispatch.sh"
+
 unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

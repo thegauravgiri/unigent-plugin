@@ -118,6 +118,10 @@ conflicting_files() {
 }
 
 report() { # <id> <url> <state>
+  # the after-merge hook gets the pull request id from here; a conflict is counted in the usage report
+  local th; th=$(task_home "$P" "$(reg get "$PROJECT" "Task ID")" 2>/dev/null || true)
+  if [ -n "$th" ] && [ -d "$th" ]; then printf '%s %s\n' "$1" "$2" > "$th/pr.txt"; fi
+  if [ "$3" = conflict ]; then ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "-" "-" pr-conflict "$BRANCH"; fi
   echo "pull request #$1: $(web_url "$1" "$2")"
   case $3 in
     clean) echo "merge status: merges cleanly into $TARGET" ;;

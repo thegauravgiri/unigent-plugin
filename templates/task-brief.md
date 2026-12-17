@@ -9,7 +9,7 @@ Tools: <tools or commands the task needs>
 Helper: none | plan | diff | research, because <one line; anything but none needs L2>
 Fixes: none | <task ID of the earlier task this one repairs>
 Trial: none | control <only during the plan-critic trial>
-Live change: no | yes <if yes, handoff.md needs the deploy steps>
+Live change: no | yes <if yes, handoff.md needs the deploy steps and how to check the app; the session answers: does it take effect on the first deploy with no manual steps (caches, migrations, settings)?>
 Time check: <the slowest step and how to time a small sample of it first, or none>
 Out of bounds: <what not to touch>
 Needs owner approval for: push, deploy, delete, production changes

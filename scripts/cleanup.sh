@@ -100,6 +100,9 @@ for s in json.load(sys.stdin):
         print(s["id"], s.get("sessionId", "-"), s.get("name", ""))' "$1" "$2" "$3"
 }
 
+# A merged branch is noticed (and the after-merge hook run) before step 3 deletes it.
+if [ $DRY = 0 ]; then pyx -I "$CODE/scripts/livechg.py" scan 2>/dev/null | sed 's/^/merged: /' || true; fi
+
 reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
   [ -z "$ONLY" ] || [ "$ONLY" = "$NAME" ] || continue
   IS_GIT=0; git -C "$P" rev-parse --is-inside-work-tree >/dev/null 2>&1 && IS_GIT=1

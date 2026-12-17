@@ -50,6 +50,8 @@ for s in json.load(sys.stdin):
   fi
 done
 
+# Merged branches are noticed before cleanup deletes them: merged.txt, ledger row, after-merge hook.
+pyx -I "$CODE/scripts/livechg.py" scan 2>/dev/null || true
 # Housekeeping: merged leftovers go now; finished sessions after 24h idle (cleanup.sh --auto). Never unmerged work.
 CLEAN=$("$CODE/scripts/cleanup.sh" --auto 2>/dev/null || true)
 if [ -n "$CLEAN" ]; then printf '%s\n' "$CLEAN" | sed 's/^/cleanup: /'; fi
@@ -57,4 +59,5 @@ pyx -I "$CODE/scripts/usage.py" 2>/dev/null || true
 echo "usage-mode: $(cat "$UNIGENT/usage-mode" 2>/dev/null || echo unset)   running: $(task_sessions | awk -F'\t' '$2 == "working"' | grep -c . || true)"
 tr -d '\r' < "$UNIGENT/registry.md" | sed -n '/^| Project |/,/^$/p' | awk -F'|' '{printf "%-14s %-12s %-9s %-6s %s\n", $2, $4, $5, $9, $6}'
 if [ -f "$UNIGENT/queue.md" ]; then echo "queued: $(grep -c '^| 20' "$UNIGENT/queue.md" || true) (queue.md)"; fi
+pyx -I "$CODE/scripts/livechg.py" list 2>/dev/null || true
 exit 0

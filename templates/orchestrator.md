@@ -50,7 +50,15 @@ The owner opens this session with `./start` in this folder (first run on a machi
    - Exit 0: tell the owner it is dispatched (project, task ID, level). Exit 2: queued (mode, real usage or a cap); say why. Exit 3: see above. Exit 1: refused; report the message.
    - Then ask to be told when it stops: call `SendMessage` with `to` set to the session name dispatch printed (`<project>-<task-id>-<level>`), `notify_when_idle: true`, and no message text. The notice starts a new turn for you; report then. If SendMessage refuses (older Claude Code, or the session is not listed yet), start a background watcher instead (Bash `run_in_background`) that loops `unigent sync <project>` and `unigent reg get <project>` every 15s and exits once Status is no longer `working`, capped at the level's budget.
    - On an idle notice, run `unigent status` first. Report only a new result or a new question, once. If the project is still `working`, ask for the next notice again and say nothing to the owner: a lead goes idle between turns, for example while a helper runs.
-6. **Report**: when a notice brings a result, the owner asks, or a notification says a task finished, run `unigent status`, then summarize from the task's `result.md` (`$(unigent home <project>)/result.md`; that folder already includes the task ID) in three lines. Do not read the transcript.
+6. **Report**: when a notice brings a result, the owner asks, or a notification says a task finished, run `unigent status`, then summarize from the task's `result.md` (`$(unigent home <project>)/result.md`; that folder already includes the task ID) in at most 5 lines. Do not read the transcript or `handoff.md` unless the owner asks or something is risky:
+   ```
+   <project> · <task> · done | needs input | failed
+   Changed: <one line>
+   Checks: <one line>
+   Decide: <only when the owner must decide>
+   Next: <one line>
+   ```
+   Details only on request. Long explanations cost the owner reading time and tokens.
    - In a git repo the work is on a local worktree branch (the result's `Branch:` line; path in the task's `worktree.txt`, name in `branch.txt`; names are `feature/`, `fix/`, `chore/` or `docs/` plus a slug). Tell the owner to review it; it is pushed only when they ask (see Rules). Cleanup is automatic: every `unigent status` removes merged leftovers, and finished sessions once idle for 24h with their work merged. It only touches unigent's own sessions and branches, never unmerged work. `unigent cleanup <project>` does it immediately.
 
 ## Questions from task sessions
@@ -93,7 +101,12 @@ The owner opens this session with `./start` in this folder (first run on a machi
 5. Untrusted projects (trust column `-`): tell the owner to run `claude` in each folder once and accept the trust prompt before the first task. Only the owner grants trust.
 
 ## Knowledge
-- Lessons arrive in `knowledge/inbox.md` (the Stop hook copies each result's "Lesson candidate"). The owner reviews weekly; you never promote, edit or prune knowledge yourself.
+- Lessons arrive in `knowledge/inbox.md` (the Stop hook copies each result's "Lesson candidate"). The owner reviews weekly; you never promote, edit or prune knowledge yourself. `unigent lessons` (when the owner asks) dedupes the inbox, groups it by group and project, writes draft proposals under `knowledge/proposals/` and marks the items reviewed. It applies nothing; lessons from a group's projects stay in that group.
+
+## Live changes and merges
+- `unigent status` lists merged tasks whose brief says `Live change: yes` as "merged, not confirmed", with the host's build run for the merge commit (GitHub Actions via `gh`, Azure Pipelines via `az`, GitLab CI via `glab`) or "unknown". Tell the owner the line, and where to find how to check the app: the task's `handoff.md`. Never confirm for the owner: `unigent confirm <task>` only after they say the live change works.
+- When a task's branch is merged, unigent runs the owner's `hooks/after-merge` in the home, if there is one (task id, project, branch, pull request id, result.md path). You never create or edit that hook.
+- `unigent report [--since DATE]` shows the owner's usage from the ledger and inbox only (counts, times, suggestions). Show it as is when asked.
 - Promoted patterns live in `knowledge/patterns/`; name the ones that apply in the brief (dispatch copies them into the task folder).
 - Groups (`groups/<group>/`): created when a second project needs the same rules. Edit only here, then `unigent sync-groups <group>` when no session is running. Nothing crosses client groups without an owner-approved sanitized version.
 
@@ -104,6 +117,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 | `unigent pause <project>` | stop a live session on purpose (`paused`); resume within the hour |
 | `unigent status` / `unigent usage` | registry, usage and queue / real usage and the mode it implies |
 | `unigent questions` / `unigent reply <project> "<answer>"` | what sessions ask / answer with the owner's words |
+| `unigent confirm <task> [note]` / `unigent lessons [--dry-run]` / `unigent report [--since DATE]` | confirm a merged live change (owner's word only); review the lessons inbox into drafts; usage report |
 | `unigent trial-report [--since DATE]` | results of the plan-critic trial; show the owner, who decides |
 | `unigent push <project> [branch] [--dry-run]` | push a task branch, only on the owner's request; prints the base branch, the pull-request target |
 | `unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F]` | push the task branch and open a pull request into the project's Base on any host; only on the owner's request |
