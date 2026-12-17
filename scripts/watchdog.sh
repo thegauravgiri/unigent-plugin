@@ -35,6 +35,7 @@ else:
 # goes idle, the ledger gets its "finished" row if the Stop hook never wrote one, and the watchdog ends, so
 # nothing keeps the project "working" or its slot for hours. A "needs input" result is a real wait: left alone.
 GRACE=${UNIGENT_WATCHDOG_GRACE:-120}
+STARTED=$(date +%s)   # only a result written after this watchdog began counts: dispatch, reply and follow-ups each start one, so an older done result is not this turn's
 finished_quietly() {
   local tid home r age
   [ "$(reg get "$PROJECT" Session)" = "$SID" ] || return 1
@@ -44,7 +45,7 @@ finished_quietly() {
   r="$home/result.md"; [ -f "$r" ] || return 1
   sed -n 's/^Status:[[:space:]]*//p' "$r" | head -1 | tr '[:upper:]' '[:lower:]' | grep -q '^done' || return 1
   age=$(pyx -c 'import os,sys,time;print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$r") || return 1
-  [ "$age" -ge "$GRACE" ]
+  [ "$age" -ge "$GRACE" ] && [ "$(pyx -c 'import os,sys;print(int(os.path.getmtime(sys.argv[1])))' "$r")" -ge "$STARTED" ]
 }
 mark_finished() {
   local tid; tid=$(reg get "$PROJECT" "Task ID")

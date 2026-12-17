@@ -508,12 +508,14 @@ check "the suite's own unigent home is inside HOME"   "python3 -I -c 'import os,
 # watchdog: a finished session left idle is marked finished within its interval, and frees its slot
 WID=wwww0001; WTASK=20260101-0000-wd
 $U reg set app Status=working Session=$WID "Task ID=$WTASK" Level=L0 >/dev/null; WH=$($U home app)
-mkdir -p $WH; printf 'Status: done\nSummary: x\n' > $WH/result.md; touch -t 202601010000 $WH/result.md
+mkdir -p $WH; printf 'Status: done\nSummary: stale\n' > $WH/result.md; touch -t 202601010000 $WH/result.md
 agents "$(sess $WID working idle app-$WTASK-L0 $APP 4242)"
 UNIGENT_WATCHDOG_INTERVAL=1 UNIGENT_WATCHDOG_GRACE=1 nohup bash $P/scripts/watchdog.sh app $WID 30 >/dev/null 2>&1 & WD=$!
+check "negative: a done result older than the watchdog is not this turn's" "sleep 4; kill -0 $WD 2>/dev/null && test \"\$($U reg get app Status)\" = working"
+printf 'Status: done\nSummary: x\n' > $WH/result.md
 check "watchdog marks a finished idle session idle"   "sleep 4; ! kill -0 $WD 2>/dev/null && test \"\$($U reg get app Status)\" = idle && grep -q '| $WTASK | app | L0 | - | finished | done |' ~/uhome/ledger.md"
-$U reg set app Status=working Session=$WID >/dev/null; printf 'Status: needs input\nSummary: x\n' > $WH/result.md; touch -t 202601010000 $WH/result.md
-UNIGENT_WATCHDOG_INTERVAL=1 UNIGENT_WATCHDOG_GRACE=1 nohup bash $P/scripts/watchdog.sh app $WID 30 >/dev/null 2>&1 & WD=$!
+$U reg set app Status=working Session=$WID >/dev/null; UNIGENT_WATCHDOG_INTERVAL=1 UNIGENT_WATCHDOG_GRACE=1 nohup bash $P/scripts/watchdog.sh app $WID 30 >/dev/null 2>&1 & WD=$!
+sleep 1; printf 'Status: needs input\nSummary: x\n' > $WH/result.md
 check "negative: a session that needs input is left waiting" "sleep 4; kill -0 $WD 2>/dev/null && test \"\$($U reg get app Status)\" = working"; kill $WD 2>/dev/null
 $U reg set app Status=idle >/dev/null; agents "$(sess $WID blocked idle app-$WTASK-L0 $APP 4242)"
 check "an idle-registered finished session holds no slot" "$U dispatch app L0 ~/uhome/briefs/b.md --dry-run | grep -q 'checks passed'"
