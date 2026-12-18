@@ -255,6 +255,16 @@ Anthropic advises splitting work by context boundary, not by job title, and name
 - Master role definitions live in unigent and a script installs them into \~/.claude/agents/. Every role file sets its own model, because subagents otherwise inherit the session's model. Role files omit the Agent tool; only the lead session spawns subagents, and only at L2 and L3. Files are versioned in git and installed only when no session is working, never edited mid-task.
 - One session per task. Resume only within about an hour of the last activity or when the context is small; otherwise start fresh from the task workspace, because an idle session reprocesses its whole context.
 
+## Questions from task sessions
+
+A task session never opens a dialog; it ends its turn with `Status: needs input` and a `Question:` block. The orchestrator shows it to the owner and relays the answer with `unigent reply <project> "<words>" [--context "<facts>" | --context-file F]`.
+
+- The owner's words are passed verbatim and are never invented or chosen for them. Rationale: a session must be able to trust that "Reply from the owner" is the owner's decision.
+- Facts the orchestrator has verified (an offered option is already done, findings it re-checked since) travel in a separate, labelled part: "Context checked by the orchestrator (facts, not the owner's decision)", stating what was checked and how. Rationale: without it a session keeps acting on stale findings and asks about finished items for several turns. Context never selects an option for the owner. When the owner just says "yes" to a suggestion the orchestrator wrote, the suggestion's text goes in the context so "yes" has a referent.
+- Both delivery paths (live SendMessage text, and resume) build the same two parts. Without `--context` the message is exactly the owner-only form.
+- The task folder's `replies.md` records both parts apart (secret-looking values masked), and the ledger row notes "with orchestrator context" on the resume path.
+- Task-session side: before asking the owner to request or do something, re-check stale findings when a cheap read-only check exists; treat orchestrator context as facts to verify or use, not as decisions.
+
 ## Persistence, history and knowledge
 
 Files are the source of truth. The orchestrator's conversation can be compacted or restarted, so nothing important lives only there.

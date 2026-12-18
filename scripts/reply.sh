@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# reply.sh <project> "<answer>"
+# reply.sh <project> "<answer>" [--context "<facts>" | --context-file F]
 # Passes the owner's answer, verbatim, to the project's waiting session, which continues in the background
 # from its saved conversation (same session ID where Claude Code allows; a new ID is recorded if not).
-# A fresh watchdog covers it. Use only with the owner's own words.
+# A fresh watchdog covers it. The answer is only ever the owner's own words. Facts the orchestrator has
+# verified go in --context: they are sent as a separate, labelled part and recorded next to the reply in
+# the task folder (replies.md), so owner words and orchestrator facts can be told apart later.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 # reply.sh --sent <project>: record an answer the orchestrator delivered in place with SendMessage.
@@ -17,8 +19,18 @@ if [ "${1:-}" = --sent ]; then
   echo "recorded: $PROJECT session $SHORT working again in place (budget ${BUDGET}m)"
   exit 0
 fi
-[ $# -eq 2 ] || die 'usage: reply.sh <project> "<answer>"   |   reply.sh --sent <project>'
-PROJECT=$1 ANSWER=$2
+USAGE='usage: reply.sh <project> "<answer>" [--context "<facts>" | --context-file F]   |   reply.sh --sent <project>'
+ARGS=() CONTEXT="" HAVE_CTX=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --context) [ $# -ge 2 ] || die "$USAGE"; CONTEXT=$2; HAVE_CTX=1; shift 2 ;;
+    --context-file) [ $# -ge 2 ] || die "$USAGE"; [ -f "$2" ] || die "no such context file: $2"; CONTEXT=$(cat "$2"); HAVE_CTX=1; shift 2 ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+[ ${#ARGS[@]} -eq 2 ] || die "$USAGE"
+PROJECT=${ARGS[0]} ANSWER=${ARGS[1]}
+[ "$HAVE_CTX" = 0 ] || [ -n "${CONTEXT//[[:space:]]/}" ] || HAVE_CTX=0
 P=$(reg get "$PROJECT" Path) || die "unknown project: $PROJECT"
 SHORT=$(reg get "$PROJECT" Session); LEVEL=$(reg get "$PROJECT" Level); TASK_ID=$(reg get "$PROJECT" "Task ID")
 [ "$SHORT" != "-" ] || die "$PROJECT has no session"
@@ -31,6 +43,19 @@ esac
 SID=$(full_session_id "$SHORT"); [ -n "$SID" ] || die "cannot resolve session $SHORT"
 read -r MODEL EFFORT BUDGET < <(level_defaults "$LEVEL") || die "registry level for $PROJECT is '$LEVEL'"
 
+# The context part, empty without --context so the message stays exactly as before.
+CTX_PART=""
+if [ "$HAVE_CTX" = 1 ]; then
+  CTX_PART="Context checked by the orchestrator (facts, not the owner's decision): $CONTEXT"
+  # Record both parts apart; secret-looking values are masked before anything is written.
+  TH=$(task_home "$P" "$TASK_ID")
+  if [ -d "$TH" ]; then
+    {
+      printf '## %s %s\n\nOwner (verbatim):\n\n%s\n\nOrchestrator context (facts, not the owner'"'"'s decision):\n\n%s\n\n' "$(today)" "$(date +%H:%M)" "$ANSWER" "$CONTEXT"
+    } | sed -E 's/(sk-|ghp_|gho_|xox[bap]-|AKIA)[A-Za-z0-9_-]{8,}/\1****/g; s/((password|passwd|secret|token|api[_-]?key)[ \t]*[:=][ \t]*)[^ \t]+/\1****/Ig' >> "$TH/replies.md"
+  fi
+fi
+
 # A waiting session whose process is still alive is answered in place with SendMessage by the orchestrator
 # (no restart, same ID, warm cache): print what to send and exit 3. --restart forces the resume path.
 LIVE=$(agents_json --all | pyx -I -c '
@@ -42,6 +67,7 @@ if [ -n "$LIVE" ] && [ "${UNIGENT_REPLY_RESTART:-0}" != 1 ]; then
   echo "live: answer in place with SendMessage now"
   echo "  to: $LIVE"
   echo "  message: Reply from the owner (relayed by the orchestrator): $ANSWER"
+  [ -z "$CTX_PART" ] || { echo; echo "  $CTX_PART"; }
   echo "then, once SendMessage succeeded: unigent reply --sent $PROJECT"
   echo "(or rerun with UNIGENT_REPLY_RESTART=1 to stop and resume it instead)"
   exit 3
@@ -54,7 +80,9 @@ session_args "$LEVEL"
 MSG="Reply from the owner (relayed by the orchestrator) to your last question or request:
 
 $ANSWER
-
+${CTX_PART:+
+$CTX_PART
+}
 Continue the task under the same brief and rules."
 OUT=$(cd "$P" && claude --resume "$SID" --bg --model "$MODEL" --effort "$EFFORT" --name "$PROJECT-$TASK_ID-$LEVEL" "${SESSION_ARGS[@]}" -- "$MSG" 2>&1) \
   || { echo "$OUT" >&2; die "could not resume $SHORT"; }
@@ -69,7 +97,7 @@ fi
 [ -n "$NEW" ] || { echo "$OUT" >&2; die "resumed, but could not find the session again; check claude agents"; }
 
 reg set "$PROJECT" Status=working Paused=- "Session=$NEW"
-ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" replied "$SHORT->$NEW"
+ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" replied "$SHORT->$NEW${CTX_PART:+ (with orchestrator context)}"
 nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$NEW" "$BUDGET" >/dev/null 2>&1 &
 disown || true
 echo "answered $PROJECT: session $SHORT resumed as $NEW, working again (budget ${BUDGET}m)"

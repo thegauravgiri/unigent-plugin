@@ -122,6 +122,19 @@ check "resume live dry-run"        "$U reg set app Status=idle >/dev/null; $U di
 check "resume restart override"    "UNIGENT_RESUME_RESTART=1 $U dispatch app L0 ~/uhome/briefs/x.md --resume | grep -q 'dispatched: app'"
 echo '[{"kind":"background","id":"deadbeef","sessionId":"deadbeef-0000","status":"idle","state":"done","name":"app-T-L0"}]' > ~/stub/agents.json
 check "resume exited -> launches"  "$U reg set app Status=idle Session=deadbeef >/dev/null; $U dispatch app L0 ~/uhome/briefs/x.md --resume | grep -q 'dispatched: app'"
+# reply --context: owner words verbatim and separate from the orchestrator's facts (live and resume paths)
+echo '[{"kind":"background","id":"deadbeef","sessionId":"deadbeef-0000","pid":4242,"status":"idle","state":"done","name":"app-T-L0"}]' > ~/stub/agents.json
+$U reg set app Status=idle Session=deadbeef 'Task ID=20260101-0000-t' Level=L0 >/dev/null; mkdir -p "$($U home app)"
+OWN='Yes, go ahead (not an option pick)'
+check "reply live: no --context unchanged" "$U reply app \"\$OWN\" > /tmp/rl0; test \$? -eq 3; grep -qxF '  message: Reply from the owner (relayed by the orchestrator): $OWN' /tmp/rl0 && ! grep -q 'Context checked' /tmp/rl0"
+check "reply live: --context two parts" "$U reply app \"\$OWN\" --context 'X is done: checked with git log' > /tmp/rl1; test \$? -eq 3; grep -qxF '  message: Reply from the owner (relayed by the orchestrator): $OWN' /tmp/rl1 && grep -qF \"Context checked by the orchestrator (facts, not the owner's decision): X is done: checked with git log\" /tmp/rl1"
+check "reply: context with 'approve' stays out of owner part" "$U reply app \"\$OWN\" --context 'I approve option B' > /tmp/rl2; grep -F 'Reply from the owner' /tmp/rl2 | grep -qxF '  message: Reply from the owner (relayed by the orchestrator): $OWN' && ! grep -F 'Reply from the owner' /tmp/rl2 | grep -qi approve && grep -qF 'I approve option B' /tmp/rl2"
+check "reply: --context-file" "printf 'file fact\n' > /tmp/ctxf; $U reply app 'ok' --context-file /tmp/ctxf | grep -q 'facts, not the owner.s decision): file fact'"
+check "reply: context recorded apart" "grep -q 'Owner (verbatim)' \"\$($U home app)/replies.md\" && grep -q 'Orchestrator context' \"\$($U home app)/replies.md\""
+echo '[{"kind":"background","id":"deadbeef","sessionId":"deadbeef-0000","status":"idle","state":"done","name":"app-T-L0"}]' > ~/stub/agents.json
+check "reply resume: no --context = old message" "$U reply app 'plain answer' | grep -q answered && sed -n 1,200p ~/stub/bg-args | grep -q 'Reply from the owner' && ! grep -q 'Context checked' ~/stub/bg-args"
+check "reply resume: --context part" "$U reply app 'plain answer' --context 'fact one' | grep -q answered && grep -qF \"Context checked by the orchestrator (facts, not the owner's decision): fact one\" ~/stub/bg-args"
+check "reply: --context missing value fails" "! $U reply app x --context 2>/dev/null"
 rm -f ~/stub/agents.json
 # a newer watchdog for the same project retires the older one, so a follow-up's fresh budget is not cut short
 echo '[{"kind":"background","id":"cafe0001","sessionId":"cafe0001-0000","state":"working","status":"busy","name":"app-W-L0"}]' > ~/stub/agents.json

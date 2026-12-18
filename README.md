@@ -110,7 +110,7 @@ Talk to the orchestrator in plain words ("fix the failing login test in api", "p
 | --- | --- |
 | `/unigent:status` | every project's state, waiting questions, queue |
 | `/unigent:task <request>` | route a request to a project session |
-| `/unigent:questions` / `/unigent:reply <project> <answer>` | see and answer what sessions ask |
+| `/unigent:questions` / `/unigent:reply <project> <answer>` | see and answer what sessions ask (`--context "<facts>"` adds facts the orchestrator checked, kept apart from your words) |
 | `/unigent:push <project> [branch]` | push a task branch after showing what goes out |
 | `/unigent:pr <project> [branch]` | push a task branch and open a pull request into the project's Base (GitHub, Azure DevOps or GitLab, chosen from the remote URL; with no CLI it pushes and prints the link) |
 | `/unigent:onboard [selection]` | find and register projects |
