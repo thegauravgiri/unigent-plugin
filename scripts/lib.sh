@@ -266,9 +266,9 @@ print(json.dumps({
 
 # Session reuse is a per-user setting in the home folder: `session-reuse` holds on or off (default on) and
 # `reuse-idle-minutes` the minutes a finished session must have been idle first (default 5).
-reuse_enabled() { [ "$(tr -d '[:space:]' < "$UNIGENT/session-reuse" 2>/dev/null | tr '[:upper:]' '[:lower:]')" != off ]; }
+reuse_enabled() { [ "$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/session-reuse" | tr '[:upper:]' '[:lower:]')" != off ]; }
 reuse_idle_minutes() {
-  local n; n=$(tr -d '[:space:]' < "$UNIGENT/reuse-idle-minutes" 2>/dev/null || true)
+  local n; n=$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/reuse-idle-minutes" || true)
   case "$n" in ''|*[!0-9]*) n=5 ;; esac
   echo "$n"
 }

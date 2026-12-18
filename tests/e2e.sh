@@ -612,6 +612,7 @@ rr() { # rr <state> <status> <result Status line> <idle minutes>: registry, agen
 printf 'Goal: next thing\nHelper: none\nLive change: no\nFixes: none\n' > ~/uhome/briefs/ru.md
 rm -f ~/uhome/session-reuse ~/uhome/reuse-idle-minutes
 rr done idle done 10
+check "reuse: absent setting files print nothing on stderr" "mv ~/uhome/usage-mode ~/uhome/usage-mode.keep 2>/dev/null; $U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /dev/null 2> /tmp/ru.err; mv ~/uhome/usage-mode.keep ~/uhome/usage-mode 2>/dev/null; ! grep -q 'No such file' /tmp/ru.err"
 check "reuse: done and idle 10 min -> old session stopped, new task started" "$U dispatch app L1 ~/uhome/briefs/ru.md --slug reuse1 > /tmp/ru 2>&1; grep -q 'dispatched: app' /tmp/ru && grep -qx rrrr0001 ~/stub/stop.log && test \"\$($U reg get app Session)\" = deadbeef"
 check "reuse: the ledger records it"          "grep -q '| app | L1 | - | reused | stopped rrrr0001 (task $RT, idle 10 min)' ~/uhome/ledger.md"
 rr done idle done 10

@@ -151,7 +151,7 @@ queue() { # queue <reason>
 
 # 1. Usage mode: the owner's setting, made stricter by real usage when the status line records it
 #    (5-hour or weekly window at 80% -> amber, 95% -> red). Work in flight is never stopped by this.
-MODE=$(tr -d '[:space:]' < "$UNIGENT/usage-mode" 2>/dev/null || true)
+MODE=$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/usage-mode" || true)
 case "$MODE" in green|amber|red|freeze) ;; *) die "usage-mode is '$MODE'; set it to green, amber, red or freeze" ;; esac
 REAL=$(pyx -I "$CODE/scripts/usage.py" --mode 2>/dev/null || echo unknown)
 rank() { case "$1" in green) echo 0 ;; amber) echo 1 ;; red) echo 2 ;; freeze) echo 3 ;; *) echo -1 ;; esac; }
