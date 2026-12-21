@@ -9,7 +9,7 @@ S="$CODE/scripts"
 [ -n "${UNIGENT_PY:-}" ] || { echo "unigent: needs Python 3.8 or later (python3, python or the py launcher)" >&2; exit 127; }
 cmd=${1:-help}; [ $# -gt 0 ] && shift
 case "$cmd" in
-  status|dispatch|pause|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage)
+  status|dispatch|pause|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage|autoresume)
     exec bash "$S/$cmd.sh" "$@" ;;
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
   reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;

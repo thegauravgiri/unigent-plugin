@@ -292,3 +292,9 @@ else:
   age=$(pyx -c 'import os,sys,time;print(int((time.time()-os.path.getmtime(sys.argv[1]))/60))' "$t") || { echo "?"; return 0; }
   echo "$age"
 }
+
+# autoresume_pending <project>: success while an auto-resume worker (scripts/autoresume.sh) is waiting to retry.
+autoresume_pending() {
+  local f="$UNIGENT/.unigent/autoresume/$1.pid"
+  [ -f "$f" ] && kill -0 "$(cat "$f" 2>/dev/null)" 2>/dev/null
+}
