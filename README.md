@@ -29,6 +29,7 @@ Requires Claude Code with background sessions (`claude --bg`, agent view), git, 
 - Resumes a task's own session if it was active within the hour; otherwise starts fresh from the task's handoff, so long-dead conversations never bloat new work.
 - Ledger of every event (dispatched, finished, replied, pushed, stopped), with counts and times only, no content.
 - A watchdog stops a session that keeps working past its time budget. Waiting for you never counts against the budget.
+- **Auto-resume after network errors**: when a task session's turn ends on a transient failure (for example `getaddrinfo ENOTFOUND`, `read ECONNRESET`, "the response stopped arriving", HTTP 502/503/529 "overloaded") instead of a result or a question, unigent waits 1, then 3, then 10 minutes and continues the same conversation with a note labelled as the orchestrator's: "your last turn failed on a network error; continue where you were". At most 3 attempts per task, each a ledger row (`auto-resume`). After the last one the project shows `failed`, the ledger records `auto-resume-gave-up` and you get one notification. It never resumes a paused session, one waiting for you, one that wrote a result, or one past its time budget or in usage mode red/freeze. Turn it off with `off` in `auto-resume` in your home folder; change the backoff (and so the limit, up to 5) with minutes in `auto-resume-delays`, e.g. `2 5 15`. Without either file it is on with 1, 3, 10.
 - The orchestrator asks Claude Code to tell it when a session goes idle (native cross-session messaging), so it reports results without polling.
 
 ### Escalation ladder (cost control)
@@ -65,6 +66,7 @@ A fresh task worktree has no installed dependencies, so sessions used to redisco
 
 ### Merged work, live changes, lessons and your usage
 
+- **Light checks:** a brief line `Checks: light` (default `full`, as before) tells the session to verify a small change in proportion: a build or syntax check plus one targeted check of what changed, with no full screenshot sets, Lighthouse runs or multi-format regeneration unless the change touches them. Meant for a two-line copy edit or swapping one image, not for live or high-risk work. `unigent reply <project> "<answer>" --checks light` asks the same of a follow-up.
 - **Live changes:** a task whose brief says `Live change: yes` stays listed by `unigent status` as "merged, not confirmed" after its branch is merged, with the build run for the merge commit when the host shows one (GitHub Actions through `gh`, Azure Pipelines through `az`, GitLab CI through `glab`; otherwise "unknown"). Check the app as the task's `handoff.md` says, then `unigent confirm <task> [note]`.
 - **After-merge hook:** put an executable `hooks/after-merge` in your home and it runs once when unigent sees a task's branch merged, with five arguments: task id, project, branch, pull request id (`-` if none), result.md path. None ships. Neutral example, a note in a file you keep:
 

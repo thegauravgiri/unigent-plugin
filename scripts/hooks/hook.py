@@ -5,6 +5,8 @@
                      (a 'Status:' line) also write the ledger row, update the registry and queue the lesson.
   hook.py archive    SessionEnd: copy the transcript to history/<name>/.
   hook.py notify     Stop: macOS notification when a project session ends a task.
+                     A turn that ended on a transient API/network error is not a question: while auto-resume
+                     is on, scripts/autoresume.sh retries it with a backoff instead (see that script).
   hook.py waiting    PreToolUse(AskUserQuestion) and Notification: when a unigent task session asks the owner,
                      mark it needs-input and send a macOS notification (answer it from the orchestrator).
                      The Stop hook does the same for a turn that ends without a task result.
@@ -31,6 +33,7 @@ except SystemExit:  # unigent not set up on this machine: hooks do nothing
     sys.exit(0)
 import reg  # noqa: E402
 import usage  # noqa: E402
+import autoresume  # noqa: E402
 
 MAX_LOG = 4000
 
@@ -169,6 +172,9 @@ def log_turn(data):
 
     if row["Session"] == sid:
         sync_task(row)
+    if event == "Stop" and row["Session"] == sid and failed_turn(data, row):
+        start_autoresume(name, sid, msg)
+        return
     if event != "Stop" or not is_result(msg) or row["Session"] != sid:
         return
     out = outcome(msg)
@@ -190,6 +196,24 @@ def log_turn(data):
             f.write(f"- [ ] {now:%Y-%m-%d} · {name} · {row['Task ID']} · {lesson} "
                     f"(evidence: {task_home(row['Path'], row['Task ID'])}/result.md)\n")
     usage.record(ROOT, row["Task ID"], "finished")   # last, so a failure here costs nothing else
+
+
+def failed_turn(data, row):
+    """The turn ended on a transient API/network error, not on a result or a question, and auto-resume is on.
+    Never for a paused session, and not while a helper still runs (the lead continues by itself then)."""
+    msg = data.get("last_assistant_message") or ""
+    if is_result(msg) or row["Status"] == "paused" or not autoresume.is_transient(msg) or not autoresume.enabled():
+        return False
+    return not any(isinstance(t, dict) and t.get("type") == "subagent" and t.get("status", "running") in ("running", "pending")
+                   for t in data.get("background_tasks") or [])
+
+
+def start_autoresume(name, sid, msg):
+    """Hand the retry to a detached worker: it waits minutes, far longer than a hook may run."""
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "autoresume.sh")
+    env = dict(os.environ, UNIGENT_HOME=ROOT)
+    subprocess.Popen(["bash", script, name, sid, autoresume.kind(msg)], env=env, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def archive(data):
@@ -215,8 +239,9 @@ def notify(data):
         if any(isinstance(t, dict) and t.get("type") == "subagent" and t.get("status", "running") in ("running", "pending")
                for t in data.get("background_tasks") or []):
             return
-        # a unigent task session ending its turn without a result is waiting for the owner
-        if row["Session"] == (data.get("session_id") or "")[:8]:
+        # a unigent task session ending its turn without a result is waiting for the owner,
+        # unless the turn failed on a network error: the auto-resume worker owns that case
+        if row["Session"] == (data.get("session_id") or "")[:8] and not failed_turn(data, row):
             waiting(data)
         return
     text = f"{name}: task {outcome(msg)}".replace('"', "")

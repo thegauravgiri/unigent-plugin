@@ -44,6 +44,25 @@ for s in json.load(sys.stdin):
     if [ -n "$SUMMARY" ]; then reg set "$NAME" "Last task=$SUMMARY" >/dev/null; fi
   fi
   if [ "$NEW" = idle ] && ! has_rules "$PATH_"; then NEW=dormant; fi
+  # Auto-resume: a session that ended without a result because its last turn failed on a network error (the Stop
+  # hook may have missed it) gets the same retry. While a retry waits, the project keeps its working status.
+  if [ "$STATUS" = working ] && [ "$NEW" != working ]; then
+    if autoresume_pending "$NAME"; then
+      NEW=$STATUS
+    elif [ "$TASK" != "-" ] && { [ ! -f "$RESULT" ] || ! grep -qiE '^Status:[[:space:]]*(done|blocked|needs)' "$RESULT"; } \
+         && [ "$STATE" = done -o "$STATE" = failed ] && pyx -I "$CODE/scripts/autoresume.py" enabled && ! pyx -I "$CODE/scripts/autoresume.py" gaveup "$TASK"; then
+      TR=$(ls "$HOME"/.claude/projects/*/"$(printf '%s' "$AGENTS" | pyx -I -c '
+import json, sys
+for s in json.load(sys.stdin):
+    if s.get("id") == sys.argv[1]:
+        print(s.get("sessionId", "")); break' "$SID")".jsonl 2>/dev/null | head -1 || true)
+      if [ -n "$TR" ] && pyx -I "$CODE/scripts/autoresume.py" scan "$TR"; then
+        LBL=$(pyx -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import autoresume; print(autoresume.kind(autoresume.last_turn_text(sys.argv[2])))' "$CODE/scripts" "$TR")
+        UNIGENT_HOME=$UNIGENT nohup bash "$CODE/scripts/autoresume.sh" "$NAME" "$SID" "$LBL" >/dev/null 2>&1 &
+        NEW=$STATUS
+      fi
+    fi
+  fi
   if [ "$NEW" != "$STATUS" ]; then
     reg set "$NAME" "Status=$NEW"
     if [ "$STATUS" = paused ]; then reg set "$NAME" Paused=- >/dev/null; fi

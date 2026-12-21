@@ -136,6 +136,30 @@ check "reply resume: no --context = old message" "$U reply app 'plain answer' | 
 check "reply resume: --context part" "$U reply app 'plain answer' --context 'fact one' | grep -q answered && grep -qF \"Context checked by the orchestrator (facts, not the owner's decision): fact one\" ~/stub/bg-args"
 check "reply: --context missing value fails" "! $U reply app x --context 2>/dev/null"
 rm -f ~/stub/agents.json
+# Checks: light | full (brief line; default full keeps today's prompt)
+check "checks: template placeholder dry-run = full" "grep -q '^Checks:' $P/templates/task-brief.md && $U dispatch app L1 ~/uhome/briefs/x.md --dry-run > /tmp/ck0; grep -q 'checks passed' /tmp/ck0 && ! grep -q '^checks:' /tmp/ck0"
+sed 's/^Checks:.*/Checks: light, because a two-line copy edit/' ~/uhome/briefs/x.md > ~/uhome/briefs/light.md
+sed 's/^Checks:.*/Checks: sometimes/' ~/uhome/briefs/x.md > ~/uhome/briefs/badchk.md
+sed '/^Checks:/d' ~/uhome/briefs/x.md > ~/uhome/briefs/nochk.md
+check "checks: light shown in dry-run" "$U dispatch app L1 ~/uhome/briefs/light.md --dry-run | grep -q '^checks: light'"
+check "checks: bad value refused" "! $U dispatch app L1 ~/uhome/briefs/badchk.md --dry-run 2>&1 | grep -q 'checks passed' && $U dispatch app L1 ~/uhome/briefs/badchk.md --dry-run 2>&1 | grep -q 'use light or full'"
+check "checks: no line = full (dry-run)" "$U dispatch app L1 ~/uhome/briefs/nochk.md --dry-run | grep -q 'checks passed'"
+cp ~/uhome/ledger.md /tmp/ledger.ck; cp ~/uhome/registry.md /tmp/registry.ck
+for b in x nochk light; do
+  $U reg set app Status=idle Session=- >/dev/null
+  rm -f ~/stub/bg-args; $U dispatch app L1 ~/uhome/briefs/$b.md >/dev/null 2>&1
+  cp ~/stub/bg-args /tmp/prompt-$b 2>/dev/null || : > /tmp/prompt-$b
+done
+check "checks: default prompt has no light rule" "grep -q 'Level rules' /tmp/prompt-x && grep -q 'Level rules' /tmp/prompt-nochk && ! grep -qi 'checks: light' /tmp/prompt-x /tmp/prompt-nochk && ! grep -q 'Lighthouse' /tmp/prompt-x"
+check "checks: light prompt carries the rule" "grep -q 'Checks: light. The brief marks this a small change' /tmp/prompt-light && grep -q 'Lighthouse' /tmp/prompt-light"
+check "checks: light tagged in ledger" "grep -q 'checks=light' ~/uhome/ledger.md"
+cp /tmp/ledger.ck ~/uhome/ledger.md; cp /tmp/registry.ck ~/uhome/registry.md   # the real dispatches above must not count toward later caps
+echo '[{"kind":"background","id":"deadbeef","sessionId":"deadbeef-0000","status":"idle","state":"done","name":"app-T-L0"}]' > ~/stub/agents.json
+check "reply resume: --checks light adds one line" "$U reply app 'ok' --checks light | grep -q answered && grep -q 'Checks: light for this follow-up' ~/stub/bg-args"
+check "reply resume: no --checks = no light line" "$U reply app 'ok2' | grep -q answered && ! grep -q 'Checks: light' ~/stub/bg-args"
+check "reply resume: --checks full = unchanged" "$U reply app 'ok3' --checks full | grep -q answered && ! grep -q 'Checks: light' ~/stub/bg-args"
+check "reply: --checks bad value fails" "! $U reply app x --checks heavy 2>/dev/null"
+rm -f ~/stub/agents.json
 # a newer watchdog for the same project retires the older one, so a follow-up's fresh budget is not cut short
 echo '[{"kind":"background","id":"cafe0001","sessionId":"cafe0001-0000","state":"working","status":"busy","name":"app-W-L0"}]' > ~/stub/agents.json
 UNIGENT_WATCHDOG_INTERVAL=1 nohup bash "$P/scripts/watchdog.sh" app cafe0001 30 >/dev/null 2>&1 & W1=$!
@@ -812,11 +836,11 @@ check "no host CLI or remote: build is unknown" "grep '20260101-0001-live' /tmp/
 check "listing points to handoff.md for how to check" "grep '20260101-0001-live' /tmp/p3 | grep -q 'handoff.md'"
 check "ledger has a merged row"       "grep -q '| 20260101-0001-live | lcapp | - | - | merged |' ~/uhome/ledger.md"
 check "no hook shipped: merge notice works without one" "! test -e ~/uhome/hooks/after-merge && ! grep -q 'after-merge' ~/uhome/ledger.md"
-check "negative: the old code does not list a merged live change" '
+check "negative: the old code does not list a merged live change" '(
   OLD=${UNIGENT_OLD_REF:-feature/worktree-setup-and-test-baseline}
   if ! git -C $P rev-parse --verify -q $OLD >/dev/null; then echo "old ref $OLD missing: skipped"; exit 0; fi
   rm -rf $HOME/oldcode && mkdir $HOME/oldcode && git -C $P archive $OLD | tar -x -C $HOME/oldcode &&
-  ! bash $HOME/oldcode/bin/unigent status 2>&1 | grep -q "not confirmed"'
+  ! bash $HOME/oldcode/bin/unigent status 2>&1 | grep -q "not confirmed")'
 # build status per host, from stubbed CLIs
 GH='[{"workflowName":"CI","status":"completed","conclusion":"success"}]'
 check "build parse: github passed"    "$U template task-brief >/dev/null; python3 -I $P/scripts/livechg.py build github '$GH' abc1234 | grep -qx 'CI: passed'"
@@ -900,6 +924,49 @@ check "pr body parser works with short fields" "python3 -I $P/scripts/pr.py body
 check "result parsers read the short fields" "python3 -I -c \"import sys; sys.path.insert(0,'$P/scripts/hooks'); import hook; t=open('/tmp/short-result.md').read(); assert hook.field(t,'Summary')=='Two sentences. Here.' and hook.is_result(t) and hook.outcome(t)=='needs-input'\""
 check "trial-report still runs with the new ledger rows" "$U trial-report | grep -q 'Plan-critic trial'"
 check "dispatch prompt asks for short results" "grep -q 'Summary at most 2 sentences' $P/scripts/dispatch.sh"
+
+# auto-resume after a transient network/API error (default on; `auto-resume: off` in the home restores the old behaviour)
+ARTASK=20260104-0000-netfail; ARERR='API Error: request failed: getaddrinfo ENOTFOUND api.example.test'
+export UNIGENT_AUTORESUME_UNIT=0   # backoff minutes count as 0 seconds in tests
+await() { local i; for i in $(seq 1 60); do eval "$1" && return 0; sleep 0.1; done; return 1; }
+arrows() { grep -c "| $ARTASK | app | .* | $1 |" ~/uhome/ledger.md || true; }
+arfresh() { # a task session that just ended its turn: registry says working, Claude Code lists it as finished
+  sed -i.bak "/| $ARTASK | app |/d" ~/uhome/ledger.md; rm -f ~/uhome/ledger.md.bak ~/uhome/auto-resume ~/uhome/auto-resume-delays ~/stub/bg-args ~/stub/stop.log ~/uhome/.unigent/autoresume/app.pid
+  $U reg set app Status=working Session=dddd0001 "Task ID=$ARTASK" Level=L2 >/dev/null
+  echo '[{"kind":"background","id":"dddd0001","sessionId":"dddd0001-0000","status":"idle","state":"done","name":"app-'$ARTASK'-L2"}]' > ~/stub/agents.json
+}
+arfresh; check "auto-resume: error turn is resumed with a labelled note" "hook log-turn Stop '$ARERR'; hook notify Stop '$ARERR'; await 'test \$(arrows auto-resume) = 1' && grep -q 'attempt 1/3: dddd0001->deadbeef (ENOTFOUND)' ~/uhome/ledger.md && grep -q 'Note from the orchestrator (automatic; the owner did not write this): your last turn failed on a transient network or API error' ~/stub/bg-args && grep -q 'Continue where you were' ~/stub/bg-args && test \$(state) = working && test \$($U reg get app Session) = deadbeef"
+arfresh; check "auto-resume: the error turn never marks the project as waiting" "hook notify Stop '$ARERR'; test \$(state) = working"
+arfresh; for i in 1 2 3; do echo "| $(date +%F) | 10:0$i | $ARTASK | app | L2 | - | auto-resume | attempt $i/3 |" >> ~/uhome/ledger.md; done
+check "auto-resume: after the last attempt: failed, one ledger row, one notice" "hook log-turn Stop '$ARERR'; await 'test \$(arrows auto-resume-gave-up) = 1' && test \$(state) = failed && hook log-turn Stop '$ARERR'; sleep 1; test \$(arrows auto-resume-gave-up) = 1 && test \$(arrows auto-resume) = 3 && test ! -f ~/stub/bg-args"
+arfresh; echo off > ~/uhome/auto-resume
+check "auto-resume off: an error turn behaves as before (waits for the owner)" "hook log-turn Stop '$ARERR'; hook notify Stop '$ARERR'; sleep 1; test \$(state) = needs-input && test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args"
+arfresh
+check "default: a plain question still waits for the owner" "hook log-turn Stop 'Which one do you want?'; hook notify Stop 'Which one do you want?'; sleep 1; test \$(state) = needs-input && test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args"
+arfresh
+ARLONG=$(python3 -c "print('The ENOTFOUND handling is done in client.py; '*40)")
+check "default: a long answer that mentions a network error is not an error turn" "hook notify Stop \"\$ARLONG\"; sleep 1; test \$(state) = needs-input && test \$(arrows auto-resume) = 0"
+arfresh
+check "default: a finished result is unchanged" "hook log-turn Stop 'Status: done\\nSummary: ENOTFOUND is now retried'; sleep 1; test \$(state) = idle && test \$(arrows auto-resume) = 0 && test \$(arrows finished) = 1"
+arfresh; $U reg set app Status=paused >/dev/null
+check "auto-resume never resumes a paused session" "hook log-turn Stop '$ARERR'; hook notify Stop '$ARERR'; sleep 1; test \$(state) = paused && test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args"
+arfresh; $U reg set app Status=needs-input >/dev/null
+check "auto-resume never resumes a session waiting for the owner" "bash $P/scripts/autoresume.sh app dddd0001 ENOTFOUND; test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args && grep -q 'auto-resume-skipped | status needs-input' ~/uhome/ledger.md"
+arfresh; echo "| 2020-01-01 | 08:00 | $ARTASK | app | L2 | sonnet | dispatched | dddd0001 |" >> ~/uhome/ledger.md
+check "auto-resume stops once the time budget is spent" "bash $P/scripts/autoresume.sh app dddd0001 ENOTFOUND; test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args && grep -q 'auto-resume-skipped | time budget spent' ~/uhome/ledger.md && test \$(state) = failed"
+arfresh; echo "| $(date +%F) | $(date +%H:%M) | $ARTASK | app | L2 | sonnet | dispatched | dddd0001 |" >> ~/uhome/ledger.md; printf 'red\n' > ~/uhome/usage-mode.keep; cp ~/uhome/usage-mode ~/uhome/usage-mode.orig; echo red > ~/uhome/usage-mode
+check "auto-resume stops when the usage mode is red" "bash $P/scripts/autoresume.sh app dddd0001 ENOTFOUND; test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args && grep -q 'usage mode' ~/uhome/ledger.md"
+cp ~/uhome/usage-mode.orig ~/uhome/usage-mode; rm -f ~/uhome/usage-mode.keep ~/uhome/usage-mode.orig
+arfresh; echo 2 > ~/uhome/auto-resume-delays; echo "| $(date +%F) | $(date +%H:%M) | $ARTASK | app | L2 | sonnet | dispatched | dddd0001 |" >> ~/uhome/ledger.md
+check "auto-resume-delays sets the limit (one entry = one attempt)" "echo \"| $(date +%F) | 10:01 | $ARTASK | app | L2 | - | auto-resume | attempt 1/1 |\" >> ~/uhome/ledger.md; bash $P/scripts/autoresume.sh app dddd0001 ENOTFOUND; test \$(arrows auto-resume) = 1 && test \$(arrows auto-resume-gave-up) = 1"
+check "classifier: transient errors yes, results and questions no" "( for m in 'Error: socket hang up' 'API Error: 529 overloaded_error' 'The response stopped arriving' 'read ECONNRESET' 'API Error: 503 Service Unavailable' 'connection reset by peer'; do printf '%s' \"\$m\" | python3 -I $P/scripts/autoresume.py transient || exit 1; done; for m in 'Which one?' 'Status: done' 'I fixed the 500 line file' 'Please review the overloaded function'; do printf '%s' \"\$m\" | python3 -I $P/scripts/autoresume.py transient && exit 1; done; exit 0 )"
+# status finds a failed last turn the Stop hook missed
+arfresh; mkdir -p ~/.claude/projects/p; printf '%s\n' '{"type":"user","message":{"content":"go"}}' "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$ARERR\"}]}}" > ~/.claude/projects/p/dddd0001-0000.jsonl
+check "auto-resume: status notices a failed last turn" "$U status >/dev/null; await 'test \$(arrows auto-resume) = 1' && test \$($U reg get app Session) = deadbeef"
+arfresh; printf '%s\n' '{"type":"user","message":{"content":"go"}}' '{"type":"assistant","message":{"content":[{"type":"text","text":"All done, waiting for review."}]}}' > ~/.claude/projects/p/dddd0001-0000.jsonl
+check "status leaves a normal last turn alone" "$U status >/dev/null; sleep 1; test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args"
+rm -rf ~/.claude/projects/p; arfresh; rm -f ~/uhome/auto-resume ~/uhome/auto-resume-delays ~/stub/agents.json ~/stub/bg-args; sed -i.bak "/| $ARTASK | app |/d" ~/uhome/ledger.md; rm -f ~/uhome/ledger.md.bak
+$U reg set app Session=- Status=idle >/dev/null; unset UNIGENT_AUTORESUME_UNIT
 
 unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"
