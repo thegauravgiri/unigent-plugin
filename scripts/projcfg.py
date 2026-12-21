@@ -244,9 +244,87 @@ def kill_tree(proc):
         pass
 
 
+USER_BIN_DIRS = (".local/bin", ".cargo/bin", ".volta/bin", ".pyenv/shims", ".pyenv/bin", ".local/share/pnpm",
+                 "Library/pnpm", ".bun/bin", "go/bin", ".nvm/current/bin", ".asdf/shims", ".deno/bin")
+LOGIN_PATH_TTL = 24 * 3600
+
+
+def user_path_enabled():
+    """On by default; `off` in the home file setup-path (or UNIGENT_USER_PATH=off) keeps the PATH exactly as it is."""
+    v = (os.environ.get("UNIGENT_USER_PATH") or "").strip().lower()
+    if not v:
+        try:
+            v = read_file(os.path.join(home(), "setup-path")).strip().lower()
+        except SystemExit:
+            v = ""
+    return v not in ("off", "no", "false", "0")
+
+
+def login_path():
+    """PATH of the owner's login shell (never interactive, never a project file), cached per home for a day.
+    The cache is keyed on the shell so a changed $SHELL is looked up again."""
+    sh = os.environ.get("SHELL") or ""
+    if not sh or os.name == "nt" or not os.path.isfile(sh):
+        return ""
+    cache = os.path.join(home(), "cache", "login-path")
+    try:
+        lines = read_file(cache).split("\n")
+        if len(lines) >= 3 and lines[0] == sh and time.time() - float(lines[1]) < LOGIN_PATH_TTL:
+            return lines[2]
+    except (ValueError, SystemExit):
+        pass
+    try:
+        r = subprocess.run([sh, "-l", "-c", 'printf "%s" "$PATH"'], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=10, errors="replace")
+        out = r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else ""
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    if out:
+        try:
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            with open(cache, "w", encoding="utf-8", newline="\n") as f:
+                f.write(f"{sh}\n{int(time.time())}\n{out}\n")
+        except OSError:
+            pass
+    return out
+
+
+def build_path(base):
+    """The PATH for setup and test commands: the current entries first and unchanged, then the login shell's, then
+    common user-local bin dirs that exist. Append-only, so a tool found today is still found in the same place."""
+    if not user_path_enabled():
+        return base
+    seen, out = set(), []
+    me = os.path.expanduser("~")
+    extra = [d for d in login_path().split(os.pathsep) if d]
+    extra += [os.path.join(me, d) for d in USER_BIN_DIRS]
+    for d in base.split(os.pathsep) + extra:
+        if d and d not in seen and (d in base.split(os.pathsep) or os.path.isdir(d)):
+            seen.add(d)
+            out.append(d)
+    return os.pathsep.join(out)
+
+
+def missing_tool(text, code):
+    """(tool, hint) when output says a command was not found, else None."""
+    m = re.search(r"(?m)(?:^|[\s:])([A-Za-z0-9_.+-]+): (?:command )?not found", text or "") \
+        or re.search(r"(?m)^(?:env: |sh: \d+: )?'?([A-Za-z0-9_.+-]+)'?: No such file or directory$", text or "")
+    if not m and code != 127:
+        return None
+    tool = m.group(1) if m else "a command"
+    if tool in ("pnpm", "yarn"):
+        hint = "run `corepack enable` once (it ships with Node), or add the directory holding it to PATH"
+    elif tool in ("uv", "poetry", "pipx"):
+        hint = "install it for your user, then make sure ~/.local/bin is on PATH"
+    else:
+        hint = "install it, or add its directory to PATH"
+    return tool, hint + ", or put it in the project's setup command, e.g. `setup: PATH=\"$HOME/<dir>:$PATH\" <command>`"
+
+
 def popen(cmd, cwd, env=None):
     kw = {"start_new_session": True} if os.name != "nt" else {}
     e = dict(os.environ)
+    e["PATH"] = build_path(e.get("PATH", ""))
     e.update(env or {})
     return subprocess.Popen(["bash", "-c", cmd], cwd=cwd, env=e, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
@@ -348,6 +426,10 @@ def run_setup(row, wt, log, status):
         if code != 0:
             result, failed = f"failed (exit {code})", cmd
             say(f"(exit {code})")
+            mt = missing_tool("\n".join(tail), code)
+            if mt:
+                result = f"failed (exit {code}; {mt[0]}: command not found. Fix: {mt[1]})"
+                say(f"missing tool: {mt[0]}. Fix: {mt[1]}")
             lines.extend(tail)
             break
     f.close()

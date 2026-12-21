@@ -785,6 +785,26 @@ reset_fix fixp $FX
 printf 'setup: sleep 30\nsetup: echo after\n' > ~/uhome/projects/fixp/project.conf
 check "a setup that outlasts the time limit is cut off and reported" "S=\$(date +%s); UNIGENT_SETUP_TIMEOUT=2 $U dispatch fixp L0 ~/uhome/briefs/s.md > /tmp/dp 2>&1; E=\$(date +%s); grep -q '^dispatched:' /tmp/dp && grep -q 'setup: timeout' /tmp/dp && grep -q 'echo after' ~/stub/bg-args && test \$((E-S)) -lt 20"
 reset_fix fixp $FX
+# setup finds tools in user-local dirs that are not on the base PATH
+mkdir -p ~/.local/bin ~/fakeshell
+printf '#!/usr/bin/env bash\necho fake-tool-ran > fake-tool-marker.txt\n' > ~/.local/bin/uniglocal; chmod +x ~/.local/bin/uniglocal
+printf '#!/usr/bin/env bash\n# stands in for the login shell: prints a PATH only a login shell would have\nprintf "%%s" "$HOME/fakeshell:/usr/bin"\n' > ~/fakeshell/sh; chmod +x ~/fakeshell/sh
+printf '#!/usr/bin/env bash\necho viashell > viashell-marker.txt\n' > ~/fakeshell/uniglogin; chmod +x ~/fakeshell/uniglogin
+printf 'setup: uniglocal\n' > ~/uhome/projects/fixp/project.conf
+check "negative: with setup-path off a tool outside the base PATH is still not found (old behaviour)" "echo off > ~/uhome/setup-path; $U dispatch fixp L0 ~/uhome/briefs/s.md > /tmp/dp 2>&1; grep -q '^dispatched:' /tmp/dp && test ! -e \$(FXWT)/fake-tool-marker.txt && grep -q 'setup: failed' /tmp/dp"
+reset_fix fixp $FX
+rm -f ~/uhome/setup-path
+check "default: a tool in ~/.local/bin is found without being on the base PATH" "$U dispatch fixp L0 ~/uhome/briefs/s.md > /tmp/dp 2>&1; grep -q 'setup: ok' /tmp/dp && test -f \$(FXWT)/fake-tool-marker.txt"
+reset_fix fixp $FX
+printf 'setup: uniglogin\n' > ~/uhome/projects/fixp/project.conf
+check "the login shell's PATH is used and cached in the home" "SHELL=\$HOME/fakeshell/sh $U dispatch fixp L0 ~/uhome/briefs/s.md > /tmp/dp 2>&1; grep -q 'setup: ok' /tmp/dp && test -f \$(FXWT)/viashell-marker.txt && grep -q fakeshell ~/uhome/cache/login-path"
+reset_fix fixp $FX
+printf 'setup: pnpm-nonexistent-tool install\n' > ~/uhome/projects/fixp/project.conf
+check "a command still not found is named with a fix in the dispatch line, log and prompt" "$U dispatch fixp L0 ~/uhome/briefs/s.md > /tmp/dp 2>&1; grep -q 'pnpm-nonexistent-tool: command not found. Fix:' /tmp/dp && grep -q 'missing tool: pnpm-nonexistent-tool' \$($U home fixp)/setup.log && grep -q 'Fix:' ~/stub/bg-args"
+reset_fix fixp $FX
+printf 'setup: pnpm-x\n' > /dev/null
+check "a missing pnpm suggests corepack enable" "python3 -I -c \"import sys; sys.path.insert(0,'$P/scripts'); import projcfg; print(projcfg.missing_tool('bash: line 1: pnpm: command not found',127)[1])\" | grep -q 'corepack enable'"
+check "base PATH entries keep their order when the PATH is extended" "UNIGENT_HOME=\$HOME/uhome python3 -I -c \"import sys; sys.path.insert(0,'$P/scripts'); import projcfg; p=projcfg.build_path('/usr/bin:/bin').split(':'); assert p[:2]==['/usr/bin','/bin']\""
 # secrets are never copied unless the owner opts in
 printf 'API_KEY=abcdefgh12345678\n' > $FX/.env; cp $FX/.env $FX/.env.local; echo 'KEY=placeholder' > $FX/.env.example; echo cfg > $FX/cfg.json
 ln -s /etc/hosts $FX/linked.txt; mkdir -p ~/dev/outside && echo o > ~/dev/outside/x
