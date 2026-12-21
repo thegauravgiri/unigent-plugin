@@ -273,6 +273,9 @@ reuse_idle_minutes() { # prints the owner's wait in minutes, or nothing when non
   case "$n" in ''|*[!0-9]*) n="" ;; esac
   echo "$n"
 }
+# Signed approval is a per-user setting in the home folder: `approval` holds signed or off (default off, so
+# today's behaviour stays). Signed: a high-risk step needs a record made by the owner's own `unigent approve`.
+approval_signed() { [ "$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/approval" | tr '[:upper:]' '[:lower:]')" = signed ]; }
 # l3_slots: how many L3 tasks may work at once (home setting `l3-slots`, default 1, at most 2). Different projects
 # only: one session per project already holds. The total working cap still applies.
 l3_slots() {

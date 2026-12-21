@@ -4,6 +4,9 @@
 Prose rules can be skipped by a model; this cannot. It denies:
   - force pushes (--force, -f, --force-with-lease, +refspec), --mirror, --all, deleting remote branches
   - pushes to shared branches: main, master, dev, develop, development, staging, production, prod, release*
+  - `unigent approve` (the owner's signed approval) and reading the approval key: a model must never approve
+    for the owner. `--verify` and `--list` stay allowed. With --approve-only (the orchestrator's hook) only this
+    part runs; the push rules stay as they are there.
   - pushing tags in bulk (--tags), and `gh pr merge` / `gh repo delete`
 A plain push of the task's own branch stays possible: the owner can ask for it.
 Reads the hook JSON on stdin; prints a deny decision or nothing. Never blocks on its own errors.
@@ -92,16 +95,47 @@ def words_of(c):
     return w
 
 
-def verdict(cmd, cwd=None, depth=0):
+def check_approve(words, raw):
+    name = words[0].rsplit("/", 1)[-1]
+    if "approval.key" in raw:
+        return "the approval key is never read by a session; run `unigent approve --verify <task folder>` instead"
+    rest = words[1:]
+    if name.startswith("python") or name == "py":
+        rest = [w for w in rest if w != "-I"]
+        if rest and rest[0].rsplit("/", 1)[-1] == "approve.py":
+            rest = ["approve"] + rest[1:]
+        else:
+            return None
+    elif name != "unigent":
+        return None
+    if rest and rest[0] == "approve" and (len(rest) < 2 or rest[1] not in ("--verify", "--list")):
+        return "`unigent approve` is the owner's own command (a terminal, or `!` in the prompt); tell the owner the exact command instead"
+    return None
+
+
+def verdict(cmd, cwd=None, depth=0, approve_only=False):
     for c in split_commands(cmd):
         words = words_of(c)
         if not words:
             continue
         name = words[0].rsplit("/", 1)[-1]
+        if "approval.key" in c or name in ("unigent", "python", "python3", "py") or name.startswith("python"):
+            why = check_approve(words, c)
+            if why:
+                return why
+        if approve_only:
+            if name in SHELLS and depth < 3:
+                for k, w in enumerate(words[1:-1], 1):
+                    if w == "-c" or (w.startswith("-") and "c" in w and not w.startswith("--")):
+                        why = verdict(words[k + 1], cwd, depth + 1, True)
+                        if why:
+                            return why
+                        break
+            continue
         if name in SHELLS and depth < 3:
             for k, w in enumerate(words[1:-1], 1):
                 if w == "-c" or (w.startswith("-") and "c" in w and not w.startswith("--")):
-                    why = verdict(words[k + 1], cwd, depth + 1)
+                    why = verdict(words[k + 1], cwd, depth + 1, approve_only)
                     if why:
                         return why
                     break
@@ -128,7 +162,7 @@ def main():
         return
     inp = data.get("tool_input") or {}
     cmd = inp.get("command") or ""
-    why = verdict(cmd, data.get("cwd")) if isinstance(cmd, str) else None
+    why = verdict(cmd, data.get("cwd"), approve_only="--approve-only" in sys.argv[1:]) if isinstance(cmd, str) else None
     if why:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": f"unigent guard: {why}."}}))

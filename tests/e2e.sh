@@ -988,6 +988,27 @@ check "status leaves a normal last turn alone" "$U status >/dev/null; sleep 1; t
 rm -rf ~/.claude/projects/p; arfresh; rm -f ~/uhome/auto-resume ~/uhome/auto-resume-delays ~/stub/agents.json ~/stub/bg-args; sed -i.bak "/| $ARTASK | app |/d" ~/uhome/ledger.md; rm -f ~/uhome/ledger.md.bak
 $U reg set app Session=- Status=idle >/dev/null; unset UNIGENT_AUTORESUME_UNIT
 
+# Signed approval (home file `approval`; default off keeps today's prompt and behaviour)
+$U reg set app Status=idle Session=- >/dev/null; rm -f ~/stub/bg-args; $U dispatch app L1 ~/uhome/briefs/x.md >/dev/null 2>&1; cp ~/stub/bg-args /tmp/prompt-apoff 2>/dev/null || : > /tmp/prompt-apoff
+check "approval: default (no file) leaves the prompt as today" "grep -q 'Level rules' /tmp/prompt-apoff && ! grep -qi 'signed approval' /tmp/prompt-apoff && test ! -f ~/uhome/.unigent/approval.key"
+APTASK=$($U reg get app 'Task ID'); APDIR=$(cd ~/dev/app && cd "$(git rev-parse --git-common-dir)" && pwd -P)/unigent/tasks/$APTASK
+check "approval: off verifies nothing and --verify fails without a record" "test -d $APDIR && ! $U approve --verify $APDIR"
+echo signed > ~/uhome/approval; $U reg set app Status=idle Session=- >/dev/null; rm -f ~/stub/bg-args; $U dispatch app L1 ~/uhome/briefs/x.md >/dev/null 2>&1; cp ~/stub/bg-args /tmp/prompt-apon 2>/dev/null || : > /tmp/prompt-apon
+check "approval: signed adds the rule with the exact command" "grep -q 'Signed approval is on' /tmp/prompt-apon && grep -q 'unigent approve app' /tmp/prompt-apon && grep -q 'NOT approval' /tmp/prompt-apon"
+APTASK=$($U reg get app 'Task ID'); APDIR=$(cd ~/dev/app && cd "$(git rev-parse --git-common-dir)" && pwd -P)/unigent/tasks/$APTASK
+check "approval: relayed reply is not a record" "! $U approve --verify $APDIR"
+check "approval: owner command writes a verifiable record" "$U approve app 'run the staging migration' | grep -q approved && $U approve --verify $APDIR | grep -q 'staging migration' && grep -q '| approved | signed |' ~/uhome/ledger.md"
+check "approval: key is private and never printed" "test \$(stat -c %a ~/uhome/.unigent/approval.key 2>/dev/null || stat -f %Lp ~/uhome/.unigent/approval.key) = 600 && ! $U approve --list | grep -qF \$(cat ~/uhome/.unigent/approval.key)"
+check "approval: a note edited by hand fails" "sed -i.bak 's/staging migration/production migration/' $APDIR/approvals.jsonl && ! $U approve --verify $APDIR"
+check "approval: a record copied to another task fails" "rm -f $APDIR/approvals.jsonl; $U approve app x >/dev/null; mkdir -p $APDIR/../other && cp $APDIR/approvals.jsonl $APDIR/../other/ && ! $U approve --verify $APDIR/../other; rm -rf $APDIR/../other"
+check "approval: secrets in the note are masked" "$U approve app 'token=abc123supersecret' >/dev/null && ! grep -q abc123supersecret $APDIR/approvals.jsonl"
+GA="python3 -I $P/scripts/hooks/guard.py --approve-only"
+check "approval: guard denies the model running approve" "echo '{\"tool_input\":{\"command\":\"unigent approve app yes\"}}' | $GA | grep -q deny && echo '{\"tool_input\":{\"command\":\"bash -c \\\"unigent approve app\\\"\"}}' | $GA | grep -q deny && echo '{\"tool_input\":{\"command\":\"cat ~/uhome/.unigent/approval.key\"}}' | $GA | grep -q deny"
+check "approval: guard allows verify and normal commands" "! (echo '{\"tool_input\":{\"command\":\"unigent approve --verify /x && unigent status\"}}' | $GA | grep -q deny) && ! (echo '{\"tool_input\":{\"command\":\"git push origin main\"}}' | $GA | grep -q deny)"
+check "approval: task-session guard denies it too" "echo '{\"tool_input\":{\"command\":\"unigent approve app yes\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
+check "approval: orchestrator hook and rules are in place" "grep -q -- '--approve-only' $P/hooks/hooks.json && grep -q 'Never run .unigent approve. yourself' $P/templates/orchestrator.md"
+rm -f ~/uhome/approval; $U reg set app Status=idle Session=- >/dev/null
+
 unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
