@@ -24,8 +24,9 @@
 #   --dry-run        run every check and print the command; launch nothing, write nothing
 #
 # Session reuse (setting `session-reuse` in the home, default on): a new task for a project whose session finished
-# (result done) but is still open and idle for `reuse-idle-minutes` (default 5) stops that session (the transcript is
-# kept) and starts the new one. A brief with `Fixes: <that session's task>` resumes it in place instead. A session
+# (result done or failed) but is still open and idle stops that session at once (the transcript is kept) and starts
+# the new one; an owner-set `reuse-idle-minutes` makes it wait that long first. Processes the session started
+# (dev servers) stop with it; dispatch prints which long-running ones it can see. A brief with `Fixes: <that session's task>` resumes it in place instead. A session
 # that is working, waiting for input or paused is never stopped.
 #
 # Exit codes: 0 dispatched, 2 queued (mode or cap), 3 live session: send the printed follow-up in place, 1 refused or error.
@@ -177,7 +178,7 @@ if [ "$MODE" = amber ] && [ "$N" -ge 1 ]; then queue "amber: no parallel session
 CUR=$(reg get "$PROJECT" Session)
 # Session reuse. Only a finished session (its result says done) whose process is still open and idle qualifies;
 # anything working, waiting for input or paused is left alone. The session's own state comes from claude agents.
-REUSE_OLD="" REUSE_MIN=""
+REUSE_OLD="" REUSE_MIN="" REUSE_KIDS=""
 if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && [ "$PROJ_STATUS" != paused ] && reuse_enabled \
    && ! printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
   CUR_TASK=$(reg get "$PROJECT" "Task ID")
@@ -185,13 +186,16 @@ if [ $RESUME = 0 ] && [ "$CUR" != "-" ] && [ "$PROJ_STATUS" != paused ] && reuse
   if [ -n "$IDLE_MIN" ] && [ "$CUR_TASK" != "-" ]; then
     pyx -I "$CODE/scripts/hooks/hook.py" sync "$PROJECT" 2>/dev/null || true   # collect result.md from the worktree
     CUR_RESULT="$(task_home "$PROJ_PATH" "$CUR_TASK")/result.md"
-    if [ -f "$CUR_RESULT" ] && sed -n 's/^Status:[[:space:]]*//p' "$CUR_RESULT" | head -1 | tr '[:upper:]' '[:lower:]' | grep -q '^done'; then
+    if [ -f "$CUR_RESULT" ] && sed -n 's/^Status:[[:space:]]*//p' "$CUR_RESULT" | head -1 | tr '[:upper:]' '[:lower:]' | grep -qE '^(done|failed)'; then
+      WAIT_MIN=$(reuse_idle_minutes)
       if [ -n "$FIXES" ] && [ "$FIXES" = "$CUR_TASK" ]; then
         RESUME=1   # a fix for that very task: continue its session in place (the resume path below)
-      elif [ "$IDLE_MIN" != "?" ] && [ "$IDLE_MIN" -ge "$(reuse_idle_minutes)" ]; then
+      elif [ -z "$WAIT_MIN" ] || { [ "$IDLE_MIN" != "?" ] && [ "$IDLE_MIN" -ge "$WAIT_MIN" ]; }; then
         REUSE_OLD=$CUR; REUSE_MIN=$IDLE_MIN
+        REUSE_KIDS=$(session_children "$CUR")
+        if [ -n "$REUSE_KIDS" ]; then echo "note: stopping session $CUR also stops the long-running processes it started: $REUSE_KIDS"; fi
       else
-        queue "project busy: session $CUR finished and has been idle $([ "$IDLE_MIN" = "?" ] && echo "for an unknown time" || echo "$IDLE_MIN min"); it is reused after $(reuse_idle_minutes) idle minutes (session-reuse), or send a follow-up with a Fixes: line"
+        queue "project busy: session $CUR finished and has been idle $([ "$IDLE_MIN" = "?" ] && echo "for an unknown time" || echo "$IDLE_MIN min"); it is reused after $WAIT_MIN idle minutes (reuse-idle-minutes), or send a follow-up with a Fixes: line"
       fi
     fi
   fi
@@ -199,7 +203,12 @@ fi
 if [ $RESUME = 0 ] && [ "$PROJ_STATUS" != paused ] && [ "$CUR" != "-" ] && printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$CUR"; then
   queue "project busy: session $CUR is still running (one session per project)"
 fi
-if [ "$LEVEL" = L3 ] && printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working" {print $3}' | grep -q -- '-L3$'; then queue "an L3 task is already running"; fi
+if [ "$LEVEL" = L3 ]; then
+  L3N=$(printf '%s\n' "$RUNNING" | awk -F'\t' '$2 == "working" {print $3}' | grep -c -- '-L3$' || true)
+  if [ "$L3N" -ge "$(l3_slots)" ]; then
+    if [ "$(l3_slots)" = 1 ]; then queue "an L3 task is already running"; else queue "$L3N L3 tasks are already running (l3-slots)"; fi
+  fi
+fi
 if [ "$LEVEL" != L0 ]; then
   TODAY_N=$(grep -c "^| $(today) |.*| L[123] | [^|]* | dispatched |" "$UNIGENT/ledger.md" || true)
   CAP=$(cat "$UNIGENT/daily-cap" 2>/dev/null | tr -d '[:space:]' || true)   # owner-set; default 6
@@ -389,6 +398,7 @@ if [ $DRY = 1 ]; then
   echo "task folder: $TASK_DIR ($BRIEF_NAME)"
   [ ${#ATTACH_NAMES[@]} -eq 0 ] || echo "attachments: $(printf '%s ' "${ATTACH_NAMES[@]}")"
   [ -z "$REUSE_OLD" ] || echo "reuse: would stop finished session $REUSE_OLD (idle $REUSE_MIN min) and start the new task"
+  [ -z "$REUSE_KIDS" ] || echo "reuse: that also stops its long-running processes: $REUSE_KIDS"
   if [ "$N_STEPS" -gt 0 ] && [ -n "$START" ]; then echo "setup: would run $N_STEPS step(s) in the new worktree (limit ${UNIGENT_SETUP_TIMEOUT:-240} s in total)"; fi
   [ "$HAS_TEST" = 0 ] || [ "$LEVEL" = L0 ] || echo "baseline: test command configured; the prompt tells the session to record and diff (base commit ${START_SHA:-unknown})"
   [ -z "$WT_NEW$START" ] || [ $RESUME = 1 ] || echo "worktree: would create $WT_PATH on branch $WT_BRANCH from $START (base $BASE)"

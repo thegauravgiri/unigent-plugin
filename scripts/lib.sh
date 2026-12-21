@@ -264,13 +264,54 @@ print(json.dumps({
   fi
 }
 
-# Session reuse is a per-user setting in the home folder: `session-reuse` holds on or off (default on) and
-# `reuse-idle-minutes` the minutes a finished session must have been idle first (default 5).
+# Session reuse is a per-user setting in the home folder: `session-reuse` holds on or off (default on). A finished
+# session (result done or failed) is reused at once. `reuse-idle-minutes` is optional: when the owner puts a number
+# there, a finished session must have been idle that many minutes first (the older behaviour was 5).
 reuse_enabled() { [ "$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/session-reuse" | tr '[:upper:]' '[:lower:]')" != off ]; }
-reuse_idle_minutes() {
+reuse_idle_minutes() { # prints the owner's wait in minutes, or nothing when none is set
   local n; n=$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/reuse-idle-minutes" || true)
-  case "$n" in ''|*[!0-9]*) n=5 ;; esac
+  case "$n" in ''|*[!0-9]*) n="" ;; esac
   echo "$n"
+}
+# l3_slots: how many L3 tasks may work at once (home setting `l3-slots`, default 1, at most 2). Different projects
+# only: one session per project already holds. The total working cap still applies.
+l3_slots() {
+  local n; n=$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/l3-slots" || true)
+  case "$n" in 2) echo 2 ;; *) echo 1 ;; esac
+}
+
+# session_children <short-id>: long-running processes below that session's process (dev servers and the like), which
+# stopping the session also stops. Prints "name(pid)" words, nothing when none or when they cannot be seen.
+# Only the command name is shown, never arguments. "Long-running" is UNIGENT_CHILD_MIN_SECONDS (default 60).
+session_children() {
+  local pid
+  pid=$(agents_json --all | pyx -I -c '
+import json, sys
+for s in json.load(sys.stdin):
+    if s.get("id") == sys.argv[1] and s.get("pid"):
+        print(s["pid"]); break' "$1" 2>/dev/null) || return 0
+  [ -n "$pid" ] || return 0
+  ps -A -o pid=,ppid=,etime=,comm= 2>/dev/null | pyx -I -c '
+import os, re, sys
+root, limit = sys.argv[1], int(sys.argv[2])
+rows = {}
+for line in sys.stdin:
+    f = line.split(None, 3)
+    if len(f) == 4: rows[f[0]] = f
+def secs(e):
+    d = 0
+    if "-" in e: d, e = e.split("-", 1)
+    p = [int(x) for x in e.split(":") if x.isdigit()]
+    while len(p) < 3: p.insert(0, 0)
+    return int(d) * 86400 + p[0] * 3600 + p[1] * 60 + p[2]
+seen, todo, out = {root}, [root], []
+while todo:
+    cur = todo.pop()
+    for f in rows.values():
+        if f[1] == cur and f[0] not in seen:
+            seen.add(f[0]); todo.append(f[0])
+            if secs(f[2]) >= limit: out.append("%s(%s)" % (os.path.basename(f[3].strip()), f[0]))
+print(" ".join(out))' "$pid" "${UNIGENT_CHILD_MIN_SECONDS:-60}" 2>/dev/null || true
 }
 
 # idle_done_session <short-id>: prints "<idle minutes>" when that session is finished but still open: its

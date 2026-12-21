@@ -171,6 +171,19 @@ agents "$BIG"
 check "second L3 queued"           "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run > /tmp/q; test \$? -eq 2 && grep -q 'an L3 task is already running' /tmp/q"
 agents "$WORK1"
 check "L3 allowed beside L1"       "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run | grep -q 'checks passed'"
+# l3-slots: default 1 keeps today's rule; 2 lets a second L3 run on another project; the total cap still holds
+BIG2=$(sess aaaa0006 working busy more-20260101-0000-f-L3 /x/f 17)
+rm -f ~/uhome/l3-slots; agents "$BIG"
+check "l3-slots: default 1 -> second L3 queued as before" "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run > /tmp/q; test \$? -eq 2 && grep -q 'an L3 task is already running' /tmp/q"
+echo 2 > ~/uhome/l3-slots
+check "l3-slots: 2 -> second L3 on another project allowed" "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run | grep -q 'checks passed'"
+agents "$BIG" "$BIG2"
+check "l3-slots: 2 -> a third L3 is queued" "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run > /tmp/q; test \$? -eq 2 && grep -q 'concurrency cap\|L3 tasks are already running' /tmp/q"
+agents "$BIG" "$WORK1"
+check "l3-slots: the total working cap still applies" "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run > /tmp/q; test \$? -eq 2 && grep -q 'concurrency cap' /tmp/q"
+echo 7 > ~/uhome/l3-slots; agents "$BIG"
+check "l3-slots: a bad value means 1" "$U dispatch app L3 ~/uhome/briefs/x.md --approved --dry-run > /tmp/q; test \$? -eq 2"
+rm -f ~/uhome/l3-slots
 # cleanup decides for itself whether work is merged: \`claude rm\` deletes a worktree once its commits are pushed
 CT=20260102-0000-push; CW=$APP/.claude/worktrees/push; DONE=$(sess cccc0001 done "" app-$CT-L1 $APP); STOP=$(sess cccc0001 stopped "" app-$CT-L1 $APP)
 git -C $APP worktree add -q -b feature/push-me $CW && (cd $CW && echo p > p && git add p && git commit -qm p)
@@ -631,7 +644,14 @@ check "reuse: the ledger records it"          "grep -q '| app | L1 | - | reused 
 rr done idle done 10
 check "reuse: dry-run says what it would do and stops nothing" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; grep -q 'would stop finished session rrrr0001' /tmp/ru && test ! -s ~/stub/stop.log"
 rr done idle done 2
-check "reuse: idle under N minutes -> queued as project busy, nothing stopped" "$U dispatch app L1 ~/uhome/briefs/ru.md > /tmp/ru 2>&1; test \$? -eq 2 && grep -q 'project busy: session rrrr0001 finished' /tmp/ru && test ! -s ~/stub/stop.log && test ! -f ~/stub/bg-args"
+echo 5 > ~/uhome/reuse-idle-minutes   # the owner keeps the older 5-minute wait: that behaviour is unchanged
+check "negative: with reuse-idle-minutes set, idle under N minutes -> queued as project busy, nothing stopped" "$U dispatch app L1 ~/uhome/briefs/ru.md > /tmp/ru 2>&1; test \$? -eq 2 && grep -q 'project busy: session rrrr0001 finished' /tmp/ru && test ! -s ~/stub/stop.log && test ! -f ~/stub/bg-args"
+check "reuse: default (no setting) reuses a finished session at once, even idle 2 min" "rm -f ~/uhome/reuse-idle-minutes; $U dispatch app L1 ~/uhome/briefs/ru.md --dry-run | grep -q 'would stop finished session rrrr0001 (idle 2 min)'"
+rr done idle failed 2
+check "reuse: a failed result is finished too" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run | grep -q 'would stop finished session rrrr0001'"
+rr done idle done 2
+echo 5 > ~/uhome/reuse-idle-minutes
+check "reuse: a set wait of 5 still holds the 2-minute-idle session" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/q; test \$? -eq 2"
 echo 1 > ~/uhome/reuse-idle-minutes
 check "reuse: the idle minutes are a setting"  "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run | grep -q 'would stop finished session rrrr0001 (idle 2 min)'"
 rm -f ~/uhome/reuse-idle-minutes
@@ -657,6 +677,13 @@ OLD3=$HOME/oldplugin3; mkdir -p $OLD3; git -C $P archive 47eef85 2>/dev/null | t
 rr done idle done 30; rm -rf ~/uhome-old3; cp -R ~/uhome ~/uhome-old3
 check "negative: the previous release does not reuse the finished idle session" "test -d $OLD3/bin && UNIGENT_HOME=\$HOME/uhome-old3 bash $OLD3/bin/unigent dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; ! grep -q 'would stop' /tmp/ru"
 check "negative: the contrast, the new code does reuse it" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run | grep -q 'would stop finished session rrrr0001'"
+# a reused session's long-running child processes are named before they stop
+rr done idle done 30
+bash -c 'sleep 300 & wait' & KIDP=$!; sleep 1
+agents "$(sess rrrr0001 idle idle app-$RT-L1 $APP $KIDP)"
+check "reuse: names the long-running child process that will stop" "UNIGENT_CHILD_MIN_SECONDS=0 $U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; grep -q 'long-running processes: sleep(' /tmp/ru"
+check "reuse: a young child is not listed (default 60 s)" "$U dispatch app L1 ~/uhome/briefs/ru.md --dry-run > /tmp/ru 2>&1; grep -q 'would stop finished session' /tmp/ru && ! grep -q 'long-running processes' /tmp/ru"
+pkill -P $KIDP 2>/dev/null; kill $KIDP 2>/dev/null; wait 2>/dev/null
 rm -f ~/stub/agents.json ~/stub/stop.log; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
 # ---- per-project worktree setup and test baselines ----
 echo 60 > ~/uhome/daily-cap; rm -f ~/stub/agents.json ~/stub/agents-all.json
