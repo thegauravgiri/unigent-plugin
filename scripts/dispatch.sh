@@ -21,6 +21,8 @@
 #   --bootstrap      for a dormant project with no CLAUDE.md: write one (L1). Brief "-" uses templates/bootstrap-brief.md
 #   --attach <file>  copy a file (screenshot, log, PDF) into the task folder's context/ and list it in the brief the
 #                    session reads; repeatable. A missing file, or one over UNIGENT_ATTACH_MAX_MB (default 25), refuses the dispatch.
+#   (brief line `Checks: light | full`, default full: light asks the session for a build or syntax check plus one
+#    targeted check of the changed behaviour, no full screenshot, Lighthouse or regeneration suites.)
 #   --dry-run        run every check and print the command; launch nothing, write nothing
 #
 # Session reuse (setting `session-reuse` in the home, default on): a new task for a project whose session finished
@@ -130,6 +132,21 @@ if [ "$LEVEL" = L0 ]; then
   fi
 fi
 
+# The brief's "Checks:" line: full (default; the prompt stays exactly as it always was) or light. Light tells the
+# session to verify a small change in proportion. Missing, empty or the unedited template line means full; a real
+# value other than light or full is refused, so a typo cannot silently run the wrong amount of checking.
+RAW_CHECKS=$(brief_field Checks)
+CHECKS=$(printf '%s' "$RAW_CHECKS" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z].*//')
+case "$RAW_CHECKS" in ''|'<'*|*'|'*) CHECKS=full ;; esac
+case "$CHECKS" in
+  full|light) ;;
+  *) die "the brief's Checks line says '$RAW_CHECKS'; use light or full" ;;
+esac
+CHECKS_RULE=""
+if [ "$CHECKS" = light ]; then
+  CHECKS_RULE=" Checks: light. The brief marks this a small change: verify it in proportion. Run the build or a syntax check, plus one targeted check of the behaviour you changed. Do not run full screenshot sets, Lighthouse or multi-format regeneration unless the change touches them. Everything else in the 'Done when' criteria still applies, and say in the result which checks you ran."
+fi
+
 # "Fixes: <task-id>" and "Trial: control" are recorded with the helper in the ledger, for trial-report.
 FIXES=$(brief_field Fixes | sed 's/[*_`[:space:]].*//')
 case "$FIXES" in none|'<'*) FIXES="" ;; esac
@@ -138,6 +155,7 @@ TAGS=""
 [ "$HELPER" = none ] || TAGS="helper=$HELPER"
 if brief_field Trial | grep -qi '^control'; then TAGS="$TAGS trial=control"; fi
 [ -z "$FIXES" ] || TAGS="$TAGS fixes=$FIXES"
+[ "$CHECKS" = full ] || TAGS="$TAGS checks=$CHECKS"
 tag() { if [ -n "$TAGS" ]; then ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" tags "${TAGS# }"; fi; }
 
 queue() { # queue <reason>
@@ -358,7 +376,7 @@ fi
 PROMPT="You are the lead session for task $TASK_ID in project $PROJECT, at escalation level $LEVEL.
 Task folder (brief and context): $TASK_DIR
 1. Read $TASK_DIR/$BRIEF_NAME and this project's CLAUDE.md before anything else. Reviewed patterns (and group notes, if any) are in $TASK_DIR/context/; read the ones the brief names.$LAST_RULE
-2. Level rules: $RULES$HELPER_RULE
+2. Level rules: $RULES$HELPER_RULE$CHECKS_RULE
 3. Workspace: $WORKSPACE
 4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing. High-risk work at any level: if it touches production, data migrations, authentication or billing, save plan.md and ask the owner (rule 6b) before you build, unless the brief says 'Plan approved by the owner'.
 5. Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as 'Reply from the owner' counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking.
@@ -387,6 +405,7 @@ if [ $DRY = 1 ]; then
   echo "DRY RUN: checks passed (mode $MODE, $N running)."
   if [ -n "${LIVE_NAME:-}" ]; then echo "live session $SHORT ($LIVE_NAME): would print a follow-up to send in place (exit 3)"; exit 0; fi
   echo "task folder: $TASK_DIR ($BRIEF_NAME)"
+  [ "$CHECKS" = full ] || echo "checks: light (the prompt asks for a build or syntax check plus one targeted check)"
   [ ${#ATTACH_NAMES[@]} -eq 0 ] || echo "attachments: $(printf '%s ' "${ATTACH_NAMES[@]}")"
   [ -z "$REUSE_OLD" ] || echo "reuse: would stop finished session $REUSE_OLD (idle $REUSE_MIN min) and start the new task"
   if [ "$N_STEPS" -gt 0 ] && [ -n "$START" ]; then echo "setup: would run $N_STEPS step(s) in the new worktree (limit ${UNIGENT_SETUP_TIMEOUT:-240} s in total)"; fi
@@ -408,7 +427,7 @@ if [ -n "${LIVE_NAME:-}" ]; then
   tag
   echo "live: session $SHORT is still open; send the follow-up in place with SendMessage now"
   echo "  to: $LIVE_NAME"
-  echo "  message: Follow-up from the owner (relayed by the orchestrator): read $TASK_DIR/$BRIEF_NAME and do it in this same session and workspace, under the same rules. Write result.md and handoff.md again when done.$(printf '%s' "$HELPER_RULE" | tr '\n' ' ' | tr -s ' ')"
+  echo "  message: Follow-up from the owner (relayed by the orchestrator): read $TASK_DIR/$BRIEF_NAME and do it in this same session and workspace, under the same rules. Write result.md and handoff.md again when done.$(printf '%s' "$HELPER_RULE$CHECKS_RULE" | tr '\n' ' ' | tr -s ' ')"
   echo "then, once SendMessage succeeded: unigent dispatch --sent $PROJECT $LEVEL"
   echo "(or rerun with UNIGENT_RESUME_RESTART=1 to stop it and resume a copy instead)"
   exit 3

@@ -136,6 +136,30 @@ check "reply resume: no --context = old message" "$U reply app 'plain answer' | 
 check "reply resume: --context part" "$U reply app 'plain answer' --context 'fact one' | grep -q answered && grep -qF \"Context checked by the orchestrator (facts, not the owner's decision): fact one\" ~/stub/bg-args"
 check "reply: --context missing value fails" "! $U reply app x --context 2>/dev/null"
 rm -f ~/stub/agents.json
+# Checks: light | full (brief line; default full keeps today's prompt)
+check "checks: template placeholder dry-run = full" "grep -q '^Checks:' $P/templates/task-brief.md && $U dispatch app L1 ~/uhome/briefs/x.md --dry-run > /tmp/ck0; grep -q 'checks passed' /tmp/ck0 && ! grep -q '^checks:' /tmp/ck0"
+sed 's/^Checks:.*/Checks: light, because a two-line copy edit/' ~/uhome/briefs/x.md > ~/uhome/briefs/light.md
+sed 's/^Checks:.*/Checks: sometimes/' ~/uhome/briefs/x.md > ~/uhome/briefs/badchk.md
+sed '/^Checks:/d' ~/uhome/briefs/x.md > ~/uhome/briefs/nochk.md
+check "checks: light shown in dry-run" "$U dispatch app L1 ~/uhome/briefs/light.md --dry-run | grep -q '^checks: light'"
+check "checks: bad value refused" "! $U dispatch app L1 ~/uhome/briefs/badchk.md --dry-run 2>&1 | grep -q 'checks passed' && $U dispatch app L1 ~/uhome/briefs/badchk.md --dry-run 2>&1 | grep -q 'use light or full'"
+check "checks: no line = full (dry-run)" "$U dispatch app L1 ~/uhome/briefs/nochk.md --dry-run | grep -q 'checks passed'"
+cp ~/uhome/ledger.md /tmp/ledger.ck; cp ~/uhome/registry.md /tmp/registry.ck
+for b in x nochk light; do
+  $U reg set app Status=idle Session=- >/dev/null
+  rm -f ~/stub/bg-args; $U dispatch app L1 ~/uhome/briefs/$b.md >/dev/null 2>&1
+  cp ~/stub/bg-args /tmp/prompt-$b 2>/dev/null || : > /tmp/prompt-$b
+done
+check "checks: default prompt has no light rule" "grep -q 'Level rules' /tmp/prompt-x && grep -q 'Level rules' /tmp/prompt-nochk && ! grep -qi 'checks: light' /tmp/prompt-x /tmp/prompt-nochk && ! grep -q 'Lighthouse' /tmp/prompt-x"
+check "checks: light prompt carries the rule" "grep -q 'Checks: light. The brief marks this a small change' /tmp/prompt-light && grep -q 'Lighthouse' /tmp/prompt-light"
+check "checks: light tagged in ledger" "grep -q 'checks=light' ~/uhome/ledger.md"
+cp /tmp/ledger.ck ~/uhome/ledger.md; cp /tmp/registry.ck ~/uhome/registry.md   # the real dispatches above must not count toward later caps
+echo '[{"kind":"background","id":"deadbeef","sessionId":"deadbeef-0000","status":"idle","state":"done","name":"app-T-L0"}]' > ~/stub/agents.json
+check "reply resume: --checks light adds one line" "$U reply app 'ok' --checks light | grep -q answered && grep -q 'Checks: light for this follow-up' ~/stub/bg-args"
+check "reply resume: no --checks = no light line" "$U reply app 'ok2' | grep -q answered && ! grep -q 'Checks: light' ~/stub/bg-args"
+check "reply resume: --checks full = unchanged" "$U reply app 'ok3' --checks full | grep -q answered && ! grep -q 'Checks: light' ~/stub/bg-args"
+check "reply: --checks bad value fails" "! $U reply app x --checks heavy 2>/dev/null"
+rm -f ~/stub/agents.json
 # a newer watchdog for the same project retires the older one, so a follow-up's fresh budget is not cut short
 echo '[{"kind":"background","id":"cafe0001","sessionId":"cafe0001-0000","state":"working","status":"busy","name":"app-W-L0"}]' > ~/stub/agents.json
 UNIGENT_WATCHDOG_INTERVAL=1 nohup bash "$P/scripts/watchdog.sh" app cafe0001 30 >/dev/null 2>&1 & W1=$!
