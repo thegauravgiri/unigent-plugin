@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.4 (2026-12-22)
+
+- **Live board: aligned lists, padding and a 100-column dock.** The panel is padded on every side. Docked beside the chat it asks for 100 columns (a wider terminal is what makes it wider; a width you dragged it to still wins). The board is now aligned lists with a selection: Enter opens a row, Esc goes back, and long text is cut with `…`. The tab row stays pinned at the bottom. Tabs are now **Projects**, **Ledger**, **Queue** and **Questions**; Agents and Registry are removed.
+- **Projects fold out into an indented agent tree.** Enter or `→` on a project lists its agents (the lead, helpers and other sessions) with their state, indented under the project; `←` closes it.
+- **Readable dark highlight.** The selected row and the open tab stay readable on a dark highlight.
+- **The old `unigent-board` local plugin is no longer needed.** The panel ships in the plugin; remove the local copy as README "Live board" describes.
+
 ## 0.3.3
 
 - **Live board: minimal redesign.** One line per project (glyph, name, activity, age), no section headers, borders, levels or hotkey numbers. Click a row to expand it (one at a time): summary, next step, branch, then `chat`, `peek` and, while running, `pause`. Questions are capped with `more ▸`, options are listed one per line, idle projects fold into `N idle ▸`, and the chat view shows the last 10 events with the brief folded. The board has a block-letter `unigent` title with the running plugin version. In the chat view your messages, older results and agent messages open in place (`▸`, `▾ less`). The message box there is boxed, and names and inputs line up. Hotkeys are now `o`, `p` and `b`.
