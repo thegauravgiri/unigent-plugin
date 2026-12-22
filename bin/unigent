@@ -9,7 +9,7 @@ S="$CODE/scripts"
 [ -n "${UNIGENT_PY:-}" ] || { echo "unigent: needs Python 3.8 or later (python3, python or the py launcher)" >&2; exit 127; }
 cmd=${1:-help}; [ $# -gt 0 ] && shift
 case "$cmd" in
-  status|dispatch|pause|close|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage|autoresume)
+  status|dispatch|pause|close|release|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage|autoresume)
     exec bash "$S/$cmd.sh" "$@" ;;
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
   reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;
@@ -39,6 +39,7 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent questions                      what waiting sessions are asking
   unigent reply <project> "<answer>"     continue a waiting session with your words
   unigent push <project> [branch] [--dry-run]
+  unigent release <project> [--dry-run]  fast-forward the base branch from the shared working branch; pushes nothing
   unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F]   push and open a pull request into Base
   unigent onboard ... | discover | cleanup [project] [--dry-run]
   unigent usage [--json]                 5-hour and weekly usage, and the mode it implies
@@ -53,7 +54,7 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent home <project>                 folder of the project's latest task
   unigent template <name>                print a brief or result template
   unigent setup [home] [--roots <dir>]   one-time setup;  unigent start [--new]  open the orchestrator
-  unigent dev-mode on|off|status         run the local plugin checkout instead of the published one
+  unigent dev-mode on|off|status         run the local plugin checkout (or its shared branch's worktree) instead of the published one
   unigent version | path
 
 In a terminal, alias it once:  alias unigent="$(unigent path)/bin/unigent"  (run from Claude Code to print it)

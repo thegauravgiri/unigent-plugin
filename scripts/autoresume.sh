@@ -65,7 +65,7 @@ while :; do
   # A finished-turn process that is still open would make a resume fork a copy; stop it first (nothing is lost).
   claude stop "$SID" >/dev/null 2>&1 || true
   FULL=$(full_session_id "$SID"); [ -n "$FULL" ] || { row auto-resume-failed "cannot resolve session $SID"; continue; }
-  session_args "$LEVEL"
+  session_args "$LEVEL" "$PROJECT"
   MSG="Note from the orchestrator (automatic; the owner did not write this): your last turn failed on a transient network or API error ($LABEL), not on anything you did. Continue where you were, under the same brief and rules: check your task folder and git status first, do not redo finished work."
   OUT=$(cd "$P" && claude --resume "$FULL" --bg --model "$MODEL" --effort "$EFFORT" --name "$PROJECT-$TASK-$LEVEL" "${SESSION_ARGS[@]}" -- "$MSG" 2>&1) \
     || { row auto-resume-failed "attempt $((N+1))/$MAX: could not resume $SID"; continue; }

@@ -92,6 +92,7 @@ Each result can carry a "lesson candidate". These collect in an inbox you review
 
 ### Hygiene
 - Each project has a **base branch**: task branches start from it and "merged" means merged into it. By default it is the remote's default branch; if your team merges into `dev` or `develop`, onboarding proposes that (it asks once, only when the branch exists on the remote and recent merges target it), or set it any time: `unigent reg set <project> Base develop`. Pull requests target the base; cleanup deletes a task branch only once it is in `origin/<base>`.
+- A project can instead use **one shared working branch** (off by default): `unigent reg set <project> Work dev`. Every task then commits on `dev`, one after another, in one persistent worktree, and `unigent release <project>` fast-forwards the base branch from it. `unigent reg set <project> Work -` turns it off. See [Changing the plugin](#changing-the-plugin) for an example.
 - Finished sessions, merged worktrees and merged task branches are cleaned up automatically, but only unigent's own. Never your sessions, never unmerged work. Task branches get standard names (`feature/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`); each task records its branch name, and cleanup only touches branches a task recorded (plus old `worktree-*` ones), never one that merely looks similar.
 - Transcripts are archived to your private home folder; per-project turn logs are kept for you, not fed back into prompts.
 - No AI co-author trailers on commits, ever.
@@ -202,7 +203,26 @@ bin/unigent dev-mode on                # Claude Code now runs this checkout, unp
 bin/unigent dev-mode off               # back to the published GitHub version
 ```
 
-To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `unigent dev-mode status` shows which copy is active.
+Changes show after a restart of the session, or after `/reload-plugins` in it: a plugin from a local folder loads in place, with no version bump. Scripts run through `unigent` use the new files at once. `CLAUDE_CODE_PLUGIN_DIR_WATCH` does not help here, as it reloads `--plugin-dir` and skills-directory mods only. `unigent dev-mode status` names the folder, the branch and the commit being run.
+
+To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`.
+
+### See every change at once: a shared working branch
+
+By default each task gets its own branch, so dev mode shows a change only after you merge it. With a shared working branch, the project's tasks all commit on one branch and dev mode runs that branch:
+
+```
+unigent reg set unigent-plugin Work dev   # any project name and branch name
+unigent dev-mode on                       # runs the dev branch's worktree (created from the base branch if missing)
+# restart the orchestrator session
+unigent dev-mode off                      # back to the live version at any time
+```
+
+- Every task of the project runs in that one worktree (`.claude/worktrees/work-dev`, or wherever under `.claude/worktrees/` the branch already is), one after another. Each result still says what changed and names the branch.
+- A dispatch is refused while the worktree has uncommitted files, and queued while the last session is paused or waiting for your answer.
+- Cleanup never removes that worktree or branch (the worktree is `git worktree lock`ed). Task sessions cannot push the branch or release it.
+- **Going live:** `unigent release <project>` (`--dry-run` to look first) fast-forwards the base branch from the working branch. It pushes nothing: push the base branch yourself, or ask the orchestrator to. It is refused while a task is working or when the base has commits the working branch lacks.
+- The setting is kept in the unigent home (`projects/<project>/work-branch`), so switching to an older published copy does not lose it. A version without this feature ignores it and makes a branch per task.
 
 The live board has its own checks: `claude plugin test .` (draws each view from invented data) and `tsc -p panel` once Claude Code has loaded the plugin and written `.claude-plugin/types/`.
 

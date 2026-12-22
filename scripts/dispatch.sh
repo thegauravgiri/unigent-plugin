@@ -25,6 +25,9 @@
 #    targeted check of the changed behaviour, no full screenshot, Lighthouse or regeneration suites.)
 #   --dry-run        run every check and print the command; launch nothing, write nothing
 #
+# Shared working branch (`reg set <project> Work <branch>`, off by default): the session starts in that branch's one
+# persistent worktree instead of a new worktree and branch. Refused while it has uncommitted changes.
+#
 # Session reuse (setting `session-reuse` in the home, default on): a new task for a project whose session finished
 # (result done or failed) but is still open and idle stops that session at once (the transcript is kept) and starts
 # the new one; an owner-set `reuse-idle-minutes` makes it wait that long first. Processes the session started
@@ -273,6 +276,29 @@ if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   fi
 fi
 
+# Shared working branch: every task runs in its one worktree, one after another. A new task never starts on top of
+# uncommitted files, nor while an earlier session may still come back to that worktree (a question, a pause).
+WORK=$(work_branch "$PROJECT") SHARED_WT=""
+if [ -n "$WORK" ]; then
+  [ -n "$START" ] || die "$PROJECT has Work=$WORK but is not a git repository with a commit; unset it: unigent reg set $PROJECT Work -"
+  [ "$WORK" != "$BASE" ] || die "$PROJECT's Work branch is its base branch ($BASE); pick another: unigent reg set $PROJECT Work <branch>"
+  SHARED_WT=$(shared_worktree "$PROJ_PATH" "$WORK") || exit 1
+  if [ $RESUME = 0 ]; then
+    if [ -d "$SHARED_WT" ]; then
+      DIRTY=$(git -C "$SHARED_WT" status --porcelain)
+      [ -z "$DIRTY" ] || die "not dispatching: the shared worktree $SHARED_WT (branch $WORK) has uncommitted changes that this task did not make:
+$(printf '%s\n' "$DIRTY" | head -10)
+Commit or remove them there, then dispatch again."
+    fi
+    if [ "$CUR" != "-" ] && { [ "$PROJ_STATUS" = needs-input ] || [ "$PROJ_STATUS" = paused ]; }; then
+      queue "shared branch $WORK: session $CUR is $PROJ_STATUS and may still change the worktree; answer or resume it first (or drop it: unigent reg set $PROJECT Status=idle)"
+    fi
+    if printf '%s\n' "$RUNNING" | awk -F'\t' '{print $4}' | grep -qxF "$SHARED_WT"; then
+      queue "shared branch $WORK: another session is running in $SHARED_WT"
+    fi
+  fi
+fi
+
 # 5. Task folder.
 if [ $RESUME = 1 ]; then
   SHORT=$(reg get "$PROJECT" Session); TASK_ID=$(reg get "$PROJECT" "Task ID")
@@ -318,6 +344,9 @@ case $LEVEL in
 esac
 
 if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if [ -n "$SHARED_WT" ]; then
+    WORKSPACE="This folder is a git repository, and this project uses one shared working branch, $WORK, for every task. Unigent opens that branch's worktree, $SHARED_WT, and starts this session in it: do not enter or create another worktree, and never create, rename, switch, reset or rebase a branch. Earlier tasks' commits are already on the branch; commit yours on top. If \`git rev-parse --abbrev-ref HEAD\` does not print $WORK, stop before any edit and end with 'Status: blocked'. Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. Write $WORK (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt, put it on the result's Branch: line, and say in the result what you changed. Commit that folder together with your changes. Commit everything you keep before ending your turn, also when blocked or asking: the next task is refused while the worktree has uncommitted files. Never push $WORK and open no pull request from it; the owner releases it into $BASE. Base check, right after starting: if \`git merge-base --is-ancestor $START HEAD\` fails, merge $START into $WORK first (a merge, never a reset or rebase); if you cannot resolve its conflicts, abort the merge and end with 'Status: blocked'."
+  else
   WS_RULES="Right after entering the worktree and before your first commit, rename its branch to a standard name with \`git branch -m <type>/<slug>\`: type is fix for bugs, docs for docs-only work, chore for maintenance or bootstrap, otherwise feature; slug is a short kebab-case summary of the goal; if that name already exists locally or on origin (check with \`git branch --list\` and \`git ls-remote --heads origin\`), add a suffix such as -2; never use main, master, dev, develop or a release name. Write the final branch name (one line, nothing else) to .agent/tasks/$TASK_ID/branch.txt and put it on the result's Branch: line. Commit that folder together with your changes on the worktree branch, so the task record is merged with the work. Never push."
   if [ $RESUME = 0 ] && [ -n "$START" ]; then
     WORKSPACE="This folder is a git repository. Unigent already created this task's worktree from $START (base branch $BASE) and started this session in it: do not enter or create another. Treat the task folder above as read-only. In the worktree, create .agent/tasks/$TASK_ID/, copy the brief file(s) from the task folder into it (not context/), and write your task files there. $WS_RULES Base check, right after starting: run \`git merge-base --is-ancestor $START HEAD\`. The task branch must contain $START; if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base. Pull requests and merges target $BASE."
@@ -326,6 +355,7 @@ if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     if [ -n "$START" ]; then
       WORKSPACE="$WORKSPACE Base check, right after entering the worktree: run \`git merge-base --is-ancestor $START HEAD\`. The task branch must contain $START; if the command fails, stop before any edit and end with 'Status: blocked' naming the cause, a worktree cut from an older base."
     fi
+  fi
   fi
   if [ -n "$BASE" ] && [ $LEVEL != L0 ]; then   # keeps the later pull request mergeable: merge, never rebase shared history
     WORKSPACE="$WORKSPACE Before writing the result, fetch and merge origin/$BASE into the task branch (a merge, no rebase of shared history; skip it only when the repository has no remote), resolve any conflicts, rerun the checks, and say in the result that you did."
@@ -367,6 +397,8 @@ fi
 # commands itself in a worktree it creates; for a worktree the session makes, the session is told to run them.
 PROJ_RULE="" START_SHA="" HAS_TEST=0 N_SETUP=0 N_STEPS=0
 [ -z "$START" ] || START_SHA=$(git -C "$PROJ_PATH" rev-parse --verify -q "$START^{commit}" || true)
+# On a shared branch the task starts from the branch's tip, so that is what its test baseline is measured on.
+[ -z "$SHARED_WT" ] || START_SHA=$(git -C "$PROJ_PATH" rev-parse --verify -q "refs/heads/$WORK^{commit}" || printf '%s' "$START_SHA")
 if [ $RESUME = 0 ]; then
   PCFG=$(pyx -I "$CODE/scripts/projcfg.py" show "$PROJECT" 2>/dev/null || true)
   N_SETUP=$(printf '%s\n' "$PCFG" | grep -c '^setup:' || true)
@@ -402,7 +434,7 @@ No credentials, tokens or client data in task files; use placeholders such as YO
 
 # Subagent limits: none at L0/L1, one at L2, three at L3 (and role files have no Agent tool, so depth stays 1).
 NAME="$PROJECT-$TASK_ID-$LEVEL"
-session_args "$LEVEL"   # sets SESSION_ARGS (settings, subagent limits); shared with reply.sh
+session_args "$LEVEL" "$PROJECT"   # sets SESSION_ARGS (settings, subagent limits); shared with reply.sh
 ARGS=(--bg --model "$MODEL" --effort "$EFFORT" --name "$NAME" "${SESSION_ARGS[@]}")
 if [ $RESUME = 1 ]; then ARGS=(--resume "$SID" "${ARGS[@]}"); fi
 # A fresh task in a git repo gets its worktree from us, cut from START, so it starts on the project's base branch
@@ -412,7 +444,8 @@ WT_NEW=""
 if [ $RESUME = 0 ] && [ -n "$START" ]; then
   WT_TOP=$(git -C "$PROJ_PATH" rev-parse --show-toplevel)
   WT_PATH=$WT_TOP/.claude/worktrees/$TASK_ID; WT_BRANCH=worktree-$TASK_ID
-  ARGS+=(--worktree "$TASK_ID")
+  if [ -n "$SHARED_WT" ]; then WT_PATH=$SHARED_WT; WT_BRANCH=$WORK; fi
+  ARGS+=(--worktree "$(basename "$WT_PATH")")
 fi
 
 if [ $DRY = 1 ]; then
@@ -425,7 +458,9 @@ if [ $DRY = 1 ]; then
   [ -z "$REUSE_KIDS" ] || echo "reuse: that also stops its long-running processes: $REUSE_KIDS"
   if [ "$N_STEPS" -gt 0 ] && [ -n "$START" ]; then echo "setup: would run $N_STEPS step(s) in the new worktree (limit ${UNIGENT_SETUP_TIMEOUT:-240} s in total)"; fi
   [ "$HAS_TEST" = 0 ] || [ "$LEVEL" = L0 ] || echo "baseline: test command configured; the prompt tells the session to record and diff (base commit ${START_SHA:-unknown})"
-  [ -z "$WT_NEW$START" ] || [ $RESUME = 1 ] || echo "worktree: would create $WT_PATH on branch $WT_BRANCH from $START (base $BASE)"
+  if [ -n "$SHARED_WT" ]; then echo "worktree: shared $SHARED_WT on branch $WORK ($([ -d "$SHARED_WT" ] && echo reused || echo "would be created"), base $BASE)"
+  else [ -z "$WT_NEW$START" ] || [ $RESUME = 1 ] || echo "worktree: would create $WT_PATH on branch $WT_BRANCH from $START (base $BASE)"
+  fi
   printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
   echo "watchdog: $BUDGET min"
   exit 0
@@ -461,7 +496,10 @@ drop_worktree() { # undo our own worktree when the launch fails: it holds no com
 }
 # Until the session is listed, cleanup (which status runs in the background) must leave the new worktree alone.
 : > "$TASK_DIR/launching"; trap 'rm -f "$TASK_DIR/launching"' EXIT
-if [ $RESUME = 0 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
+if [ $RESUME = 0 ] && [ -n "$SHARED_WT" ]; then
+  # persistent: never dropped again, also when the launch fails
+  make_shared_worktree "$WT_TOP" "$WORK" "$START" "$SHARED_WT" || { rm -rf "$TASK_DIR"; die "could not create the shared worktree $SHARED_WT"; }
+elif [ $RESUME = 0 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
   if git -C "$WT_TOP" show-ref --verify --quiet "refs/heads/$WT_BRANCH"; then
     git -C "$WT_TOP" worktree add -q "$WT_PATH" "$WT_BRANCH" 2>&1 || { rm -rf "$TASK_DIR"; die "could not create the worktree $WT_PATH"; }
   else
@@ -472,7 +510,12 @@ fi
 if [ -n "$START" ] && [ $RESUME = 0 ]; then printf '%s\n' "$WT_PATH" > "$TASK_DIR/worktree.txt"; fi
 # Worktree setup (only for a worktree dispatch just made, and only when the owner configured it). Bounded by a total
 # time limit, logged to the task folder; a failure is reported to the session in its prompt, never fatal.
-if [ $RESUME = 0 ] && [ -n "$START" ] && [ -d "$WT_PATH" ] && [ "$N_STEPS" -gt 0 ]; then
+# A shared worktree is set up once; again only if that did not succeed.
+SETUP_DONE=0
+if [ -n "$SHARED_WT" ] && [ -d "$SHARED_WT" ]; then
+  if grep -q '^ok' "$(git -C "$SHARED_WT" rev-parse --absolute-git-dir)/unigent-setup-status" 2>/dev/null; then SETUP_DONE=1; fi
+fi
+if [ $RESUME = 0 ] && [ -n "$START" ] && [ -d "$WT_PATH" ] && [ "$N_STEPS" -gt 0 ] && [ $SETUP_DONE = 0 ]; then
   SETUP_OUT=$(pyx -I "$CODE/scripts/projcfg.py" run-setup "$PROJECT" "$WT_PATH" "$TASK_DIR/setup.log" "$(git -C "$WT_PATH" rev-parse --absolute-git-dir)/unigent-setup-status" 2>&1 || true)
   if [ -n "$SETUP_OUT" ]; then
     echo "$SETUP_OUT"

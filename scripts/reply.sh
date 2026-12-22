@@ -84,7 +84,7 @@ fi
 # A session that ended its turn with a question has exited (state done): `--resume <id> --bg` continues it
 # under the same ID. One still holding a dialog open (blocked) is stopped first, or resume would fork a copy.
 if [ "$STATE" = blocked ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
-session_args "$LEVEL"
+session_args "$LEVEL" "$PROJECT"
 MSG="Reply from the owner (relayed by the orchestrator) to your last question or request:
 
 $ANSWER

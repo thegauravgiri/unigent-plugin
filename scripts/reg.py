@@ -9,6 +9,10 @@
   reg.py match <cwd>                  print the project whose Path contains cwd (longest match); exit 1 if none
   reg.py list                         Project<TAB>Path<TAB>Status<TAB>Session<TAB>Task ID<TAB>Group per row
 
+Work (the project's shared working branch) is read and set like a column but kept in
+projects/<project>/work-branch, not in the table: an older unigent (the published copy after `dev-mode off`)
+rewrites the table with its own columns and would drop it.
+
 Run with `python3 -I`. Writes are locked and atomic, so hooks and scripts can call it concurrently.
 """
 import datetime
@@ -55,6 +59,37 @@ def save(lines, hi, end, rows):
     os.replace(tmp, REG)
 
 
+def work_file(name):
+    return os.path.join(ROOT, "projects", name, "work-branch")
+
+
+def work_get(name):
+    try:
+        with open(work_file(name), encoding="utf-8") as f:
+            return f.read().strip() or "-"
+    except OSError:
+        return "-"
+
+
+def work_check(row, v):
+    if v in ("", "-"):
+        return
+    base = row.get("Base", "-")
+    if not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._/-]*", v) or v in ("main", "master", "HEAD") or v == base:
+        die(f"bad shared working branch for Work: {v} (a branch name, not main, master or the Base branch; '-' turns it off)")
+
+
+def work_set(name, v):
+    p = work_file(name)
+    if v in ("", "-"):
+        if os.path.isfile(p):
+            os.remove(p)
+        return
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(v + "\n")
+
+
 def find(rows, name):
     for r in rows:
         if r["Project"] == name:
@@ -76,19 +111,24 @@ def main(argv):
         if cmd == "get":
             r = find(rows, args[0]) or die(f"unknown project: {args[0]}")
             if len(args) > 1:
-                print(r.get(args[1], "-"))
+                print(work_get(args[0]) if args[1] == "Work" else r.get(args[1], "-"))
             else:
                 for c in COLS:
                     print(f"{c}={r[c]}")
+                print(f"Work={work_get(args[0])}")
         elif cmd == "set":
             r = find(rows, args[0]) or die(f"unknown project: {args[0]}")
             rest, pairs = args[1:], []
             while rest:
-                if "=" not in rest[0] and rest[0] in COLS and len(rest) > 1:   # `Base dev`
+                if "=" not in rest[0] and rest[0] in COLS + ["Work"] and len(rest) > 1:   # `Base dev`
                     pairs.append((rest[0], rest[1])); rest = rest[2:]
                 else:
                     k, _, v = rest[0].partition("="); pairs.append((k, v)); rest = rest[1:]
+            work = None
             for k, v in pairs:
+                if k == "Work":
+                    work = v
+                    continue
                 if k not in COLS or k in ("Project",):
                     die(f"bad column: {k}")
                 if k == "Base" and v not in ("", "-") and not re.fullmatch(r"[A-Za-z0-9._/][A-Za-z0-9._/-]*", v):
@@ -96,7 +136,11 @@ def main(argv):
                 if k == "Status" and v not in STATUSES:
                     die(f"bad status: {v} (use {', '.join(sorted(STATUSES))})")
                 r[k] = clean(v)
+            if work is not None:   # checked after the other pairs, so a new Base counts
+                work_check(r, work)
             r["Updated"] = datetime.date.today().isoformat()
+            if work is not None:
+                work_set(args[0], work)
             save(lines, hi, end, rows)
         elif cmd == "add":
             name, path = args[0], os.path.realpath(os.path.expanduser(args[1]))
@@ -115,6 +159,7 @@ def main(argv):
         elif cmd == "rm":
             r = find(rows, args[0]) or die(f"unknown project: {args[0]}")
             rows.remove(r)
+            work_set(args[0], "-")
             save(lines, hi, end, rows)
         elif cmd == "match":
             cwd = os.path.realpath(args[0])

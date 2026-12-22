@@ -19,6 +19,9 @@ case "$BRANCH" in
   main|master|dev|develop|development|production|prod|staging|release|release/*|hotfix/main)
     die "$BRANCH is a shared branch; unigent only pushes task branches. Push it yourself if you mean to." ;;
 esac
+if [ "$BRANCH" = "$(work_branch "$PROJECT")" ]; then
+  die "$BRANCH is $PROJECT's shared working branch; unigent does not push it. Run unigent release $PROJECT, then push the base branch."
+fi
 REMOTE=$(git -C "$P" config "branch.$BRANCH.remote" 2>/dev/null || echo origin)
 git -C "$P" remote get-url "$REMOTE" >/dev/null 2>&1 || die "no remote '$REMOTE' in $P"
 

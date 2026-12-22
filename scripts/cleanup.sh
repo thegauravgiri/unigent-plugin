@@ -15,6 +15,7 @@
 # The merge is checked here before `claude rm`, which protects only unpushed commits: once a branch is pushed
 # it deletes the worktree, merged or not. The other way round, it counts local-only commits as unpushed even
 # after a local merge, so the discard value it suggests is passed only after the same check.
+# A project's shared working branch (reg Work) and its worktree are never removed, merged or not.
 # A squash or rebase merge does not count as merged: that worktree stays until the owner removes it.
 set -uo pipefail
 source "$(dirname "$0")/lib.sh"
@@ -132,6 +133,14 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
     fi
   fi
 
+  # The shared worktree is locked before any `claude rm`, so removing a session cannot take it along.
+  WORK="" SHARED=""
+  if [ $IS_GIT = 1 ]; then WORK=$(work_branch "$NAME"); fi
+  if [ -n "$WORK" ]; then
+    SHARED=$(branch_checkout "$P" "$WORK")
+    if [ -n "$SHARED" ] && [ -d "$SHARED" ] && [ $DRY = 0 ]; then lock_worktree "$SHARED"; fi
+  fi
+
   # 1. finished sessions
   sessions "$P" finished "$NAME" | while read -r ID SID SNAME; do
     if [ $AUTO = 1 ] && [ -n "$(find "$HOME/.claude/projects" -name "$SID.jsonl" -mmin -1440 2>/dev/null | head -1)" ]; then
@@ -152,7 +161,7 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
     if printf '%s' "$OUT" | grep -q '^removed'; then say "$NAME: removed session $ID ($SNAME)"; continue; fi
     WT=$(printf '%s' "$OUT" | sed -n 's/.*worktree is still at “\(.*\)”.*/\1/p' | head -1)
     DISCARD=$(printf '%s' "$OUT" | grep -oE -- '--discard-unpushed [0-9a-f]+@[0-9a-f]+' | head -1 | awk '{print $2}')
-    if [ -n "$WT" ] && [ -n "$DISCARD" ] && [ $IS_GIT = 1 ] && merged "$P" "$WT"; then
+    if [ -n "$WT" ] && [ -n "$DISCARD" ] && [ $IS_GIT = 1 ] && [ "$WT" != "$SHARED" ] && merged "$P" "$WT"; then
       claude rm "$ID" --discard-unpushed "$DISCARD" >/dev/null && say "$NAME: removed session $ID and its merged worktree"
     else
       say "$NAME: kept session $ID (${WT:-no worktree}): not merged into $BASEREF yet, or has uncommitted changes"
@@ -168,6 +177,7 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
       [ -d "$WT" ] || continue; WT=${WT%/}
       git -C "$P" worktree list --porcelain | grep -qxF "worktree $WT" || continue
       BR=$(git -C "$WT" rev-parse --abbrev-ref HEAD)
+      if [ -n "$WORK" ] && { [ "$BR" = "$WORK" ] || [ "$WT" = "$SHARED" ]; }; then continue; fi
       recorded "$P" "$BR" || continue       # no task recorded this branch: not ours
       ours "$P" "$BR" "$MARK" || continue   # existed before onboarding: not ours
       if merged "$P" "$WT"; then
@@ -188,6 +198,7 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
     [ -f "$f" ] && head -1 "$f" | tr -d '\r' | sed 's/[[:space:]]*$//'; done)
   for BR in $( { git -C "$P" for-each-ref --format='%(refname:short)' 'refs/heads/worktree-*'; printf '%s\n' "$RECS"; } | sort -u); do
     [ -n "$BR" ] && git -C "$P" show-ref --verify --quiet "refs/heads/$BR" || continue
+    [ "$BR" != "$WORK" ] || continue
     recorded "$P" "$BR" || continue
     ours "$P" "$BR" "$MARK" || continue
     if ! git -C "$P" worktree list --porcelain | grep -qxF "branch refs/heads/$BR" && git -C "$P" merge-base --is-ancestor "$BR" "$BASEREF"; then

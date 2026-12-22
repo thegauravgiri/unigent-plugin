@@ -183,6 +183,47 @@ base_branch() {
   if [ -n "$b" ] && [ "$b" != "-" ]; then echo "$b"; else default_branch "$2"; fi
 }
 
+# The shared working branch (opt-in per project: `unigent reg set <project> Work <branch>`): every task of the
+# project commits on that one branch, in one persistent worktree under .claude/worktrees/.
+work_branch() { local b; b=$(reg get "$1" Work 2>/dev/null || true); [ "$b" = "-" ] || printf '%s' "$b"; }
+
+# branch_checkout <repo> <branch>: the worktree that has the branch checked out, or nothing.
+branch_checkout() {
+  git -C "$1" worktree list --porcelain | awk -v b="branch refs/heads/$2" '/^worktree /{p=substr($0, 10)} $0 == b {print p; exit}'
+}
+
+# shared_worktree <repo> <branch>: where the shared branch's worktree is, or would be created. A linked worktree
+# under .claude/worktrees that already has the branch is reused; the main checkout never is (tasks would edit the
+# owner's working copy). Dies, saying what to do, when the branch cannot have a worktree of its own.
+shared_worktree() {
+  local main co want
+  main=$(git -C "$1" worktree list --porcelain | sed -n '1s/^worktree //p')
+  co=$(branch_checkout "$1" "$2")
+  want="$main/.claude/worktrees/work-$(printf '%s' "$2" | tr '/' '-')"
+  if [ -n "$co" ] && [ -d "$co" ]; then
+    [ "$co" != "$main" ] || die "the shared working branch $2 is checked out in the project folder $main. Switch that folder to another branch (git -C \"$main\" switch <base>), then try again."
+    case "$co" in "$main"/.claude/worktrees/*) echo "$co"; return 0 ;; esac
+    die "the shared working branch $2 is checked out in $co, outside .claude/worktrees. Remove that worktree (git worktree remove) and try again."
+  fi
+  [ ! -e "$want" ] || die "$want exists but does not have branch $2 checked out. Check what is in it, then remove it (git worktree unlock and remove) or switch it back to $2."
+  echo "$want"
+}
+
+# lock_worktree <path>: a locked worktree is not removed by `claude rm`, Claude Code's own sweep or a plain
+# `git worktree remove`. Already locked is fine.
+lock_worktree() { git -C "$1" worktree lock --reason "unigent shared working branch" "$1" >/dev/null 2>&1 || true; }
+
+# make_shared_worktree <repo> <branch> <start> <path>: create the worktree (and the branch, from <start>, when it
+# does not exist yet) if needed, and lock it.
+make_shared_worktree() {
+  if [ ! -d "$4" ]; then
+    git -C "$1" worktree prune
+    if git -C "$1" show-ref --verify --quiet "refs/heads/$2"; then git -C "$1" worktree add -q "$4" "$2" >&2 || return 1
+    else git -C "$1" worktree add -q --no-track -b "$2" "$4" "$3" >&2 || return 1; fi
+  fi
+  lock_worktree "$4"
+}
+
 # base_ref <repo> <base>: what "merged" is measured against: origin/<base> when the remote has it, else the
 # local <base> (a repo with no remote), else nothing.
 base_ref() {
@@ -231,23 +272,27 @@ ahead_of_remote() {
   if [ "${n:-0}" -gt 0 ]; then echo "$n $up"; fi
 }
 
-# session_args <level>: sets the array SESSION_ARGS with the settings every unigent session runs with.
+# session_args <level> [<project>]: sets the array SESSION_ARGS with the settings every unigent session runs with.
 # - Idle-burn limits: no prompt suggestions, away summaries, goal check-ins or auto-continue at the usage
 #   limit; subagents cannot spawn subagents; no co-author trailer. Messages from the owner's other sessions are
 #   accepted, so the orchestrator can answer a waiting session in place (SendMessage) without restarting it.
-# - A PreToolUse guard (hooks/guard.py) that denies force pushes and pushes to shared branches.
+# - A PreToolUse guard (hooks/guard.py) that denies force pushes and pushes to shared branches, the project's
+#   shared working branch included.
 # - worktree.baseRef=head: a task worktree is cut from the local HEAD, not from origin's default branch, which
 #   can be behind unpushed local commits (the prompt also makes the session check this).
 # - No AskUserQuestion: nobody watches a background terminal; questions end the turn instead (rule 6b).
 # - Subagents: none at L0/L1, one at L2, three at L3, and only the unigent roles.
 session_args() {
-  local n=0
+  local n=0 work=""
   case "$1" in L2) n=1 ;; L3) n=3 ;; esac
+  [ -z "${2:-}" ] || work=$(work_branch "$2")
   local settings
   settings=$(pyx -I -c '
 import json, sys
 n, guard = int(sys.argv[1]), sys.argv[2]
 cmd = "bash \"" + guard + "\""
+if sys.argv[3]:
+    cmd += " \"--shared=" + sys.argv[3] + "\""   # reg.py limits branch names to safe characters
 print(json.dumps({
   "env": {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": str(max(n, 1)), "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
           "CLAUDE_CODE_GOAL_CHECKIN_MINUTES": "0"},
@@ -255,7 +300,7 @@ print(json.dumps({
   "crossSessionInbound": "accept", "includeCoAuthoredBy": False,
   "worktree": {"baseRef": "head"},
   "hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]}]},
-}))' "$n" "$CODE/scripts/hooks/guard.sh")
+}))' "$n" "$CODE/scripts/hooks/guard.sh" "$work")
   SESSION_ARGS=(--settings "$settings")
   if [ $n = 0 ]; then
     SESSION_ARGS+=(--disallowedTools Agent AskUserQuestion)

@@ -7,6 +7,8 @@ Prose rules can be skipped by a model; this cannot. It denies:
   - `unigent approve` (the owner's signed approval) and reading the approval key: a model must never approve
     for the owner. `--verify` and `--list` stay allowed. With --approve-only (the orchestrator's hook) only this
     part runs; the push rules stay as they are there.
+  - the project's shared working branch (--shared=<branch>) counts as a shared branch, and `unigent release`
+    (which moves the base branch) is the owner's or the orchestrator's, not a task session's
   - pushing tags in bulk (--tags), and `gh pr merge` / `gh repo delete`
 A plain push of the task's own branch stays possible: the owner can ask for it.
 Reads the hook JSON on stdin; prints a deny decision or nothing. Never blocks on its own errors.
@@ -20,6 +22,7 @@ import sys
 
 SHARED = re.compile(r"^(refs/heads/)?(main|master|dev|develop|development|staging|production|prod|trunk"
                     r"|release/.+|release-\d.*|release)$", re.I)
+EXTRA = {a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--shared=")}
 WRAPPERS = {"command", "env", "sudo", "exec", "time", "nohup", "nice", "xargs", "eval", "builtin", "doas"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 
@@ -72,7 +75,7 @@ def check_push(args, cwd=None):
         if dst in ("", "HEAD", "@") or src in ("HEAD", "@") and not _:
             cur = cur if cur is not None else current_branch(cwd)
             dst = cur if dst in ("", "HEAD", "@") else dst
-        if dst and SHARED.match(dst):
+        if dst and (SHARED.match(dst) or re.sub(r"^refs/heads/", "", dst) in EXTRA):
             return f"pushing to the shared branch '{dst}' is not allowed; push the task branch and let the owner merge"
     return None
 
@@ -132,6 +135,8 @@ def verdict(cmd, cwd=None, depth=0, approve_only=False):
                             return why
                         break
             continue
+        if name == "unigent" and words[1:2] == ["release"]:
+            return "`unigent release` is the owner's call (or the orchestrator's when the owner asks), not a task session's"
         if name in SHELLS and depth < 3:
             for k, w in enumerate(words[1:-1], 1):
                 if w == "-c" or (w.startswith("-") and "c" in w and not w.startswith("--")):
