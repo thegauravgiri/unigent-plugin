@@ -1,17 +1,12 @@
 # Handoff
-Goal: ship the unigent board inside the plugin, matching the panel in use.
-Done: 0.3.0 (commit 24f4875): panel/ port, home and binary resolution, "not set up" message, README, tests. 0.3.1 (this follow-up): attachAgent, open ⤢ / watch ▸, primary "Open in main chat (o)", quick message, "you sent" line, failed-only echo, "b = board"; 2 new tests; README and CHANGELOG.
-Next: install 0.3.1, check the panel loads and that open ⤢ hands over the terminal and returns; then remove the dev-mods copy of unigent-board (both register /unigent, /agent and the same pane id).
-Files touched: see result.md.
-How to verify:
-- `claude plugin validate .` and `claude plugin test .` (negative test: "claude attach refused: nothing thrown..." in panel/tests/home.test.tsx)
-- `tsc -p panel` (needs `.claude-plugin/types/`, written when Claude Code loads the mod; I copied the dev-mod's in, then removed them)
-- `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin:/opt/homebrew/bin bash tests/e2e.sh`
+Goal: ship the live board inside the plugin, matching the panel the owner approves.
+Done: 0.3.0 to 0.3.3 (see git log), then the owner's fixes: boxed message field and alignment; block-letter banner with running version; `fold()` for you lines, older results and agent messages. Ported from the local copy as of 14:32.
+Next: once the owner stops iterating, port the rest in one pass, then delete the local copy.
+Not included (local copy, 14:36): `▸`/`▾` after project and needs names; blank lines around the expanded verbs, needs options and peek result; `▸ more` / `▾ less` wording; idle fold arrow moved in front; the "earlier" line combined into one `▸`/`▾` line.
+How to verify: `claude plugin validate .`; `claude plugin test .`; `tsc -p panel` (only with `.claude-plugin/types/` present, otherwise it emits `.js` files next to the sources); `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin:/opt/homebrew/bin bash tests/e2e.sh`
 Decisions:
-- One change beyond the source: a failing clipboard copy after a failed attach is swallowed, so nothing is thrown.
-- The source's footer "open in chat" and waiting line wording are taken too.
-- Kept from 0.3.0: `panel/` is run with `claude plugin test .` from the root; board auto-opens only in the orchestrator session.
-Limits:
-- Real `claude attach` handover not exercised. Windows cannot hand over the terminal, so the command is copied there.
-- Not tested as a marketplace install; installed plugins' hooks modules depend on a rollout flag (`tengu_plugin_hooks_modules`).
-Open questions: none
+- The version is read from `$.plugin.root/.claude-plugin/plugin.json`, not through the local copy's `unigent($)` path, so it is the version actually loaded.
+- Version stays 0.3.3: it has not been pushed (origin is at 0.3.1).
+- Below about 40 columns the banner's second row (version and ▲ count) may wrap; left as in the source.
+Not tested: real terminal drawing, Windows, Linux.
+Open questions: the 14:36 changes.
