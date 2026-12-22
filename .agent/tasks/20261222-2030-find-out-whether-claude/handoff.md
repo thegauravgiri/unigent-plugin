@@ -23,3 +23,12 @@ Open questions: none
 Done: child rows in Projects drawn with dim ├─ / └─; the name column absorbs the indent (`tree` in panel/register.tsx, `Item.last` in panel/model.ts).
 Decisions: one tree level for lead, helpers and other sessions, as in the brief's example (replaces the helpers' extra space). Below 60 columns the connector starts under the project's mark instead of under ▸.
 How to verify: `claude plugin test .`; negative test "an expanded group at 44 columns does not wrap or push the tab row off".
+
+## Follow-up (brief-2055): highlight colours
+Done: `HIGHLIGHT` in panel/model.ts (bg #262b36; text #ffffff; green #5fd787, yellow #ffd75f, cyan #5fd7ff, red #ff8787, gray #b2b8c2) on the selected row and the open tab.
+Decisions:
+- The cause was the named `gray` background, which a theme can draw light (not observed by me).
+- The terminal inverts the focused plain Button (plugin API types). A swapped pair keeps its ratio, so both states read; a focused row or tab will look light with dark text. Removing that would need the row to become a card Button, which changes layout.
+- The open tab drew no background before; it got one so its ratio holds on any theme.
+- Selected rows are not dimmed. Unselected rows, inactive tabs and the title are untouched.
+How to verify: `claude plugin test .`; negative: set HIGHLIGHT.bg to '#c0c0c0' and the colour test fails.
