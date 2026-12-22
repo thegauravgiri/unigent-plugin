@@ -26,6 +26,12 @@ export type Board = {
   version?: string
 }
 
+/** Where the owner is: each view's selected row, and the row whose detail shows. */
+export type Nav = {
+  sel: Record<string, { id: string; index: number }>
+  open: { tab: string; id: string } | null
+}
+
 /** Ledger and queue rows as cells (the file's columns, trimmed). Newest ledger row first. */
 export type Lists = { ledger: string[][]; queue: string[][] }
 
@@ -92,6 +98,7 @@ declare module 'claude-code' {
       /** the board's main view: projects (default), agents, registry, ledger, queue or questions */
       tab: Shaped<string>
       lists: Shaped<Lists>
+      nav: Shaped<Nav>
     }
   }
 }

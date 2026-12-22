@@ -3,7 +3,8 @@
 // Run: claude plugin test . from the plugin root   (output lines start with "FRAME|")
 import { expect, test } from 'claude-code/testing'
 
-import { FIX } from './fixtures'
+import { cells, printFrame, render } from './draw'
+import { FIX, FULL } from './fixtures'
 
 declare const console: { log: (s: string) => void }
 
@@ -13,197 +14,322 @@ const SHAPES: Record<string, string> = {
   agents: 'agents-4',
   streams: 'streams-2',
   sent: 'sent-2',
-  openPanes: 'open-1',
   view: 'view-1',
   draft: 'draft-1',
   tab: 'tab-1',
   lists: 'lists-1',
+  nav: 'nav-1',
 }
 
-// ---- a rough terminal renderer for the drawn tree ----------------------------
+const EMPTY = { board: { projects: [], queued: 0, today: 0, at: '10:30', version: '0.3.3' }, agents: [], lists: { ledger: [], queue: [] } }
 
-type El = { type: string; props?: any; children?: any[] }
+const props = (cols: number, bodyRows: number, placement = 'dock') => ({
+  title: 'unigent',
+  isFocused: true,
+  bodyColumns: cols,
+  placement,
+  scroll: { offset: 0, bodyRows },
+  view: {},
+})
 
-const STYLE = (p: any): string => {
-  const t: string[] = []
-  if (p?.color) t.push(p.color)
-  if (p?.bold) t.push('b')
-  if (p?.dimColor) t.push('dim')
-  return t.length ? `‹${t.join(',')}›` : ''
+// seeded keys are served from the test; the rest (such as the tab, once pressed) go to the engine's own state
+function mount($: any, on: any, state: Record<string, unknown>, cols: number, bodyRows = 30, placement = 'dock') {
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('state.get', ((_: any, e: any, next: any) =>
+    e.key in state ? { value: { value: { shape: SHAPES[e.key], value: state[e.key] }, version: 1 } } : next(e)) as any)
+  return $.ui.mount({
+    plugin: 'unigent',
+    component: 'Pane',
+    requestId: 'unigent-board',
+    surface: 'terminal',
+    props: props(cols, bodyRows, placement),
+  } as any)
 }
 
-function textOf(n: any, annotate: boolean): string {
-  if (n == null || n === false) return ''
-  if (typeof n === 'string' || typeof n === 'number') return String(n)
-  const kids = (n.children ?? []).map((c: any) => textOf(c, annotate)).join('')
-  if (n.type === 'Text' && annotate) {
-    const s = STYLE(n.props)
-    return s ? `${s}${kids}` : kids
-  }
-  return kids
+/** The drawing's lines; fails on a row that had to wrap, a line into the right margin or a pane too tall. */
+async function drawn(ui: any, cols: number, bodyRows: number): Promise<string[]> {
+  const wrapped: string[] = []
+  const lines = render(await ui.drawn(), cols, false, wrapped)
+  expect(wrapped).toEqual([])
+  expect(lines.filter(l => cells(l) > cols - 1)).toEqual([])
+  expect(lines.length).toBeLessThanOrEqual(bodyRows)
+  return lines
 }
 
-function wrap(s: string, w: number, mode: string | undefined): string[] {
-  if (w <= 0) return [s]
-  const chars = [...s]
-  if (chars.length <= w) return [s]
-  if (mode === 'truncate-end') return [chars.slice(0, w - 1).join('') + '…']
-  const out: string[] = []
-  let line = ''
-  for (const word of s.split(' ')) {
-    const cand = line ? line + ' ' + word : word
-    if ([...cand].length > w && line) {
-      out.push(line)
-      line = word
-    } else line = cand
-    while ([...line].length > w) {
-      out.push([...line].slice(0, w).join(''))
-      line = [...line].slice(w).join('')
+/** The last row with anything on it: the tab row, in every view of the board. */
+const lastRow = (lines: string[]) => [...lines].reverse().find(l => l.trim() !== '')!
+
+// ---- frames ------------------------------------------------------------------------------
+
+const TAB_IDS = ['projects', 'agents', 'registry', 'ledger', 'queue', 'questions']
+const open = (tab: string, id: string) => ({ sel: { [tab]: { id, index: 0 } }, open: { tab, id } })
+const ledgerId = (i: number) => `${FULL.lists.ledger[i]!.join('|')}#1`
+const queueId = (i: number) => `${FULL.lists.queue[i]!.join('|')}#1`
+
+for (const cols of [44, 70, 100]) {
+  test(`frames: the six tabs at ${cols} columns`, async ($, on) => {
+    const state: Record<string, unknown> = { ...FULL }
+    for (const tab of TAB_IDS) state[`tab:${tab}`] = tab
+    let current = 'projects'
+    on('state.get', ((_: any, e: any, next: any) => {
+      if (e.key === 'tab') return { value: { value: { shape: SHAPES.tab, value: current }, version: 1 } }
+      return e.key in FULL ? { value: { value: { shape: SHAPES[e.key], value: (FULL as any)[e.key] }, version: 1 } } : next(e)
+    }) as any)
+    for (const tab of TAB_IDS) {
+      current = tab
+      const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(cols, 30) } as any)
+      const lines = await drawn(ui, cols, 30)
+      console.log(printFrame(`${tab} (${cols} cols)`, cols, 30, lines))
+      expect(lines.length).toBe(30)
+      expect(lastRow(lines)).toContain(cols >= 62 ? 'Questions' : 'Qs')
+      await ui.unmount()
     }
-  }
-  if (line) out.push(line)
-  return out
+  })
 }
 
-function render(n: any, w: number, annotate: boolean): string[] {
-  if (n == null || n === false || n === true) return []
-  if (typeof n === 'string' || typeof n === 'number') return wrap(String(n), w, undefined)
-  const el = n as El
-  const p = el.props ?? {}
-  const kids = (el.children ?? []).filter((c: any) => c != null && c !== false && c !== true)
-  if (el.type === 'Text') return wrap(textOf(el, annotate), w, p.wrap)
-  if (el.type === 'Markdown')
-    return String(p.text ?? '')
-      .split('\n')
-      .flatMap(l => wrap((annotate ? '‹md›' : '') + l.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/^- /, '• '), w, undefined))
-  if (el.type === 'Progress') return wrap(`◐ ${p.label ?? ''}`, w, 'truncate-end')
-  if (el.type === 'Button') {
-    const inner = kids.length ? kids.map((k: any) => render(k, 10000, annotate).join(' ')).join('') : p.label || ''
-    if (p.plain) return wrap((annotate ? '⟨btn⟩' : '') + inner, w, undefined)
-    return [`[ ${inner} ]`]
+const DETAILS: [string, number, number, string, Record<string, unknown>, string[]][] = [
+  ['detail · project with a question', 44, 32, 'projects', open('projects', 'docs-site'), ['QUESTION', 'optb', 'answer', 'o: chat', 'v: peek']],
+  ['detail · project with a question', 70, 32, 'projects', open('projects', 'docs-site'), ['QUESTION', 'pick a letter', 'o: chat', 'v: peek']],
+  ['detail · running project', 70, 30, 'projects', open('projects', 'shop-api'), ['NOW', 'TURN', 's: pause', 'feature/faster-search']],
+  ['detail · finished project', 70, 30, 'projects', open('projects', 'notes-cli'), ['SUMMARY', 'NEXT STEP', 'feature/export']],
+  ['detail · agent', 70, 30, 'agents', open('agents', FULL.agents[0]!.name), ['GOAL', 'DOING NOW', 'TASK', 'STARTED', 's: pause']],
+  ['detail · registry row', 70, 30, 'registry', open('registry', 'shop-api'), ['PATH', '/work/shop-api', 'SESSION', 'aaaa1111']],
+  ['detail · ledger row', 70, 30, 'ledger', open('ledger', ledgerId(3)), ['DATE', 'sample-model', 'OUTCOME', 'raise the cap']],
+  ['detail · queue row', 70, 30, 'queue', open('queue', queueId(1)), ['QUEUED', 'BRIEF', 'checkout-retries.md', 'REASON']],
+  ['detail · question from the Questions tab', 70, 32, 'questions', open('questions', 'docs-site'), ['QUESTION', 'pick a letter']],
+]
+
+for (const [what, cols, rows, tab, nav, shows] of DETAILS) {
+  test(`frames: ${what} at ${cols} columns`, async ($, on) => {
+    const ui = await mount($, on, { ...FULL, tab, nav }, cols, rows)
+    const lines = await drawn(ui, cols, rows)
+    console.log(printFrame(`${what} (${cols} cols)`, cols, rows, lines))
+    const text = lines.join('\n')
+    // the option buttons are found by key, the rest by what they say
+    for (const want of shows)
+      if (want === 'optb') expect(await ui.find({ key: 'optb-docs-site-A' })).toBeDefined()
+      else expect(text).toContain(want)
+    expect(text).toContain('b: ← ')
+    expect(text).toContain('esc back')
+    expect(lastRow(lines)).toContain(cols >= 62 ? 'Questions' : 'Qs')
+    await ui.unmount()
+  })
+}
+
+test('frames: an empty view', async ($, on) => {
+  const ui = await mount($, on, { ...EMPTY, tab: 'queue' }, 70, 20)
+  const lines = await drawn(ui, 70, 20)
+  console.log(printFrame('empty queue (70 cols)', 70, 20, lines))
+  expect(lines.join('\n')).toContain('Nothing is queued.')
+  expect(lines.join('\n')).not.toContain('WHEN')
+  await ui.unmount()
+})
+
+const EMPTY_LINES: [string, string][] = [
+  ['projects', 'No projects registered yet.'],
+  ['agents', 'No task sessions running.'],
+  ['registry', 'The registry is empty.'],
+  ['ledger', 'Nothing in the ledger yet.'],
+  ['queue', 'Nothing is queued.'],
+  ['questions', 'No questions waiting for you.'],
+]
+
+test('every tab says so in one line when it is empty', async ($, on) => {
+  const ui = await mount($, on, EMPTY, 70, 24)
+  for (const [tab, line] of EMPTY_LINES) {
+    await ui.press({ key: `tab-${tab}` })
+    const lines = await drawn(ui, 70, 24)
+    expect(lines.filter(l => l.includes(line)).length).toBe(1)
+    expect(lines.join('\n')).not.toContain(' of ')
+    if (tab === 'projects') expect(lines.join('\n')).toContain('cleanup')
   }
-  if (el.type === 'Input') {
-    const ph = p.placeholder ?? ''
-    return [`${p.label ?? ''} ${p.value ? p.value : (annotate ? '‹dim›' : '') + ph}`]
+  await ui.unmount()
+})
+
+test('until the first read ends the list says it is loading', async ($, on) => {
+  const ui = await mount($, on, { ...EMPTY, board: { ...EMPTY.board, at: '' } }, 70, 24)
+  const text = (await drawn(ui, 70, 24)).join('\n')
+  expect(text).toContain('loading…')
+  expect(text).not.toContain('No projects registered yet.')
+  await ui.unmount()
+})
+
+// ---- the title ---------------------------------------------------------------------------
+
+const BLOCKS = '█▄█ █ ▀█ █ █▄█'
+
+test('the title is compact and never wraps below 42 inner columns', async ($, on) => {
+  const many = { ...FULL, board: { ...FULL.board, version: '0.10.12' } }
+  const ui = await mount($, on, many, 30, 30)
+  for (let cols = 30; cols <= 48; cols++) {
+    await ui.redraw(props(cols, 30) as any)
+    const lines = await drawn(ui, cols, 30)
+    const text = lines.join('\n')
+    expect(text).toContain('10:30')
+    if (cols < 44) {
+      expect(text).toContain('UNIGENT')
+      expect(text).not.toContain(BLOCKS)
+    } else expect(text).toContain(BLOCKS)
   }
-  if (el.type === 'Box') {
-    const ml = p.marginLeft ?? 0
-    const padX = p.paddingX ?? 0
-    const border = !!p.borderStyle
-    const inner = w - ml - (border ? 2 : 0) - padX * 2
-    let body: string[] = []
-    const col = p.flexDirection === 'column'
-    if (col) {
-      kids.forEach((k: any, i: number) => {
-        if (i > 0 && p.gap) for (let g = 0; g < p.gap; g++) body.push('')
-        const kp = (k as El)?.props ?? {}
-        for (let m = 0; m < (kp.marginTop ?? 0); m++) body.push('')
-        body.push(...render(k, inner, annotate))
-        for (let m = 0; m < (kp.marginBottom ?? 0); m++) body.push('')
-      })
-    } else {
-      // row: lay children side by side on one logical line, then wrap
-      const sep = ' '.repeat(p.gap ?? 0)
-      const colIdx = kids.findIndex((k: any) => k?.type === 'Box' && (k.props?.flexDirection === 'column' || k.props?.width))
-      if (colIdx > 0) {
-        const pre = kids.slice(0, colIdx).map((k: any) => render(k, 10000, annotate).join(' ')).join(sep)
-        const plen = [...pre.replace(/‹[^›]*›|⟨btn⟩/g, '')].length
-        const sub = render(kids[colIdx], Math.max(4, inner - plen), annotate)
-        body = sub.map((l, i) => (i === 0 ? pre : ' '.repeat(plen)) + l)
-      } else {
-        const parts = kids.map((k: any) => render(k, 10000, annotate).join(' '))
-        body = wrap(parts.join(sep), inner, undefined)
+  await ui.redraw(props(44, 30) as any)
+  // the waiting count goes before the version does
+  const text = (await drawn(ui, 44, 30)).join('\n')
+  expect(text).toContain('v0.10.12')
+  expect(text).not.toContain('▲ 2  ')
+  await ui.redraw(props(30, 30) as any)
+  expect((await drawn(ui, 30, 30))[1]).toContain('UNIGENT v0.10.12')
+  await ui.unmount()
+})
+
+test('the full title runs from a reddish first cell to a bluish last one', async ($, on) => {
+  const ui = await mount($, on, FULL, 70, 30)
+  const colours: string[] = []
+  const walk = (n: any) => {
+    if (typeof n?.props?.color === 'string' && n.props.color.startsWith('#')) colours.push(n.props.color)
+    for (const c of n?.children ?? []) walk(c)
+  }
+  walk(await ui.drawn())
+  const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+  const [r1, g1, b1] = rgb(colours[0]!)
+  expect(r1! > g1! && r1! > b1!).toBe(true)
+  const [r2, g2, b2] = rgb(colours.at(-1)!)
+  expect(b2! > r2! && b2! > g2!).toBe(true)
+  await ui.unmount()
+})
+
+// ---- heights -----------------------------------------------------------------------------
+
+test('80 ledger rows at 44 columns: the tab row stays the last content row', async ($, on) => {
+  const ui = await mount($, on, { board: FIX.board, agents: FIX.agents, lists: FULL.lists }, 44, 30)
+  await ui.press({ key: 'tab-ledger' })
+  const lines = await drawn(ui, 44, 30)
+  expect(lines.length).toBe(30)
+  expect(lines.at(-1)!.trim()).toBe('')
+  expect(lines.at(-2)).toContain('[Ledger]')
+  expect(lines.at(-2)).toContain('Qs')
+  expect(lines.join('\n')).toContain('1-22 of 80')
+  await ui.unmount()
+})
+
+test('no view is taller than the pane; short panes give up the blank rows first', async ($, on) => {
+  const views: [string, unknown][] = [
+    ...TAB_IDS.map(t => [t, { sel: {}, open: null }] as [string, unknown]),
+    ['projects', open('projects', 'docs-site')],
+    ['projects', open('projects', 'notes-cli')],
+    ['agents', open('agents', FULL.agents[2]!.name)],
+    ['queue', open('queue', queueId(2))],
+  ]
+  let at = views[0]!
+  on('state.get', ((_: any, e: any, next: any) => {
+    const value = e.key === 'tab' ? at[0] : e.key === 'nav' ? at[1] : (FULL as any)[e.key]
+    return value === undefined ? next(e) : { value: { value: { shape: SHAPES[e.key], value }, version: 1 } }
+  }) as any)
+  for (const view of views) {
+    at = view
+    const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(44, 30) } as any)
+    for (const cols of [30, 44, 70, 100]) {
+      for (const rows of [18, 24, 40]) {
+        await ui.redraw(props(cols, rows) as any)
+        const lines = await drawn(ui, cols, rows)
+        expect(lines.length).toBe(rows)
+        expect(lastRow(lines)).toContain('Qs'.slice(0, cols >= 62 ? 0 : 2))
       }
     }
-    if (border) {
-      const bw = Math.max(...body.map(l => [...l].length), 0) + padX * 2
-      const top = `╭${'─'.repeat(Math.min(bw, w - ml - 2))}╮`
-      const bot = `╰${'─'.repeat(Math.min(bw, w - ml - 2))}╯`
-      body = [top, ...body.map(l => `│${' '.repeat(padX)}${l}`), bot]
+    await ui.redraw(props(70, 15) as any)
+    const short = await drawn(ui, 70, 15)
+    if (view[1] && !(view[1] as any).open) {
+      expect(short[0]!.trim()).not.toBe('')
+      expect(short.at(-1)).toContain('Questions')
     }
-    return body.map(l => ' '.repeat(ml) + l)
+    await ui.unmount()
   }
-  return kids.flatMap((k: any) => render(k, w, annotate))
-}
+})
 
-// ---- scenarios -------------------------------------------------------------------
+test('inline placement is not padded out to the pane', async ($, on) => {
+  const ui = await mount($, on, { ...FIX, lists: { ledger: [], queue: [] } }, 70, 40, 'inline')
+  const lines = await drawn(ui, 70, 40)
+  expect(lines.length).toBeLessThan(16)
+  await ui.unmount()
+})
 
-type Scene = { title: string; cols: number; rows: number; state: Record<string, unknown> }
+test('a long question is cut with more, and opens in full', async ($, on) => {
+  const ui = await mount($, on, { ...FULL, tab: 'projects', nav: open('projects', 'docs-site') }, 44, 22)
+  let text = (await drawn(ui, 44, 22)).join('\n')
+  expect(text).toContain('more ▸')
+  expect(text).toContain('…')
+  expect(text).not.toContain('moves the number it shows.')
+  for (const key of ['optb-docs-site-A', 'optb-docs-site-B', 'ans-docs-site', 'chat-docs-site', 'peek-docs-site'])
+    expect(await ui.find({ key })).toBeDefined()
+  await ui.press({ key: 'more' })
+  text = render(await ui.drawn(), 44).join('\n')
+  expect(text).toContain('less')
+  expect(text).toContain('number it shows.')
+  await ui.unmount()
+})
+
+test('picking an option fills the answer field', async ($, on) => {
+  const ui = await mount($, on, { board: FULL.board, agents: FULL.agents, lists: FULL.lists }, 70, 32)
+  await ui.press({ key: 'row-docs-site' })
+  await ui.press({ key: 'optb-docs-site-B' })
+  expect((await ui.find({ key: 'ans-docs-site' }))?.props.value).toBe('B')
+  await ui.unmount()
+})
+
+test('pause asks twice, and the signed approval copy shows only when asked for', async ($, on) => {
+  const approve = {
+    ...FULL.board,
+    projects: FULL.board.projects.map((p: any) =>
+      p.name === 'docs-site' ? { ...p, question: 'This needs your signed approval: unigent approve docs-site.' } : p,
+    ),
+  }
+  const ui = await mount($, on, { board: approve, agents: FULL.agents, lists: FULL.lists }, 70, 32)
+  await ui.press({ key: 'row-shop-api' })
+  expect(await ui.find({ key: 'approve-shop-api' })).toBeUndefined()
+  await ui.press({ key: 'pause-shop-api' })
+  expect((await drawn(ui, 70, 32)).join('\n')).toContain('s: pause now?')
+  await ui.press({ key: 'back-list' })
+  await ui.press({ key: 'row-docs-site' })
+  expect((await drawn(ui, 70, 32)).join('\n')).toContain('c: copy approval command')
+  await ui.unmount()
+})
+
+test('opening a finished project marks it read', async ($, on) => {
+  const ui = await mount($, on, { board: FULL.board, agents: FULL.agents, lists: FULL.lists }, 70, 30)
+  const bold = async () => JSON.stringify((await ui.find({ key: 'row-notes-cli' }))!).includes('"bold":true,"dimColor":false},"children":["  notes-cli')
+  expect(await bold()).toBe(true)
+  await ui.press({ key: 'row-notes-cli' })
+  await ui.press({ key: 'back-list' })
+  // still the selected row, so bold: move the selection away through a detail of another row
+  await ui.press({ key: 'row-shop-api' })
+  await ui.press({ key: 'back-list' })
+  expect(await bold()).toBe(false)
+  await ui.unmount()
+})
+
+test('the banner takes rows from the list, not from the tabs', async ($, on) => {
+  const state = { ...FULL, tab: 'ledger', draft: { '#open': FULL.agents[0]!.name } }
+  const ui = await mount($, on, state, 44, 30)
+  const wrapped: string[] = []
+  const lines = render(await ui.drawn(), 44, false, wrapped)
+  expect(lines.join('\n')).toContain("Open shop-api's chat in this window?")
+  expect(lines.length).toBeLessThanOrEqual(30)
+  expect(lines.at(-2)).toContain('[Ledger]')
+  await ui.unmount()
+})
+
+// ---- the peek view -------------------------------------------------------------------------
 
 const shop = FIX.agents[0]!
-const withWaiting = {
-  ...FIX.board,
-  projects: FIX.board.projects.map((p: any) =>
-    p.name === 'docs-site'
-      ? {
-          ...p,
-          status: 'needs-input',
-          question:
-            'The sample report lists the top 10 rows. Should totals count all rows (A) or only the 10 shown (B)?',
-        }
-      : p.name === 'shop-api'
-        ? { ...p, status: 'working', resultAt: Date.now() - 3 * 3600 * 1000 }
-        : p,
-  ),
-}
-const agentsWaiting = FIX.agents.map((a: any) =>
-  a.project === 'docs-site'
-    ? { ...a, regStatus: 'needs-input' }
-    : { ...a, state: 'working', regStatus: 'working', last: 'Bash · Time the test query again' },
-)
 
-const SCENES: (Scene & { shows: string[] })[] = [
-  { title: 'board · docked (70 cols)', cols: 70, rows: 45, state: { board: FIX.board, agents: FIX.agents }, shows: ['shop-api', 'Review the branch and push it.', '3 idle ▸'] },
-  {
-    title: 'board · one agent working + one waiting for you (70 cols)',
-    cols: 70,
-    rows: 45,
-    state: { board: withWaiting, agents: agentsWaiting },
-    shows: ['▲ 1', 'Should totals', 'totals count all rows', '● shop-api', '2 idle ▸'],
-  },
-  {
-    title: 'board · shop-api expanded (70 cols)',
-    cols: 70,
-    rows: 45,
-    state: { board: FIX.board, agents: FIX.agents, expanded: ['shop-api'] },
-    shows: ['Next: Review the branch', 'feature/faster-search', 'chat', 'peek'],
-  },
-  {
-    title: 'board · idle unfolded (70 cols)',
-    cols: 70,
-    rows: 45,
-    state: { board: FIX.board, agents: FIX.agents, expanded: ['#idle'] },
-    shows: ['3 idle ▾', 'docs-site', 'toy-game', 'old-prototype', '3 tasks today', 'cleanup'],
-  },
-  {
-    title: 'board · narrow (44 cols, inline)',
-    cols: 44,
-    rows: 30,
-    state: { board: withWaiting, agents: agentsWaiting },
-    shows: ['▲ 1', 'docs-site', 'Should totals'],
-  },
-  {
-    title: 'agent view · shop-api, after sending "hello" (70 cols)',
-    cols: 70,
-    rows: 40,
-    state: {
-      board: FIX.board,
-      agents: FIX.agents,
-      streams: FIX.streams,
-      view: shop.name,
-      sent: { [shop.name]: [{ text: 'hello', at: Date.now() - 3000, status: 'delivered', note: 'live' }] },
-    },
-    shows: ['← shop-api', 'done', 'hello', '› message shop-api…', 'chat', '(opens it here · come back with ← then Esc)'],
-  },
-  {
-    title: 'agent view · shop-api, send failed (70 cols)',
-    cols: 70,
-    rows: 40,
-    state: {
-      board: FIX.board,
-      agents: FIX.agents,
-      streams: FIX.streams,
-      view: shop.name,
+for (const [title, extra, shows] of [
+  [
+    'agent view · shop-api, after sending "hello" (70 cols)',
+    { sent: { [shop.name]: [{ text: 'hello', at: Date.now() - 3000, status: 'delivered', note: 'live' }] } },
+    ['← shop-api', 'done', 'hello', '› message shop-api…', 'chat', '(opens it here · come back with ← then Esc)'],
+  ],
+  [
+    'agent view · shop-api, send failed (70 cols)',
+    {
       sent: {
         [shop.name]: [
           { text: 'hello', at: Date.now() - 3000, status: 'failed', note: 'unigent: spawn unigent ENOENT · no session by that id' },
@@ -211,67 +337,14 @@ const SCENES: (Scene & { shows: string[] })[] = [
       },
       draft: { [shop.name]: 'hello' },
     },
-    shows: ["can't run unigent", 'retry'],
-  },
-]
-
-for (const sc of SCENES) {
-  test(sc.title, async ($, on) => {
-    on('ui.open', () => ({ value: { isPlaced: true } }))
-    on('state.get', ((_: any, e: any) =>
-      e.key in sc.state
-        ? { value: { value: { shape: SHAPES[e.key], value: sc.state[e.key] }, version: 1 } }
-        : { value: { version: 0 } }) as any,
-    )
-    const ui = await $.ui.mount({
-      plugin: 'unigent',
-      component: 'Pane',
-      requestId: 'unigent-board',
-      surface: 'terminal',
-      props: {
-        title: 'unigent',
-        isFocused: true,
-        bodyColumns: sc.cols,
-        placement: 'dock',
-        scroll: { offset: 0, bodyRows: sc.rows },
-        view: {},
-      },
-    } as any)
-    const tree = await ui.drawn()
-    const plain = render(tree, sc.cols, false)
-    const styled = render(tree, sc.cols, true)
-    const out = [`FRAME|===== ${sc.title} · ${plain.length} rows (viewport ${sc.rows}) =====`]
-    out.push(`FRAME|┌${'─'.repeat(sc.cols)}┐`)
-    for (const l of plain) out.push(`FRAME|│${l}${' '.repeat(Math.max(0, sc.cols - [...l].length))}│`)
-    out.push(`FRAME|└${'─'.repeat(sc.cols)}┘`)
-    out.push(`FRAME|----- same, with style marks ‹color,b,dim› and ⟨btn⟩ for plain buttons -----`)
-    for (const l of styled) out.push(`FRAME|${l}`)
-    console.log(out.join('\n'))
-    for (const want of sc.shows) expect(plain.join('\n')).toContain(want)
-    await ui.unmount()
-  })
-}
-
-// the minimal board: nothing of the old clutter, and verbs only on an expanded row
-for (const cols of [70, 44]) {
-  test(`board has no section headers, open ⤢, hotkey numbers or collapsed chat verb (${cols} cols)`, async ($, on) => {
-    const state: Record<string, unknown> = { board: withWaiting, agents: agentsWaiting }
-    on('state.get', ((_: any, e: any) =>
-      e.key in state
-        ? { value: { value: { shape: SHAPES[e.key], value: state[e.key] }, version: 1 } }
-        : { value: { version: 0 } }) as any,
-    )
-    const ui = await $.ui.mount({
-      plugin: 'unigent',
-      component: 'Pane',
-      requestId: 'unigent-board',
-      surface: 'terminal',
-      props: { title: 'unigent', isFocused: true, bodyColumns: cols, placement: 'dock', scroll: { offset: 0, bodyRows: 45 }, view: {} },
-    } as any)
-    const text = render(await ui.drawn(), cols, false).join('\n')
-    expect(text).toContain('shop-api')
-    for (const gone of ['RUNNING', 'TO REVIEW', 'open ⤢', '[1]', '[2]', 'chat', 'peek']) expect(text).not.toContain(gone)
-    for (const key of ['chat-shop-api', 'peek-shop-api', 'chat-docs-site']) expect(await ui.find({ key })).toBeUndefined()
+    ["can't run unigent", 'retry'],
+  ],
+] as const) {
+  test(title, async ($, on) => {
+    const ui = await mount($, on, { board: FIX.board, agents: FIX.agents, streams: FIX.streams, view: shop.name, ...extra }, 70, 40)
+    const lines = render(await ui.drawn(), 70)
+    console.log(printFrame(title, 70, 40, lines))
+    for (const want of shows) expect(lines.join('\n')).toContain(want)
     await ui.unmount()
   })
 }
@@ -279,35 +352,30 @@ for (const cols of [70, 44]) {
 // the terminal engine draws a Button's hotkey as "key:" and an Input's label as "label:", so the panel
 // sets no label, keeps no hidden hotkey Button in the header, and boxes the message field
 test('peek boxes the message field; no Input labels, no n hotkey, no doubled (o)', async ($, on) => {
-  const boxed: Record<string, unknown> = { board: withWaiting, agents: agentsWaiting, streams: FIX.streams }
-  let state: Record<string, unknown> = { ...boxed, view: shop.name }
+  let state: Record<string, unknown> = { board: FULL.board, agents: FULL.agents, streams: FIX.streams, view: shop.name }
   on('state.get', ((_: any, e: any) =>
     e.key in state
       ? { value: { value: { shape: SHAPES[e.key], value: state[e.key] }, version: 1 } }
       : { value: { version: 0 } }) as any,
   )
-  const open = () =>
-    $.ui.mount({
-      plugin: 'unigent',
-      component: 'Pane',
-      requestId: 'unigent-board',
-      surface: 'terminal',
-      props: { title: 'unigent', isFocused: true, bodyColumns: 70, placement: 'dock', scroll: { offset: 0, bodyRows: 45 }, view: {} },
-    } as any)
+  const draw = () =>
+    $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(70, 45) } as any)
 
-  let ui = await open()
+  let ui = await draw()
   const peek = JSON.stringify(await ui.drawn())
   expect(peek).toContain('"borderStyle":"round","borderColor":"gray","paddingX":1')
   expect(peek).not.toContain('chat (o)')
   expect(peek).not.toContain('"label":"›"')
   await ui.unmount()
 
-  state = boxed
-  ui = await open()
+  state = { board: FULL.board, agents: FULL.agents }
+  ui = await draw()
   const board = JSON.stringify(await ui.drawn())
-  expect(board).toContain('▲ 1')
+  expect(board).toContain('▲ 2')
   expect(board).not.toContain('"hotkey":"n"')
   expect(board).not.toContain('"label":"›"')
+  // the tabs' letters come from the key hook: a hotkey prop would draw "p: " in front of each
+  expect(board).not.toContain('"hotkey"')
   await ui.unmount()
 })
 
@@ -320,18 +388,8 @@ test('peek: you lines, older results and agent messages expand and fold', async 
     { kind: 'text', text: `Status: done\nSummary: ${long('Older')}`, ts: '09:02' },
     { kind: 'text', text: 'Status: done\nSummary: Newest sample result.', ts: '09:03' },
   ]
-  const state: Record<string, unknown> = { board: FIX.board, agents: FIX.agents, streams: { [shop.name]: rows }, view: shop.name }
   // the fold flags must be real state, so only the other keys are seeded
-  on('state.get', ((_: any, e: any, next: any) =>
-    e.key in state ? { value: { value: { shape: SHAPES[e.key], value: state[e.key] }, version: 1 } } : next(e)) as any,
-  )
-  const ui = await $.ui.mount({
-    plugin: 'unigent',
-    component: 'Pane',
-    requestId: 'unigent-board',
-    surface: 'terminal',
-    props: { title: 'unigent', isFocused: true, bodyColumns: 70, placement: 'dock', scroll: { offset: 0, bodyRows: 45 }, view: {} },
-  } as any)
+  const ui = await mount($, on, { board: FIX.board, agents: FIX.agents, streams: { [shop.name]: rows }, view: shop.name }, 70, 45)
   const text = async () => JSON.stringify(await ui.drawn())
   for (const [key, what] of [
     [`you:${shop.name}:0`, 'Question'],
@@ -340,95 +398,52 @@ test('peek: you lines, older results and agent messages expand and fold', async 
   ] as const) {
     // a Button is keyed after its line: agent messages by position, the others by their fold key
     const at = key.startsWith('say') ? 'a-1' : key
-    const shut = `${at}-b`
-    const open = `${at}-h-b`
     expect(await text()).toContain('▸')
     expect(await text()).not.toContain(`${what} ends here.`)
-    await ui.press({ key: shut })
+    await ui.press({ key: `${at}-b` })
     expect(await text()).toContain('▾ less')
     expect(await text()).toContain(`${what} ends here.`)
-    await ui.press({ key: open })
+    await ui.press({ key: `${at}-h-b` })
     expect(await text()).not.toContain(`${what} ends here.`)
   }
   await ui.unmount()
 })
 
-// ---- the view tabs: one row at the bottom, switched by click or key ---------------------
+// ---- the view tabs: one row at the bottom ------------------------------------------------
 
-const ledgerRows = (n: number) =>
-  Array.from({ length: n }, (_, i) => [
-    '2026-12-22',
-    `16:${String(10 + (i % 50)).padStart(2, '0')}`,
-    `20261222-16${i}-sample-task`,
-    i % 2 ? 'shop-api' : 'docs-site',
-    'L1',
-    'sample-model',
-    'dispatched',
-    'ok',
-  ])
-
-// seeded keys are served from the test; the rest (such as the tab, once pressed) go to the engine's own state
-const mountTabs = (on: any, $: any, state: Record<string, unknown>, cols: number, bodyRows = 45) => {
-  on('state.get', ((_: any, e: any, next: any) =>
-    e.key in state ? { value: { value: { shape: SHAPES[e.key], value: state[e.key] }, version: 1 } } : next(e)) as any)
-  return $.ui.mount({
-    plugin: 'unigent',
-    component: 'Pane',
-    requestId: 'unigent-board',
-    surface: 'terminal',
-    props: { title: 'unigent', isFocused: true, bodyColumns: cols, placement: 'dock', scroll: { offset: 0, bodyRows }, view: {} },
-  } as any)
-}
-
-test('view tabs: the default is Projects; a click or the key switches the main area', async ($, on) => {
-  const state: Record<string, unknown> = {
-    board: withWaiting,
-    agents: agentsWaiting,
-    lists: { ledger: ledgerRows(3), queue: [] },
-  }
-  const ui = await mountTabs(on, $, state, 70)
-  let text = render(await ui.drawn(), 70, false).join('\n')
+test('view tabs: the default is Projects; a click switches the main area', async ($, on) => {
+  const ui = await mount($, on, { board: FULL.board, agents: FULL.agents, lists: FULL.lists }, 70, 30)
+  let text = (await drawn(ui, 70, 30)).join('\n')
   expect(text).toContain('[Projects]')
-  expect(text).toContain('shop-api')
-  expect(text).not.toContain('sample-task')
+  expect(text).toContain('PROJECT')
+  expect(text).not.toContain('OUTCOME')
 
   await ui.press({ key: 'tab-ledger' })
-  text = render(await ui.drawn(), 70, false).join('\n')
+  text = (await drawn(ui, 70, 30)).join('\n')
   expect(text).toContain('[Ledger]')
-  expect(text).toContain('2026-12-22 16:11  shop-api  dispatched  ok')
-  expect(text).not.toContain('Time the test query again')
-  expect(text).toContain('Projects')
+  expect(text).toContain('OUTCOME')
+  expect(text).toContain('dispatched')
+  expect(text).not.toContain('NOTE')
 
-  await ui.press({ key: 'tab-queue' })
-  text = render(await ui.drawn(), 70, false).join('\n')
-  expect(text).toContain('[Queue]')
-  expect(text).toContain('No queued work')
-
+  // a click on a tab closes an open detail
   await ui.press({ key: 'tab-projects' })
-  text = render(await ui.drawn(), 70, false).join('\n')
-  expect(text).toContain('[Projects]')
-  expect(text).toContain('shop-api')
-  await ui.unmount()
-})
-
-test('view tabs: a long ledger in a narrow 44-column panel keeps the tab row in view and cuts lines', async ($, on) => {
-  const ui = await mountTabs(on, $, { board: FIX.board, agents: FIX.agents, lists: { ledger: ledgerRows(80), queue: [] } }, 44, 30)
-  await ui.press({ key: 'tab-ledger' })
-  const lines = render(await ui.drawn(), 44, false)
-  const text = lines.join('\n')
-  expect(text).toContain('[Ledger]')
-  expect(text).toContain('Proj')
-  expect(text).toContain('Qs')
-  expect(text).toContain('+68 more')
-  for (const l of lines) expect([...l].length).toBeLessThanOrEqual(44)
-  await ui.unmount()
-})
-
-test('view tabs: the other views say so in one line when they are empty', async ($, on) => {
-  const ui = await mountTabs(on, $, { board: { ...FIX.board, projects: [] }, agents: [], lists: { ledger: [], queue: [] } }, 70, 30)
+  await ui.press({ key: 'row-shop-api' })
   await ui.press({ key: 'tab-queue' })
-  expect(render(await ui.drawn(), 70, false).join('\n')).toContain('No queued work')
-  await ui.press({ key: 'tab-questions' })
-  expect(render(await ui.drawn(), 70, false).join('\n')).toContain('No questions waiting for you')
+  text = (await drawn(ui, 70, 30)).join('\n')
+  expect(text).toContain('[Queue]')
+  expect(text).toContain('REASON')
+  expect(text).not.toContain('esc back')
   await ui.unmount()
 })
+
+// the minimal board: nothing of the old clutter, and verbs only in a detail
+for (const cols of [70, 44]) {
+  test(`board has no section headers, open ⤢, hotkey numbers or chat verb on the list (${cols} cols)`, async ($, on) => {
+    const ui = await mount($, on, { board: FULL.board, agents: FULL.agents, lists: FULL.lists }, cols)
+    const text = (await drawn(ui, cols, 30)).join('\n')
+    expect(text).toContain('shop-api')
+    for (const gone of ['RUNNING', 'TO REVIEW', 'open ⤢', '[1]', '[2]', 'chat', 'peek']) expect(text).not.toContain(gone)
+    for (const key of ['chat-shop-api', 'peek-shop-api', 'chat-docs-site']) expect(await ui.find({ key })).toBeUndefined()
+    await ui.unmount()
+  })
+}

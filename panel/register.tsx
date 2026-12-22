@@ -1,7 +1,33 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Board, LiveAgent, Lists, Proj, Row, Sent } from './types'
+import {
+  LABEL_W,
+  PREFIX,
+  TABS,
+  activityWords,
+  age,
+  basenames,
+  block,
+  clip,
+  columnsOf,
+  detailOf,
+  firstSentence,
+  fit,
+  fitLeft,
+  flat,
+  grouped,
+  indexOf,
+  isWaiting,
+  itemsOf,
+  kindOf,
+  layoutDetail,
+  prose,
+  tidy,
+  wrapLines,
+} from './model'
+import type { Col, Data, Item, Kind, TabId } from './model'
+import type { Board, LiveAgent, Lists, Nav, Proj, Row, Sent } from './types'
 
 // The live board: a pane over unigent's registry, task results and running sessions. It reads the
 // owner's home and acts only through the plugin's own `unigent` command; approvals stay with
@@ -12,7 +38,6 @@ import type { Board, LiveAgent, Lists, Proj, Row, Sent } from './types'
 const PANE = 'unigent-board'
 const AGENT_PREFIX = 'ag-'
 const NO_HOME = 'unigent home not set up: run /unigent:setup'
-const REVIEW_WINDOW_MS = 24 * 3600 * 1000
 
 const board = atom(
   { plugin: 'unigent', key: 'board' } as const,
@@ -49,10 +74,24 @@ const tab = atom({ plugin: 'unigent', key: 'tab' } as const, 'projects' as strin
 const lists = atom({ plugin: 'unigent', key: 'lists' } as const, { ledger: [], queue: [] } as Lists, {
   shape: 'lists-1',
 })
+/** the selected row of each view, and the row whose detail shows */
+const nav = atom({ plugin: 'unigent', key: 'nav' } as const, { sel: {}, open: null } as Nav, { shape: 'nav-1' })
 /** "unigent" in two rows of half blocks */
 const BANNER = ['█ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀', '█▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █ ']
 const BANNER_W = 27
-const BUDGET_MIN: Record<string, number> = { L0: 10, L1: 30, L2: 45, L3: 90 }
+
+/** HSL to hex, for the title's colours */
+function hsl(h: number, s: number, l: number): string {
+  s /= 100
+  l /= 100
+  const k = (n: number) => (n + h / 30) % 12
+  const a = s * Math.min(l, 1 - l)
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))
+  const x = (v: number) => Math.round(v * 255).toString(16).padStart(2, '0')
+  return `#${x(f(0))}${x(f(8))}${x(f(4))}`
+}
+/** The title's colour at column i of n: red on the left, through orange, yellow, green and cyan, to blue on the right. */
+const titleColour = (i: number, n: number): string => hsl((i / Math.max(1, n - 1)) * 240, 85, 66)
 
 // module caches: they reset on reload, and the next poll refills them
 const transcriptPath = new Map<string, string>()
@@ -69,6 +108,11 @@ let mySessionId = ''
 /** true when this orchestrator itself runs as a background session (viewed through the agent view) */
 let selfBackground = false
 let polling = false
+/** the key of the element the focus ring is on, as the panel last heard; '' when none */
+let ring = ''
+/** each view's first drawn row, and how many rows the last list had room for */
+const tops = new Map<string, number>()
+let pageRows = 10
 /** the owner's private home and user directory, set by locate() */
 let home = ''
 let userHome = ''
@@ -91,60 +135,6 @@ const NAME_RE = /^(.+?)-(\d{8}-\d{4}-.+)-(L[0-3])$/
 
 // ---- text helpers ------------------------------------------------------------------
 
-function block(text: string, label: string): string {
-  for (const line of text.split('\n')) {
-    const t = line.trim()
-    if (t.toLowerCase().startsWith(label.toLowerCase())) {
-      return t.slice(label.length).replace(/^[:\s]+/, '').trim()
-    }
-  }
-  return ''
-}
-
-/** Collapse spaces but keep line breaks (for Markdown). */
-function tidy(s: string): string {
-  return s
-    .replace(/<[^>]+>/g, ' ')
-    .split('\n')
-    .map(l => l.replace(/[ \t]+/g, ' ').trimEnd())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
-/** One line, no markdown. */
-function flat(s: string): string {
-  return s
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\*\*|__|`/g, '')
-    .replace(/^#+\s*/gm, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function clip(s: string, n: number): string {
-  const c = [...s]
-  if (c.length <= n) return s
-  const head = c.slice(0, Math.max(1, n - 1)).join('')
-  const sp = head.lastIndexOf(' ')
-  return (sp > n * 0.6 ? head.slice(0, sp) : head).replace(/[\s,;:–-]+$/, '') + '…'
-}
-
-function firstSentence(s: string): string {
-  const parts = flat(s).match(/(?:[^.!?]|[.!?](?=\S))+(?:[.!?]+(?=\s|$)|$)/g) ?? []
-  const good = parts.map(x => x.trim()).find(x => x.split(/\s+/).length >= 4)
-  return good ?? parts[0]?.trim() ?? ''
-}
-
-/** Cut Markdown at a paragraph or table boundary, never inside a row. */
-function cutMd(s: string, n: number): { text: string; more: boolean } {
-  if (s.length <= n) return { text: s, more: false }
-  const head = s.slice(0, n)
-  const at = Math.max(head.lastIndexOf('\n\n'), head.lastIndexOf('\n'))
-  return { text: (at > n * 0.4 ? head.slice(0, at) : head.replace(/\s+\S*$/, '') + '…').trimEnd(), more: true }
-}
-
-/** Plain words for the errors a send can hit; raw text stays available. */
 function friendly(why: string): string {
   if (/ENOENT|No such file|not found/i.test(why) && /unigent/i.test(why)) return "not sent: the panel can't run unigent"
   if (/no session|not running|gone|no one by that name|nobody/i.test(why))
@@ -169,15 +159,6 @@ function short(s: string): string {
   return userHome ? out.split(userHome).join('~') : out
 }
 
-function age(ms: number): string {
-  if (!ms) return ''
-  const s = Math.max(0, (Date.now() - ms) / 1000)
-  if (s < 60) return `${Math.floor(s)}s`
-  if (s < 3600) return `${Math.floor(s / 60)}m`
-  if (s < 86400) return `${Math.floor(s / 3600)}h`
-  return `${Math.floor(s / 86400)}d`
-}
-
 /** "HH:MM" seen today (or yesterday, if that is in the future) as epoch ms. */
 function clockToday(hm: string): number {
   const m = /^(\d{2}):(\d{2})$/.exec(hm)
@@ -186,24 +167,6 @@ function clockToday(hm: string): number {
   d.setHours(+m[1]!, +m[2]!, 0, 0)
   if (d.getTime() > Date.now() + 60000) d.setDate(d.getDate() - 1)
   return d.getTime()
-}
-
-/** A running agent's activity for the board: the tool's own words, never a raw shell line. */
-function activityWords(line: string): string {
-  let s = line.replace(/^[A-Za-z_]+ · /, '')
-  s = s.replace(/\/[^\s]*\//g, '').replace(/\s*[|;&]{1,2}.*$/, '').replace(/\s+-{1,2}[a-z][\w-]*/gi, '')
-  return s.trim()
-}
-
-/** Paths become their file name: `.agent/tasks/x/handoff.md` → `handoff.md`. */
-function basenames(s: string): string {
-  return s.replace(/(?:[\w.~-]+\/)+([\w.-]+\.[a-z]{1,5})\b/gi, '$1')
-}
-
-function taskStart(taskId: string): number {
-  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(taskId)
-  if (!m) return 0
-  return new Date(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!).getTime()
 }
 
 function hhmm(iso: unknown): string {
@@ -314,30 +277,6 @@ function parseLive(out: string): { to: string; message: string } {
   return { to, message: msg.join('\n').trim() }
 }
 
-/** Options a question offers as (A) (B) …, each with a short label taken from the text. */
-function optionsOf(q: string): { letter: string; label: string }[] {
-  const text = flat(q)
-  const out: { letter: string; label: string }[] = []
-  const re = /\(([A-E])\)/g
-  let m: RegExpExecArray | null
-  let prevEnd = 0
-  while ((m = re.exec(text))) {
-    const letter = m[1] ?? ''
-    if (!letter || out.some(o => o.letter === letter)) continue
-    const after = text.slice(m.index + m[0].length)
-    const before = text.slice(prevEnd, m.index)
-    // "(A) count all rows" → label after; "count all rows (A) or …" → label before
-    const afterLabel = /^\s*[:\-–]?\s*([^()?.;]{3,60})/.exec(after)?.[1] ?? ''
-    const beforeLabel = (before.split(/[?.;:]|\bor\b|,/).pop() ?? '').trim()
-    const useBefore = /^\s*(or\b|[?.,;]|$)/.test(after) && beforeLabel.length >= 3
-    let label = (useBefore ? beforeLabel : afterLabel || beforeLabel).trim()
-    label = label.replace(/^(should|do|does|is|are)\s+/i, '').replace(/\s+(or|and)$/i, '')
-    out.push({ letter, label: clip(label, 34) })
-    prevEnd = m.index + m[0].length
-  }
-  return out.length >= 2 ? out : []
-}
-
 // ---- reading unigent's state -----------------------------------------------------
 
 /** The private home, found the way scripts/paths.py finds it; '' when not set up. Read again on every
@@ -440,7 +379,7 @@ async function buildLists($: any): Promise<Lists> {
         .split('\n')
         .filter((l: string) => l.startsWith('|'))
         .map((l: string) => l.split('|').slice(1, -1).map((c: string) => c.trim()))
-        .filter((c: string[]) => /^\d{4}-\d{2}-\d{2}$/.test(c[0] ?? ''))
+        .filter((c: string[]) => /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(c[0] ?? ''))
     } catch {
       return []
     }
@@ -554,41 +493,6 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
   return [...byName.values()].sort(
     (a, b) => (a.state === 'working' ? 0 : 1) - (b.state === 'working' ? 0 : 1) || b.startedAt - a.startedAt,
   )
-}
-
-// ---- one state per project ---------------------------------------------------------
-
-type Kind = 'needs' | 'running' | 'review' | 'idle' | 'other'
-
-function isWaiting(a: LiveAgent): boolean {
-  return a.state !== 'working' && a.regStatus === 'needs-input'
-}
-
-function kindOf(p: Proj, ag: LiveAgent | undefined): Kind {
-  if (ag?.state === 'working' || p.status === 'working') return 'running'
-  if (p.status === 'needs-input' || p.status === 'failed' || (ag && isWaiting(ag))) return 'needs'
-  if (p.status === 'dormant') return 'other'
-  if (!p.summary && !ag) return 'other'
-  if (p.resultStatus.startsWith('done') && p.resultAt && Date.now() - p.resultAt < REVIEW_WINDOW_MS)
-    return 'review'
-  return 'idle'
-}
-
-const LOOK: Record<Kind | 'stopped' | 'paused' | 'failed', { mark: string; color?: string }> = {
-  needs: { mark: '▲', color: 'yellow' },
-  running: { mark: '●', color: 'green' },
-  review: { mark: '✓', color: 'cyan' },
-  idle: { mark: '·' },
-  other: { mark: '·', color: 'gray' },
-  stopped: { mark: '■', color: 'gray' },
-  paused: { mark: '‖', color: 'gray' },
-  failed: { mark: '✕', color: 'red' },
-}
-
-function lookOf(p: Proj, k: Kind) {
-  if (p.status === 'failed') return LOOK.failed
-  if (k === 'idle' && (p.status === 'stopped' || p.status === 'paused')) return LOOK[p.status]
-  return LOOK[k]
 }
 
 // ---- refreshing -----------------------------------------------------------------------
@@ -811,50 +715,10 @@ async function pauseProject($: any, project: string) {
   void refreshAgents($)
 }
 
-// ---- layout helpers ---------------------------------------------------------------------
+// ---- banners ----------------------------------------------------------------------------
 
-/** Pad or clip to exactly n columns. */
-function fit(s: string, n: number): string {
-  if (n <= 0) return ''
-  const c = [...s]
-  if (c.length > n) s = clip(s, n)
-  return s + ' '.repeat(Math.max(0, n - [...s].length))
-}
-
-function fitLeft(s: string, n: number): string {
-  const c = [...s]
-  return c.length >= n ? s : ' '.repeat(n - c.length) + s
-}
-
-/** Markdown tables become one line: "table · N rows". */
-function dropTables(s: string): string {
-  const out: string[] = []
-  let rows = 0
-  const flush = () => {
-    if (rows) out.push(`(table · ${Math.max(0, rows - 2)} rows)`)
-    rows = 0
-  }
-  for (const l of s.split('\n')) {
-    if (/^\s*\|/.test(l)) rows++
-    else {
-      flush()
-      out.push(l)
-    }
-  }
-  flush()
-  return out.join('\n')
-}
-
-/** Plain prose for the panel: no tables, no Markdown marks, paths shortened. */
-function prose(s: string): string {
-  return basenames(flat(dropTables(s))).replace(/\s*\[(?:\s*--?[\w=-]+\s*)+\]/g, '')
-}
-
-/** Keep the fold flags (#idle, pause?:x, q:x …), set at most one expanded row. */
-function onlyRow(list: string[], name: string): string[] {
-  const keep = list.filter(k => k.startsWith('#') || k.includes(':'))
-  return list.includes(name) ? keep : [...keep, name]
-}
+const OPEN_HINT = 'Back to unigent: ← then Esc. Don\'t pick “unigent” in that list.'
+const switchHint = (project: string) => `Press ← in the chat, pick ${project} (name copied). ← again and pick unigent to return.`
 
 /** Before the agent takes the window: how to come back, and the button that opens it. */
 function openBanner($: any, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
@@ -867,7 +731,7 @@ function openBanner($: any, e: any, drafts: Record<string, string>, live: LiveAg
     <Box key="open-banner" flexDirection="column" marginBottom={1}>
       <Text bold>Open {a.project}'s chat in this window?</Text>
       <Text dimColor wrap="wrap">
-        Back to unigent: ← then Esc. Don't pick “unigent” in that list.
+        {OPEN_HINT}
       </Text>
       <Box gap={2}>
         <Button key="open-now" variant="primary" autoFocus onPress={() => {
@@ -894,7 +758,7 @@ function switchBanner($: any, e: any, drafts: Record<string, string>, live: Live
     <Box key="switch-banner" flexDirection="column" marginBottom={1}>
       <Text bold>Switch the main window to {a.project}</Text>
       <Text dimColor wrap="wrap">
-        Press ← in the chat, pick {a.project} (name copied). ← again and pick unigent to return.
+        {switchHint(a.project)}
       </Text>
       <Button key="switch-ok" plain onPress={() => update($, draft, d => ({ ...d, '#switch': '' }))}>
         <Text dimColor>got it</Text>
@@ -903,36 +767,165 @@ function switchBanner($: any, e: any, drafts: Record<string, string>, live: Live
   )
 }
 
+/** The rows the banners take, so the list below them shrinks by as much; 0 when none shows. */
+function bannerRows(drafts: Record<string, string>, live: LiveAgent[], cols: number): number {
+  const agentAt = (key: string) => {
+    const name = drafts[key] ?? ''
+    return name ? (live.find(x => x.name === name) ?? known.get(name)) : undefined
+  }
+  const lines = (s: string) => wrapLines(s, cols).length
+  const opening = agentAt('#open')
+  const switching = agentAt('#switch')
+  return (
+    (opening ? lines(`Open ${opening.project}'s chat in this window?`) + lines(OPEN_HINT) + 2 : 0) +
+    (switching ? lines(`Switch the main window to ${switching.project}`) + lines(switchHint(switching.project)) + 2 : 0)
+  )
+}
+
+// ---- the board's state, shared by the drawing and the keys ---------------------------------
+
+async function snapshot($: any) {
+  const [b, live, drafts, seenAt, lst, saved, at] = await Promise.all([
+    read($, board),
+    read($, agents),
+    read($, draft),
+    read($, seen),
+    read($, lists),
+    read($, tab),
+    read($, nav),
+  ])
+  const curTab = (saved || 'projects') as TabId
+  const data: Data = { board: b, agents: live, lists: lst }
+  const items = itemsOf(curTab, data, seenAt)
+  const chosen = indexOf(items, at.sel[curTab])
+  // a detail whose row has gone falls back to the list
+  const opened = at.open?.tab === curTab ? items.find(x => x.id === at.open!.id) : undefined
+  return { data, drafts, curTab, items, chosen, opened }
+}
+
+async function choose($: any, curTab: TabId, item: Item, index: number, open: boolean) {
+  await update($, nav, n => ({
+    sel: { ...n.sel, [curTab]: { id: item.id, index } },
+    open: open ? { tab: curTab, id: item.id } : null,
+  }))
+}
+
+async function openRow($: any, curTab: TabId, item: Item, index: number) {
+  ring = ''
+  await choose($, curTab, item, index, true)
+  // opening a finished project's detail is reading its result
+  if (item.kind === 'review' && item.project) {
+    const name = item.project.name
+    await update($, seen, m => ({ ...m, [name]: Date.now() }))
+  }
+}
+
+async function closeDetail($: any) {
+  ring = ''
+  await update($, nav, n => ({ ...n, open: null }))
+}
+
+async function setTab($: any, to: TabId) {
+  // a ring on a tab stays there; one on a row or a field goes with its view
+  if (!ring.startsWith('tab-')) ring = ''
+  await update($, tab, () => to)
+  await update($, nav, n => ({ ...n, open: null }))
+}
+
+/** Move the selection to `to`; false when there is nowhere to go. */
+async function moveTo($: any, curTab: TabId, items: Item[], from: number, to: number): Promise<boolean> {
+  const at = Math.max(0, Math.min(items.length - 1, to))
+  if (at === from) return false
+  const item = items[at]!
+  await choose($, curTab, item, at, false)
+  // the engine inverts the element with the ring: take it along, so only one thing is highlighted
+  if (ring.startsWith('row-') || ring.startsWith('tab-')) {
+    ring = `row-${item.id}`
+    void Promise.resolve($.ui.focus({ requestId: PANE, key: ring })).catch(() => {})
+  }
+  return true
+}
+
+// ---- keys --------------------------------------------------------------------------------
+
+const KEYS = ['up', 'down', 'j', 'k', 'pageup', 'pagedown', 'home', 'end', 'return', 'escape', ...TABS.map(t => t.key)]
+
+/** Whether the panel does something with this key. The engine waits, so it only reads and writes state. */
+async function takeKey($: any, e: any): Promise<boolean> {
+  if (e.ctrl || e.meta) return false
+  const key = String(e.key)
+  const [drafts, live, peeked] = await Promise.all([read($, draft), read($, agents), read($, view)])
+  // a banner waits for its own buttons
+  if (bannerRows(drafts, live, 80) > 0) return false
+  if (peeked) {
+    if (key !== 'escape') return false
+    ring = ''
+    await update($, view, () => '')
+    void Promise.resolve($.ui.open({ id: PANE, title: 'unigent', focus: true })).catch(() => {})
+    return true
+  }
+  const s = await snapshot($)
+  if (s.data.board.noHome) return false
+  const detail = s.opened ? detailOf(s.curTab, s.opened, s.data) : undefined
+  // while the answer field has the ring, every letter and Enter are the owner's text
+  if (key !== 'escape' && detail?.ask && ring === `ans-${detail.project!.name}`) return false
+
+  const to = TABS.find(t => t.key === key)
+  if (to) {
+    if (to.k === s.curTab && !s.opened) return false
+    await setTab($, to.k)
+    return true
+  }
+  if (s.opened) {
+    if (key !== 'escape') return false
+    await closeDetail($)
+    return true
+  }
+  if (s.chosen < 0) return false
+  if (key === 'return') {
+    // on any other button (the clock, cleanup, another tab) Enter presses that button
+    if (ring && !ring.startsWith('row-') && ring !== `tab-${s.curTab}`) return false
+    await openRow($, s.curTab, s.items[s.chosen]!, s.chosen)
+    return true
+  }
+  const step: Record<string, number> = {
+    up: -1,
+    k: -1,
+    down: 1,
+    j: 1,
+    pageup: -pageRows,
+    pagedown: pageRows,
+    home: -s.items.length,
+    end: s.items.length,
+  }
+  return step[key] === undefined ? false : moveTo($, s.curTab, s.items, s.chosen, s.chosen + step[key]!)
+}
+
+/** The wheel moves the selection while a list shows. */
+async function takeScroll($: any, e: any): Promise<boolean> {
+  if (e.origin?.kind !== 'person' || !e.by) return false
+  if (await read($, view)) return false
+  const s = await snapshot($)
+  if (s.opened || s.data.board.noHome || s.chosen < 0 || bannerRows(s.drafts, s.data.agents, 80) > 0) return false
+  return moveTo($, s.curTab, s.items, s.chosen, s.chosen + e.by)
+}
+
 // ---- the board ---------------------------------------------------------------------------
 
 async function renderBoard($: any, e: any) {
-  const { Box, Text, Button, Input, Markdown } = $.ui.resolve(e)
+  const { Box, Text, Button, Input } = $.ui.resolve(e)
   // one cell of padding on each side: everything below lays out in the inner width
-  const cols: number = Math.max(30, (e.props?.bodyColumns ?? 70) - 2)
-  const narrow = cols < 60
-  const b = await read($, board)
-  const open = await read($, expanded)
-  const live = await read($, agents)
-  const drafts = await read($, draft)
-  const seenAt = await read($, seen)
-  const lst = await read($, lists)
-  const curTab = (await read($, tab)) || 'projects'
+  const cols: number = Math.max(28, (e.props?.bodyColumns ?? 70) - 2)
+  const bodyRows: number = e.props?.scroll?.bodyRows || 24
+  const inline = e.props?.placement === 'inline'
+  const s = await snapshot($)
+  const { data, drafts, curTab, items, chosen, opened } = s
+  const b = data.board
   if (b.noHome) return <Text wrap="wrap">{NO_HOME}</Text>
-  const isOpen = (n: string) => open.includes(n)
-  const agentsOf = (project: string) => live.filter(a => a.project === project)
-  const mainAgent = (project: string) => {
-    const list = agentsOf(project)
-    return list.find(a => a.state === 'working') ?? list.find(a => a.isCurrent) ?? list[0]
-  }
+  const open = await read($, expanded)
+  const isOpen = (k: string) => open.includes(k)
   const flag = async (key: string) => {
     await update($, expanded, list => (list.includes(key) ? list.filter(x => x !== key) : [...list, key]))
-  }
-  const expand = async (name: string) => {
-    await update($, expanded, list => onlyRow(list, name))
-  }
-  const copy = async (text: string, press: any) => {
-    await $.ui.copy({ text, surface: press?.surface })
-    $.ui.toast('copied')
   }
   const runRefresh = async () => {
     await refreshBoard($)
@@ -950,346 +943,386 @@ async function renderBoard($: any, e: any) {
     }
   }
 
-  // a follow-up turn answers in the transcript without rewriting result.md: prefer the newer one
-  const real = b.projects
-    .filter(p => p.path)
-    .map(p => {
-      const ag = mainAgent(p.name)
-      if (!ag || !ag.resultSummary || ag.lastAt <= p.resultAt) return p
-      return {
-        ...p,
-        summary: ag.resultSummary,
-        nextStep: ag.resultNext,
-        resultStatus: ag.resultStatus || p.resultStatus,
-        resultAt: ag.lastAt,
-        question: ag.resultStatus.startsWith('needs') ? ag.resultSummary : p.question,
+  // blank rows above and below are the first thing a short pane gives up
+  const pad = bodyRows >= 16 ? 1 : 0
+  const compact = cols < 42 || bodyRows < 8
+  const titleH = compact ? 1 : 2
+  const taken = pad * 3 + titleH + bannerRows(drafts, data.agents, cols)
+  const blank = (key: string) => <Text key={key}> </Text>
+  const blanks = (key: string, n: number) => Array.from({ length: Math.max(0, n) }, (_, i) => blank(`${key}-${i}`))
+
+  // ---- title
+  const clock = b.at || '…'
+  const waiting = grouped(data).needs.length
+  const refresh = (
+    <Button key="refresh" plain onPress={() => {
+        void runRefresh()
+      }}>
+      <Text dimColor>{clock}</Text>
+    </Button>
+  )
+  const coloured = (word: string, row: number) =>
+    [...word].map((ch, i) => (
+      <Text key={`t${row}-${i}`} bold color={ch === ' ' ? undefined : titleColour(i, word.length)}>
+        {ch}
+      </Text>
+    ))
+  // the waiting count goes first when the line is full, then the version
+  const room = compact ? cols - 7 - clock.length - 1 : cols - BANNER_W
+  let ver = b.version ? (compact ? ` v${b.version}` : `  v${b.version}`) : ''
+  let count = waiting > 0 ? `  ▲ ${waiting}` : ''
+  if (ver.length + count.length > room) count = ''
+  if (ver.length > room) ver = ''
+  const title = compact ? (
+    <Box>
+      {coloured('UNIGENT', 0)}
+      <Text dimColor>{ver}</Text>
+      <Text color="yellow">{count}</Text>
+      <Text>{' '.repeat(Math.max(1, cols - 7 - ver.length - count.length - clock.length))}</Text>
+      {refresh}
+    </Box>
+  ) : (
+    <Box flexDirection="column">
+      <Box>
+        {coloured(BANNER[0]!, 0)}
+        <Text>{' '.repeat(Math.max(1, cols - BANNER_W - clock.length))}</Text>
+        {refresh}
+      </Box>
+      <Box>
+        {coloured(BANNER[1]!, 1)}
+        <Text dimColor>{ver}</Text>
+        <Text color="yellow">{count}</Text>
+      </Box>
+    </Box>
+  )
+
+  // ---- tabs, always the last row
+  const labels = cols >= 60 ? 'long' : cols >= 38 ? 'short' : 'tiny'
+  const tabRow = (
+    <Box gap={labels === 'long' ? 1 : 0}>
+      {TABS.map(t => {
+        const on = t.k === curTab
+        const label = on ? `[${t[labels]}]` : ` ${t[labels]} `
+        const at = label.toLowerCase().indexOf(t.key)
+        const look = { color: on ? 'cyan' : undefined, bold: on, dimColor: !on }
+        return (
+          <Button key={`tab-${t.k}`} plain onPress={() => setTab($, t.k)}>
+            <Text key="a" {...look}>{label.slice(0, at)}</Text>
+            <Text key="b" {...look} underline>{label.slice(at, at + 1)}</Text>
+            <Text key="c" {...look}>{label.slice(at + 1)}</Text>
+          </Button>
+        )
+      })}
+    </Box>
+  )
+  const frame = (body: any) => (
+    <Box flexDirection="column">
+      <Box flexDirection="column" marginLeft={1} marginTop={pad} marginBottom={pad}>
+        {openBanner($, e, drafts, data.agents)}
+        {switchBanner($, e, drafts, data.agents)}
+        <Box flexDirection="column" marginBottom={pad}>
+          {title}
+        </Box>
+        {body}
+        {tabRow}
+      </Box>
+    </Box>
+  )
+  const dashes = (n: number) => (
+    <Text key="dashes" color="gray">
+      {'─'.repeat(Math.max(0, n))}
+    </Text>
+  )
+
+  // ---- one row's detail
+  if (opened) {
+    const d = detailOf(curTab, opened, data)
+    const ag = d.agent
+    const moreKey = `more:${curTab}:${opened.id}`
+    const expandedMore = isOpen(moreKey)
+
+    const asking = isOpen(`pause?:${d.title}`)
+    const wanted = d.actions.map(a => ({
+      a,
+      key: a === 'chat' ? 'o' : a === 'peek' ? 'v' : 's',
+      text: a === 'pause' && asking ? 'pause now?' : a,
+    }))
+    // the engine draws "o: chat": the hotkey costs three cells
+    const actionRows: (typeof wanted)[] = []
+    let used = cols
+    for (const x of wanted) {
+      const w = x.text.length + 3
+      if (used + 3 + w > cols - 2) {
+        actionRows.push([x])
+        used = w
+      } else {
+        actionRows[actionRows.length - 1]!.push(x)
+        used += 3 + w
       }
-    })
-  const groups: Record<Kind, Proj[]> = { needs: [], running: [], review: [], idle: [], other: [] }
-  for (const p of real) groups[kindOf(p, mainAgent(p.name))].push(p)
-  groups.review.sort((x, y) => y.resultAt - x.resultAt)
-  const recent = (p: Proj) => p.resultAt || taskStart(p.taskId)
-  groups.idle.sort((x, y) => recent(y) - recent(x))
-  groups.other.sort((x, y) => recent(y) - recent(x))
-  const rest = [...groups.idle, ...groups.other]
+    }
 
-  // columns: glyph 2 · name · activity · age (right)
-  const AGE = narrow ? 4 : 5
-  const NAME = narrow ? cols - 2 - AGE - 1 : 20
-  const ACT = narrow ? 0 : cols - 2 - NAME - AGE - 1
-  const body = cols - 2
-
-  const verbs = (p: Proj, ag: LiveAgent | undefined, k: Kind) => {
-    const asking = isOpen(`pause?:${p.name}`)
-    return (
-      <Box key={`v-${p.name}`} gap={3}>
-        {ag && (
-          <Button key={`chat-${p.name}`} plain hotkey="o" onPress={() => {
-              void attachAgent($, ag)
-            }}>
-            <Text color="cyan">chat</Text>
-          </Button>
-        )}
-        {ag && (
-          <Button key={`peek-${p.name}`} plain hotkey="p" onPress={() => openAgent($, ag)}>
-            <Text color="cyan">peek</Text>
-          </Button>
-        )}
-        {k === 'running' && (
-          <Button
-            key={`pause-${p.name}`}
-            plain
-            onPress={async () => {
-              await flag(`pause?:${p.name}`)
-              if (asking) void pauseProject($, p.name)
-            }}
-          >
-            <Text color={asking ? 'yellow' : undefined} dimColor={!asking}>
-              {asking ? 'pause now?' : 'pause'}
-            </Text>
-          </Button>
-        )}
-      </Box>
+    const ask = d.ask
+    const optionLines = (ask?.options ?? []).map(o => ({ letter: o.letter, lines: wrapLines(o.label || o.letter, cols - 5) }))
+    const askRows = ask
+      ? optionLines.reduce((n, o) => n + o.lines.length, 0) + (optionLines.length ? 1 : 0) + 1 + (ask.approval ? 1 : 0)
+      : 0
+    const space = bodyRows - taken - 4
+    const { lines, more } = layoutDetail(
+      d.parts,
+      cols,
+      space,
+      { ask: askRows, actions: actionRows.length ? actionRows.length + 1 : 0 },
+      expandedMore,
     )
-  }
 
-  // one line per project; a second block only when expanded
-  const row = (p: Proj, k: Kind) => {
-    const ag = mainAgent(p.name)
-    const more = ''
-    const unread = k === 'review' && p.resultAt > (seenAt[p.name] ?? 0)
-    const budget = BUDGET_MIN[p.level] ?? 0
-    const turnAt = ag?.turnAt || ag?.startedAt || taskStart(p.taskId)
-    const when =
-      k === 'running' ? age(turnAt) : k === 'review' ? age(p.resultAt) : age(p.resultAt || taskStart(p.taskId))
-    const doing = ag?.state === 'working' ? activityWords(ag.last) : ''
-    const act =
-      k === 'running'
-        ? doing && !/^(done|needs input|failed)\b/i.test(doing)
-          ? doing
-          : 'working'
-        : k === 'review'
-          ? firstSentence(prose(p.nextStep)) || firstSentence(prose(p.summary || p.task))
-          : ''
-    const quiet = k === 'idle' || k === 'other'
-    const glyph = k === 'running' ? '●' : k === 'review' ? '✓' : p.status === 'paused' ? '‖' : '·'
-    const exp = isOpen(p.name)
-    return (
-      <Box key={`p-${p.name}`} flexDirection="column">
-        <Box>
-          <Text color={k === 'running' ? 'green' : undefined} dimColor={quiet}>
-            {glyph}{' '}
-          </Text>
-          <Button key={`row-${p.name}`} plain onPress={() => expand(p.name)}>
-            <Text bold={unread} dimColor={quiet} color={exp ? 'cyan' : undefined}>
-              {fit(p.name + more, NAME).trimEnd()}
-            </Text>
-          </Button>
-          <Text>{' '.repeat(Math.max(0, NAME - [...fit(p.name + more, NAME).trimEnd()].length))}</Text>
-          {ACT > 0 && <Text dimColor>{fit(act && !exp ? ' ' + act : '', ACT)}</Text>}
-          <Text dimColor>
-            {fitLeft(' ' + when, AGE + 1)}
-          </Text>
-        </Box>
-        {exp && (
-          <Box flexDirection="column" marginLeft={2}>
-            {narrow && act !== '' && <Text wrap="wrap">{act}</Text>}
-            {k === 'running' && budget > 0 && (
-              <Text dimColor>
-                turn {age(turnAt)} of {budget}m · {p.level}
-              </Text>
-            )}
-            {k !== 'running' && p.summary !== '' && (
-              <Text wrap="wrap">{clip(prose(p.summary), body * 3)}</Text>
-            )}
-            {k !== 'running' && p.summary === '' && <Text dimColor>no result yet</Text>}
-            {k !== 'running' && p.nextStep !== '' && (
-              <Text wrap="wrap" dimColor>
-                {clip(`Next: ${prose(p.nextStep)}`, body * 2)}
-              </Text>
-            )}
-            {!narrow && k !== 'running' && p.branch !== '' && p.branch !== '-' && (
-              <Text dimColor>{clip(p.branch, body)}</Text>
-            )}
-            {verbs(p, ag, k)}
-          </Box>
-        )}
-      </Box>
-    )
-  }
-
-  // a project that needs the owner: question, options, answer field
-  const needsItem = (p: Proj) => {
-    const ag = mainAgent(p.name)
-    const q = p.question || (p.status === 'failed' ? `failed: ${firstSentence(p.summary || p.task)}` : p.summary)
-    const opts = optionsOf(q)
-    const asksApproval = /unigent approve|signed approval/i.test(q)
-    const dkey = `answer:${p.name}`
-    const qKey = `q:${p.name}`
-    const cut = cutMd(basenames(dropTables(q)), body * (narrow ? 5 : 4))
-    const t = p.resultAt || taskStart(p.taskId)
-    const exp = isOpen(p.name)
-    return (
-      <Box key={`n-${p.name}`} flexDirection="column" marginBottom={1}>
-        <Box>
-          <Text color="yellow">▲ </Text>
-          <Button key={`nrow-${p.name}`} plain onPress={() => expand(p.name)}>
-            <Text color="yellow" bold>
-              {fit(p.name, cols - 2 - 6).trimEnd()}
-            </Text>
-          </Button>
-          <Text>{' '.repeat(Math.max(0, cols - 2 - 6 - [...fit(p.name, cols - 2 - 6).trimEnd()].length))}</Text>
-          <Text dimColor>{fitLeft(age(t), 6)}</Text>
-        </Box>
-        <Box flexDirection="column" marginLeft={2}>
-          {q !== '' && <Markdown text={isOpen(qKey) ? basenames(q) : cut.text} />}
-          {cut.more && (
-            <Button key={`qm-${p.name}`} plain onPress={() => flag(qKey)}>
-              <Text dimColor>{isOpen(qKey) ? 'less' : 'more ▸'}</Text>
-            </Button>
-          )}
-          {opts.map(o => (
-            <Box key={`opt-${p.name}-${o.letter}`}>
+    const askBlock = () => {
+      const p = d.project!
+      const dkey = `answer:${p.name}`
+      const field = `ans-${p.name}`
+      return (
+        <Box key="ask" flexDirection="column">
+          {optionLines.map(o => (
+            <Box key={`opt-${o.letter}`} marginLeft={2}>
               <Button
                 key={`optb-${p.name}-${o.letter}`}
                 plain
                 onPress={async () => {
-                  await update($, draft, d => ({ ...d, [dkey]: o.letter }))
-                  void Promise.resolve($.ui.focus({ requestId: PANE, key: `ans-${p.name}` })).catch(() => {})
+                  await update($, draft, x => ({ ...x, [dkey]: o.letter }))
+                  ring = field
+                  void Promise.resolve($.ui.focus({ requestId: PANE, key: field })).catch(() => {})
                 }}
               >
                 <Text color="cyan" bold>
                   {o.letter}
                 </Text>
               </Button>
-              <Box width={body - 3}>
-                <Text wrap="wrap">{'  ' + (o.label || o.letter)}</Text>
+              <Box flexDirection="column" width={cols - 3}>
+                {o.lines.map((l, i) => (
+                  <Text key={`ol-${i}`}>{`  ${l}`}</Text>
+                ))}
               </Box>
             </Box>
           ))}
-          <Input
-            key={`ans-${p.name}`}
-            placeholder={opts.length ? '› pick a letter or type an answer…' : '› answer…'}
-            value={drafts[dkey] ?? ''}
-            onInput={(v: string) => {
-              void update($, draft, d => ({ ...d, [dkey]: v }))
-            }}
-            onSubmit={(v: string) => {
-              void answerProject($, p, v, ag)
-            }}
-          />
-          {asksApproval && (
-            <Button key={`approve-${p.name}`} plain onPress={(press: any) => copy(`unigent approve ${p.name} "what you approve"`, press)}>
-              <Text dimColor>needs your signed approval · copy command</Text>
-            </Button>
-          )}
-          {exp && verbs(p, ag, 'needs')}
-        </Box>
-      </Box>
-    )
-  }
-
-  const active = groups.running.length + groups.review.length
-  const ver = b.version ? `  v${b.version}` : ''
-  const needsTxt = groups.needs.length > 0 ? `  ▲ ${groups.needs.length}` : ''
-  const showRest = isOpen('#idle')
-
-  // the other views: a capped list each, so the tab row below always stays in view
-  const LIST_MAX = 12
-  const room = (indent: number) => Math.max(10, cols - indent)
-  const listRows = (items: string[], empty: string) =>
-    items.length === 0 ? (
-      <Box marginLeft={2}>
-        <Text dimColor>{empty}</Text>
-      </Box>
-    ) : (
-      <Box flexDirection="column" marginLeft={2}>
-        {items.slice(0, LIST_MAX).map((t, i) => (
-          <Text key={`l-${i}`} wrap="truncate-end">
-            {clip(t, room(2))}
-          </Text>
-        ))}
-        {items.length > LIST_MAX && <Text dimColor>+{items.length - LIST_MAX} more</Text>}
-      </Box>
-    )
-  const otherView = (() => {
-    switch (curTab) {
-      case 'agents':
-        return listRows(
-          live.map(a => `${a.name}  ${a.level}  ${a.state === 'working' ? 'running' : a.state}  ${age(a.startedAt)}`),
-          'No task sessions running',
-        )
-      case 'registry':
-        return listRows(
-          b.projects.map(p => `${p.name}  ${p.status || '-'}  ${p.level || '-'}  ${p.task || ''}`),
-          'No projects registered',
-        )
-      case 'ledger':
-        return listRows(
-          lst.ledger.map(c => `${c[0] ?? ''} ${c[1] ?? ''}  ${c[3] ?? ''}  ${c[6] ?? ''}  ${c[7] ?? ''}`),
-          'The ledger has no entries yet',
-        )
-      case 'queue':
-        return listRows(
-          lst.queue.map(c => `${c[0] ?? ''}  ${c[1] ?? ''}  ${c[2] ?? ''}  ${c[3] ?? ''}  ${c[4] ?? ''}`),
-          'No queued work',
-        )
-      case 'questions':
-        return listRows(
-          groups.needs.map(p => `▲ ${p.name}: ${firstSentence(p.question || p.summary || p.task)}`),
-          'No questions waiting for you',
-        )
-      default:
-        return null
-    }
-  })()
-  // one key per view; the active view is in brackets and cyan
-  const TABS = [
-    { k: 'projects', long: 'Projects', short: 'Proj', key: 'p' },
-    { k: 'agents', long: 'Agents', short: 'Agents', key: 'a' },
-    { k: 'registry', long: 'Registry', short: 'Reg', key: 'g' },
-    { k: 'ledger', long: 'Ledger', short: 'Ledger', key: 'l' },
-    { k: 'queue', long: 'Queue', short: 'Queue', key: 'u' },
-    { k: 'questions', long: 'Questions', short: 'Qs', key: 'q' },
-  ]
-  const tabRow = (
-    <Box gap={1} marginTop={1}>
-      {TABS.map(t => {
-        const on = t.k === curTab
-        const label = narrow ? t.short : t.long
-        return (
-          <Button key={`tab-${t.k}`} plain hotkey={t.key} onPress={() => update($, tab, () => t.k)}>
-            <Text color={on ? 'cyan' : undefined} bold={on} dimColor={!on}>
-              {on ? `[${label}]` : label}
-            </Text>
-          </Button>
-        )
-      })}
-    </Box>
-  )
-
-  return (
-    <Box flexDirection="column">
-      <Box flexDirection="column" marginLeft={1} marginTop={1} marginBottom={1}>
-      {openBanner($, e, drafts, live)}
-      {switchBanner($, e, drafts, live)}
-      <Box flexDirection="column" marginBottom={1}>
-        <Box>
-          <Text bold color="cyan">
-            {BANNER[0]}
-          </Text>
-          <Text>{' '.repeat(Math.max(1, cols - BANNER_W - b.at.length))}</Text>
-          <Button key="refresh" plain onPress={() => {
-              void runRefresh()
-            }}>
-            <Text dimColor>{b.at}</Text>
-          </Button>
-        </Box>
-        <Box>
-          <Text bold color="cyan">
-            {BANNER[1]}
-          </Text>
-          <Text dimColor>{ver}</Text>
-          <Text color="yellow">{needsTxt}</Text>
-        </Box>
-      </Box>
-
-      {curTab === 'projects' && groups.needs.map(needsItem)}
-      {curTab === 'projects' && groups.running.map(p => row(p, 'running'))}
-      {curTab === 'projects' && groups.review.map(p => row(p, 'review'))}
-      {curTab === 'projects' && groups.needs.length + active === 0 && <Text dimColor>nothing needs you</Text>}
-
-      {curTab === 'projects' && rest.length > 0 && (
-        <Box flexDirection="column" marginTop={1}>
-          <Button key="fold-idle" plain onPress={() => flag('#idle')}>
-            <Text dimColor>
-              {'  '}
-              {rest.length} idle {showRest ? '▾' : '▸'}
-            </Text>
-          </Button>
-          {showRest && groups.idle.map(p => row(p, 'idle'))}
-          {showRest && groups.other.map(p => row(p, 'other'))}
-          {showRest && (
-            <Box marginTop={1} gap={1}>
-              <Text dimColor>
-                {'  '}
-                {b.today} task{b.today === 1 ? '' : 's'} today{b.queued ? ` · ${b.queued} queued` : ''} ·
-              </Text>
-              <Button key="cleanup" plain onPress={() => {
-                  void runCleanup()
-                }}>
-                <Text dimColor underline>
-                  cleanup
-                </Text>
+          {optionLines.length > 0 && blank('ask-gap')}
+          <Box marginLeft={2}>
+            <Input
+              key={field}
+              placeholder={ask!.options.length && cols >= 40 ? '› pick a letter or type an answer…' : '› answer…'}
+              value={drafts[dkey] ?? ''}
+              onInput={(v: string) => {
+                ring = field
+                void update($, draft, x => ({ ...x, [dkey]: v }))
+              }}
+              onSubmit={(v: string) => {
+                void answerProject($, p, v, ag)
+              }}
+            />
+          </Box>
+          {ask!.approval && (
+            <Box marginLeft={2}>
+              <Button
+                key={`approve-${p.name}`}
+                plain
+                hotkey="c"
+                onPress={async (press: any) => {
+                  await $.ui.copy({ text: `unigent approve ${p.name} "what you approve"`, surface: press?.surface })
+                  $.ui.toast('copied')
+                }}
+              >
+                <Text dimColor>copy approval command</Text>
               </Button>
             </Box>
           )}
         </Box>
-      )}
-      {curTab !== 'projects' && <Box flexDirection="column" marginTop={1}>{otherView}</Box>}
-      {tabRow}
+      )
+    }
+
+    const status = clip(d.status.text, cols - 12)
+    const nameRoom = cols - 3 - [...status].length - 1
+    const name = clip(`← ${d.title}`, nameRoom)
+    let height = 0
+    const content = lines.map((l, i) => {
+      height += l.t === 'ask' ? askRows : 1
+      if (l.t === 'ask') return askBlock()
+      if (l.t === 'blank') return blank(`d-${i}`)
+      if (l.t === 'head')
+        return (
+          <Text key={`d-${i}`} dimColor>
+            {l.text}
+          </Text>
+        )
+      if (l.t === 'text')
+        return (
+          <Box key={`d-${i}`} marginLeft={2}>
+            <Text>{l.text}</Text>
+          </Box>
+        )
+      return (
+        <Box key={`d-${i}`}>
+          <Text dimColor>{fit(l.label, LABEL_W)}</Text>
+          <Box marginLeft={2} width={cols - LABEL_W - 2}>
+            <Text color={l.color}>{l.value}</Text>
+          </Box>
+        </Box>
+      )
+    })
+    height += (more ? 1 : 0) + (actionRows.length ? actionRows.length + 1 : 0)
+
+    return frame(
+      <Box flexDirection="column">
+        <Box>
+          <Button key="back-list" plain hotkey="b" onPress={() => closeDetail($)}>
+            <Text bold>{name}</Text>
+          </Button>
+          <Text>{' '.repeat(Math.max(1, cols - 3 - [...name].length - [...status].length))}</Text>
+          <Text color={d.status.color}>{status}</Text>
+        </Box>
+        {blank('head-gap')}
+        {content}
+        {more && (
+          <Button key="more" plain onPress={() => flag(moreKey)}>
+            <Text dimColor>{expandedMore ? 'less' : 'more ▸'}</Text>
+          </Button>
+        )}
+        {actionRows.length > 0 && blank('act-gap')}
+        {actionRows.map((r, i) => (
+          <Box key={`acts-${i}`} marginLeft={2} gap={3}>
+            {r.map(x => (
+              <Button
+                key={`${x.a}-${d.title}`}
+                plain
+                hotkey={x.key}
+                onPress={async () => {
+                  if (x.a === 'chat') return void attachAgent($, ag!)
+                  if (x.a === 'peek') return openAgent($, ag!)
+                  await flag(`pause?:${d.title}`)
+                  if (asking) void pauseProject($, d.title)
+                }}
+              >
+                <Text color={x.a !== 'pause' ? 'cyan' : asking ? 'yellow' : undefined}>{x.text}</Text>
+              </Button>
+            ))}
+          </Box>
+        ))}
+        {!inline && blanks('fill', space - height)}
+        <Box>
+          <Text color="gray">── </Text>
+          <Text dimColor>esc back</Text>
+          <Text> </Text>
+          {dashes(cols - 12)}
+        </Box>
+      </Box>,
+    )
+  }
+
+  // ---- a list
+  const W = cols
+  const columns = columnsOf(curTab, W)
+  const header = bodyRows >= 5
+  const rows = Math.max(1, bodyRows - taken - (header ? 1 : 0) - 2)
+  pageRows = rows
+  // the window moves only when the selection would leave it
+  let top = Math.min(tops.get(curTab) ?? 0, Math.max(0, chosen))
+  top = Math.max(top, chosen - rows + 1)
+  top = Math.max(0, Math.min(top, items.length - rows))
+  tops.set(curTab, top)
+  const shown = items.slice(top, top + rows)
+
+  const cellText = (text: string, c: Col) => {
+    if (!c.right) return fit(text, c.width)
+    return fitLeft(clip(text, c.width), c.width)
+  }
+  const row = (item: Item, index: number) => {
+    const selected = index === chosen
+    const bg = selected ? 'gray' : undefined
+    const dim = !selected && !!item.dim
+    // gray on the selected row's gray would vanish
+    const tint = (colour: string | undefined) => (selected && colour === 'gray' ? undefined : colour)
+    return (
+      <Box key={`r-${item.id}`} width={W} backgroundColor={bg}>
+        <Button key={`row-${item.id}`} plain onPress={() => openRow($, curTab, item, index)}>
+          <Text key="bar" color="cyan" backgroundColor={bg}>
+            {selected ? '▌' : ' '}
+          </Text>
+          <Text key="mark" color={tint(item.color)} backgroundColor={bg}>{` ${item.mark} `}</Text>
+          {columns.map((c, i) => {
+            const cell = item.cells[c.key]
+            const first = c.key === 'name' || c.key === 'project'
+            return (
+              <Text
+                key={c.key}
+                color={tint(cell?.color)}
+                backgroundColor={bg}
+                bold={first && (selected || !!item.bold)}
+                dimColor={dim}
+              >
+                {(i ? '  ' : '') + cellText(cell?.text ?? '', c)}
+              </Text>
+            )
+          })}
+        </Button>
       </Box>
-    </Box>
+    )
+  }
+
+  const tabInfo = TABS.find(t => t.k === curTab)!
+  const emptyText = b.at ? tabInfo.empty : 'loading…'
+  const position = items.length ? `${top + 1}-${top + shown.length} of ${items.length}` : ''
+  const footer = () => {
+    const wide = W >= 60
+    const tail = position ? ` ${position}` : ''
+    if (curTab !== 'projects') {
+      const end = position ? ' ──' : ''
+      return (
+        <Box>
+          {dashes(W - tail.length - end.length)}
+          <Text dimColor>{tail}</Text>
+          <Text color="gray">{end}</Text>
+        </Box>
+      )
+    }
+    const lead = wide ? '── ' : ''
+    const end = wide && position ? ' ──' : ''
+    let counts = `${b.today} today · ${b.queued ? `${b.queued} queued · ` : ''}`
+    const width = () => lead.length + counts.length + 'cleanup'.length + 1 + tail.length + end.length
+    if (width() >= W) counts = ''
+    return (
+      <Box>
+        <Text color="gray">{lead}</Text>
+        <Text dimColor>{counts}</Text>
+        <Button key="cleanup" plain onPress={() => {
+            void runCleanup()
+          }}>
+          <Text dimColor underline>
+            cleanup
+          </Text>
+        </Button>
+        <Text> </Text>
+        {dashes(W - width())}
+        <Text dimColor>{tail}</Text>
+        <Text color="gray">{end}</Text>
+      </Box>
+    )
+  }
+
+  return frame(
+    <Box flexDirection="column">
+      {header && items.length > 0 && (
+        <Text dimColor>
+          {' '.repeat(PREFIX) + columns.map(c => cellText(c.head, c)).join('  ')}
+        </Text>
+      )}
+      {header && items.length === 0 && blank('no-header')}
+      {items.length === 0 ? (
+        <Box marginLeft={2}>
+          <Text dimColor>{clip(emptyText, W - 2)}</Text>
+        </Box>
+      ) : (
+        shown.map((item, i) => row(item, top + i))
+      )}
+      {!inline && blanks('pad', rows - Math.max(1, shown.length))}
+      {footer()}
+    </Box>,
   )
 }
 
@@ -1697,6 +1730,36 @@ export const register: Register = on => {
     }
     await openAgent($, a)
     return { text: `opened ${a.project}'s agent` }
+  })
+
+  // the hooks below must never break a session: whatever goes wrong, the event goes on as it was
+  for (const key of KEYS) {
+    on('ui.key', { component: 'Pane', requestId: PANE, key }, async ($, e, next) => {
+      try {
+        if (await takeKey($, e)) return {}
+      } catch {}
+      return next(e)
+    })
+  }
+
+  on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    try {
+      ring = String((e as any).element ?? '')
+      // the person moved the ring onto a row (Tab, the arrows, a click): that row is selected
+      if ((e as any).origin?.kind === 'person' && ring.startsWith('row-') && !(await read($, view))) {
+        const s = await snapshot($)
+        const i = s.items.findIndex(x => `row-${x.id}` === ring)
+        if (i >= 0) await choose($, s.curTab, s.items[i]!, i, false)
+      }
+    } catch {}
+    return next(e)
+  })
+
+  on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    try {
+      if (await takeScroll($, e)) return {}
+    } catch {}
+    return next(e)
   })
 
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {

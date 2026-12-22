@@ -6,3 +6,6 @@
 5. Merge origin/main, rerun checks, result.md and handoff.md. No push, no version bump (not a release).
 Risk: keys taken from an answer field. The list view has no Input; only the detail view does, and there only Esc is taken.
 Design system: no design-system files or preference in this repo; the Proshore plugin on this machine holds only a manifest. The panel's terminal look is kept, and the owner is asked in the result.
+
+# Resumed 19:41 (brief-1940.md)
+The builder's uncommitted work is copied onto this branch: 40 pass, 5 fail, and there are no tests yet for keys, selection, Enter/Esc or the queue row. Next: fix and finish the tests, write a first result.md, one verifier review, fixes, final result. result.md is due by 20:20.

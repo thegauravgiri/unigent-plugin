@@ -1,0 +1,757 @@
+// The panel's pure half: text helpers, the rows of each view and the column and height arithmetic.
+// Nothing here touches the engine, so the drawing and the key hooks can share one answer.
+import type { Board, LiveAgent, Lists, Proj } from './types'
+
+export const REVIEW_WINDOW_MS = 24 * 3600 * 1000
+
+export function block(text: string, label: string): string {
+  for (const line of text.split('\n')) {
+    const t = line.trim()
+    if (t.toLowerCase().startsWith(label.toLowerCase())) {
+      return t.slice(label.length).replace(/^[:\s]+/, '').trim()
+    }
+  }
+  return ''
+}
+
+/** Collapse spaces but keep line breaks (for Markdown). */
+export function tidy(s: string): string {
+  return s
+    .replace(/<[^>]+>/g, ' ')
+    .split('\n')
+    .map(l => l.replace(/[ \t]+/g, ' ').trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/** One line, no markdown. */
+export function flat(s: string): string {
+  return s
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/^#+\s*/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function clip(s: string, n: number): string {
+  const c = [...s]
+  if (c.length <= n) return s
+  const head = c.slice(0, Math.max(1, n - 1)).join('')
+  const sp = head.lastIndexOf(' ')
+  return (sp > n * 0.6 ? head.slice(0, sp) : head).replace(/[\s,;:–-]+$/, '') + '…'
+}
+
+export function firstSentence(s: string): string {
+  const parts = flat(s).match(/(?:[^.!?]|[.!?](?=\S))+(?:[.!?]+(?=\s|$)|$)/g) ?? []
+  const good = parts.map(x => x.trim()).find(x => x.split(/\s+/).length >= 4)
+  return good ?? parts[0]?.trim() ?? ''
+}
+
+export function age(ms: number): string {
+  if (!ms) return ''
+  const s = Math.max(0, (Date.now() - ms) / 1000)
+  if (s < 60) return `${Math.floor(s)}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m`
+  if (s < 86400) return `${Math.floor(s / 3600)}h`
+  return `${Math.floor(s / 86400)}d`
+}
+
+/** A running agent's activity for the board: the tool's own words, never a raw shell line. */
+export function activityWords(line: string): string {
+  let s = line.replace(/^[A-Za-z_]+ · /, '')
+  s = s.replace(/\/[^\s]*\//g, '').replace(/\s*[|;&]{1,2}.*$/, '').replace(/\s+-{1,2}[a-z][\w-]*/gi, '')
+  return s.trim()
+}
+
+/** Paths become their file name: `.agent/tasks/x/handoff.md` → `handoff.md`. */
+export function basenames(s: string): string {
+  return s.replace(/(?:[\w.~-]+\/)+([\w.-]+\.[a-z]{1,5})\b/gi, '$1')
+}
+
+export function taskStart(taskId: string): number {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(taskId)
+  if (!m) return 0
+  return new Date(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!).getTime()
+}
+
+/** Options a question offers as (A) (B) …, each with a short label taken from the text. */
+export function optionsOf(q: string): { letter: string; label: string }[] {
+  const text = flat(q)
+  const out: { letter: string; label: string }[] = []
+  const re = /\(([A-E])\)/g
+  let m: RegExpExecArray | null
+  let prevEnd = 0
+  while ((m = re.exec(text))) {
+    const letter = m[1] ?? ''
+    if (!letter || out.some(o => o.letter === letter)) continue
+    const after = text.slice(m.index + m[0].length)
+    const before = text.slice(prevEnd, m.index)
+    // "(A) count all rows" → label after; "count all rows (A) or …" → label before
+    const afterLabel = /^\s*[:\-–]?\s*([^()?.;]{3,60})/.exec(after)?.[1] ?? ''
+    const beforeLabel = (before.split(/[?.;:]|\bor\b|,/).pop() ?? '').trim()
+    const useBefore = /^\s*(or\b|[?.,;]|$)/.test(after) && beforeLabel.length >= 3
+    let label = (useBefore ? beforeLabel : afterLabel || beforeLabel).trim()
+    label = label.replace(/^(should|do|does|is|are)\s+/i, '').replace(/\s+(or|and)$/i, '')
+    out.push({ letter, label: clip(label, 34) })
+    prevEnd = m.index + m[0].length
+  }
+  return out.length >= 2 ? out : []
+}
+
+// ---- one state per project ---------------------------------------------------------
+
+export type Kind = 'needs' | 'running' | 'review' | 'idle' | 'other'
+
+export function isWaiting(a: LiveAgent): boolean {
+  return a.state !== 'working' && a.regStatus === 'needs-input'
+}
+
+export function kindOf(p: Proj, ag: LiveAgent | undefined): Kind {
+  if (ag?.state === 'working' || p.status === 'working') return 'running'
+  if (p.status === 'needs-input' || p.status === 'failed' || (ag && isWaiting(ag))) return 'needs'
+  if (p.status === 'dormant') return 'other'
+  if (!p.summary && !ag) return 'other'
+  if (p.resultStatus.startsWith('done') && p.resultAt && Date.now() - p.resultAt < REVIEW_WINDOW_MS)
+    return 'review'
+  return 'idle'
+}
+
+export const LOOK: Record<Kind | 'stopped' | 'paused' | 'failed', { mark: string; color?: string }> = {
+  needs: { mark: '▲', color: 'yellow' },
+  running: { mark: '●', color: 'green' },
+  review: { mark: '✓', color: 'cyan' },
+  idle: { mark: '·' },
+  other: { mark: '·', color: 'gray' },
+  stopped: { mark: '■', color: 'gray' },
+  paused: { mark: '‖', color: 'gray' },
+  failed: { mark: '✕', color: 'red' },
+}
+
+export function lookOf(p: Proj, k: Kind) {
+  if (p.status === 'failed') return LOOK.failed
+  if (k === 'idle' && (p.status === 'stopped' || p.status === 'paused')) return LOOK[p.status]
+  return LOOK[k]
+}
+
+/** Pad or clip to exactly n columns. */
+export function fit(s: string, n: number): string {
+  if (n <= 0) return ''
+  const c = [...s]
+  if (c.length > n) s = clip(s, n)
+  return s + ' '.repeat(Math.max(0, n - [...s].length))
+}
+
+export function fitLeft(s: string, n: number): string {
+  const c = [...s]
+  return c.length >= n ? s : ' '.repeat(n - c.length) + s
+}
+
+/** Markdown tables become one line: "table · N rows". */
+export function dropTables(s: string): string {
+  const out: string[] = []
+  let rows = 0
+  const flush = () => {
+    if (rows) out.push(`(table · ${Math.max(0, rows - 2)} rows)`)
+    rows = 0
+  }
+  for (const l of s.split('\n')) {
+    if (/^\s*\|/.test(l)) rows++
+    else {
+      flush()
+      out.push(l)
+    }
+  }
+  flush()
+  return out.join('\n')
+}
+
+/** Plain prose for the panel: no tables, no Markdown marks, paths shortened. */
+export function prose(s: string): string {
+  return basenames(flat(dropTables(s))).replace(/\s*\[(?:\s*--?[\w=-]+\s*)+\]/g, '')
+}
+
+
+// ---- the six views -----------------------------------------------------------------
+
+export type TabId = 'projects' | 'agents' | 'registry' | 'ledger' | 'queue' | 'questions'
+
+/** `tiny` is for panels too narrow for `short`. Every label holds its key's letter, to underline it. */
+export const TABS: { k: TabId; key: string; long: string; short: string; tiny: string; empty: string }[] = [
+  { k: 'projects', key: 'p', long: 'Projects', short: 'Proj', tiny: 'Pr', empty: 'No projects registered yet.' },
+  { k: 'agents', key: 'a', long: 'Agents', short: 'Agents', tiny: 'Ag', empty: 'No task sessions running.' },
+  { k: 'registry', key: 'g', long: 'Registry', short: 'Reg', tiny: 'Rg', empty: 'The registry is empty.' },
+  { k: 'ledger', key: 'l', long: 'Ledger', short: 'Ledger', tiny: 'Le', empty: 'Nothing in the ledger yet.' },
+  { k: 'queue', key: 'u', long: 'Queue', short: 'Queue', tiny: 'Qu', empty: 'Nothing is queued.' },
+  { k: 'questions', key: 'q', long: 'Questions', short: 'Qs', tiny: 'Qs', empty: 'No questions waiting for you.' },
+]
+
+export type Data = { board: Board; agents: LiveAgent[]; lists: Lists }
+
+export function mainAgent(agents: LiveAgent[], project: string): LiveAgent | undefined {
+  const list = agents.filter(a => a.project === project)
+  return list.find(a => a.state === 'working') ?? list.find(a => a.isCurrent) ?? list[0]
+}
+
+/** The projects by what they need from the owner, most pressing first inside each group. */
+export function grouped(data: Data): Record<Kind, Proj[]> {
+  // a follow-up turn answers in the transcript without rewriting result.md: prefer the newer one
+  const real = data.board.projects
+    .filter(p => p.path)
+    .map(p => {
+      const ag = mainAgent(data.agents, p.name)
+      if (!ag || !ag.resultSummary || ag.lastAt <= p.resultAt) return p
+      return {
+        ...p,
+        summary: ag.resultSummary,
+        nextStep: ag.resultNext,
+        resultStatus: ag.resultStatus || p.resultStatus,
+        resultAt: ag.lastAt,
+        question: ag.resultStatus.startsWith('needs') ? ag.resultSummary : p.question,
+      }
+    })
+  const groups: Record<Kind, Proj[]> = { needs: [], running: [], review: [], idle: [], other: [] }
+  for (const p of real) groups[kindOf(p, mainAgent(data.agents, p.name))].push(p)
+  groups.review.sort((x, y) => y.resultAt - x.resultAt)
+  const recent = (p: Proj) => p.resultAt || taskStart(p.taskId)
+  groups.idle.sort((x, y) => recent(y) - recent(x))
+  groups.other.sort((x, y) => recent(y) - recent(x))
+  return groups
+}
+
+export type Cell = { text: string; color?: string }
+export type Item = {
+  id: string
+  mark: string
+  color?: string
+  dim?: boolean
+  bold?: boolean
+  cells: Record<string, Cell>
+  project?: Proj
+  agent?: LiveAgent
+  row?: string[]
+  kind?: Kind
+}
+
+export function questionOf(p: Proj): string {
+  return p.question || (p.status === 'failed' ? `failed: ${firstSentence(p.summary || p.task)}` : p.summary)
+}
+
+/** The word and look of a project's row. */
+export function stateOf(p: Proj, k: Kind): { word: string; mark: string; color?: string } {
+  const look = lookOf(p, k)
+  if (p.status === 'failed') return { word: 'failed', ...look }
+  if (k === 'needs') return { word: 'waiting', ...look }
+  if (k === 'running') return { word: 'running', ...look }
+  if (k === 'review') return { word: 'done', ...look }
+  if (p.status === 'stopped') return { word: 'stopped', ...LOOK.stopped }
+  if (p.status === 'paused') return { word: 'paused', ...LOOK.paused }
+  if (p.status === 'dormant') return { word: 'dormant', ...LOOK.other }
+  return { word: 'idle', ...LOOK.idle }
+}
+
+export function agentState(a: LiveAgent): { word: string; mark: string; color?: string } {
+  if (a.state === 'working') return { word: 'running', ...LOOK.running }
+  if (isWaiting(a)) return { word: 'waiting', ...LOOK.needs }
+  if (a.resultStatus.startsWith('done')) return { word: 'done', ...LOOK.review }
+  if (a.resultStatus.startsWith('fail')) return { word: 'failed', ...LOOK.failed }
+  return { word: 'idle', ...LOOK.idle }
+}
+
+const REGISTRY_LOOK: Record<string, { mark: string; color?: string }> = {
+  working: LOOK.running,
+  'needs-input': LOOK.needs,
+  done: LOOK.review,
+  failed: LOOK.failed,
+  stopped: LOOK.stopped,
+  paused: LOOK.paused,
+  dormant: LOOK.other,
+}
+
+const MOVED = ['dispatched', 'reused', 'replied', 'followup', 'followup-ready', 'auto-resume']
+const ENDED = ['finished', 'pushed', 'pr', 'merged', 'confirmed', 'approved']
+
+export function ledgerLook(event: string, outcome: string): { mark: string; color?: string } {
+  const failedRun = (event === 'finished' || event === 'after-merge') && /failed/i.test(outcome)
+  if (failedRun || /failed/i.test(event) || ['refused', 'gave-up', 'pr-conflict'].includes(event)) return LOOK.failed
+  if (MOVED.includes(event)) return LOOK.running
+  if (ENDED.includes(event) || (event === 'after-merge' && /^ok/i.test(outcome))) return LOOK.review
+  if (event === 'paused') return LOOK.paused
+  if (event === 'watchdog-stop') return LOOK.stopped
+  return LOOK.idle
+}
+
+function localDay(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** Ids for file rows that can repeat. Counted from the oldest, so new rows on top change none. */
+function rowIds(newestFirst: string[][]): string[] {
+  const count = new Map<string, number>()
+  const out: string[] = []
+  for (let i = newestFirst.length - 1; i >= 0; i--) {
+    const key = newestFirst[i]!.join('|')
+    const n = (count.get(key) ?? 0) + 1
+    count.set(key, n)
+    out[i] = `${key}#${n}`
+  }
+  return out
+}
+
+/** The cells of a "when": the full `MM-DD HH:MM`, and the short one for narrow panels. */
+function whenCells(day: string, time: string): Record<string, Cell> {
+  return {
+    when: { text: `${day.slice(5)} ${time}`.trim() },
+    whenShort: { text: day === localDay() && time ? time : day.slice(5) },
+  }
+}
+
+export function itemsOf(tab: string, data: Data, seen: Record<string, number>): Item[] {
+  const { board, agents, lists } = data
+  if (tab === 'agents') {
+    return agents.map(a => {
+      const st = agentState(a)
+      const doing = a.state === 'working' ? activityWords(a.last) || 'working' : firstSentence(prose(a.last))
+      const since = a.state === 'working' ? a.turnAt || a.startedAt : a.lastAt || a.startedAt
+      return {
+        id: a.name,
+        mark: st.mark,
+        color: st.color,
+        agent: a,
+        cells: {
+          project: { text: a.project },
+          state: { text: st.word, color: st.color },
+          lv: { text: a.level },
+          doing: { text: flat(doing) },
+          age: { text: age(since) },
+        },
+      }
+    })
+  }
+  if (tab === 'registry') {
+    return board.projects.map(p => {
+      const look = REGISTRY_LOOK[p.status] ?? LOOK.idle
+      return {
+        id: p.name,
+        mark: look.mark,
+        color: look.color,
+        dim: ['idle', 'stopped', 'dormant'].includes(p.status),
+        project: p,
+        cells: {
+          project: { text: p.name },
+          status: { text: p.status || '-', color: look.color },
+          lv: { text: p.level || '-' },
+          last: { text: flat(p.task || '-') },
+        },
+      }
+    })
+  }
+  if (tab === 'ledger') {
+    const ids = rowIds(lists.ledger)
+    return lists.ledger.map((c, i) => {
+      const [day = '', time = '', , project = '', level = '', , event = '', outcome = ''] = c
+      const look = ledgerLook(event, outcome)
+      return {
+        id: ids[i]!,
+        mark: look.mark,
+        color: look.color,
+        row: c,
+        cells: {
+          ...whenCells(day, time),
+          project: { text: project },
+          lv: { text: level },
+          event: { text: event, color: look.color },
+          outcome: { text: flat(outcome) },
+        },
+      }
+    })
+  }
+  if (tab === 'queue') {
+    const ids = rowIds([...lists.queue].reverse()).reverse()
+    return lists.queue.map((c, i) => {
+      const [at = '', project = '', level = '', , reason = ''] = c
+      const [day = '', time = ''] = at.split(' ')
+      return {
+        id: ids[i]!,
+        mark: LOOK.idle.mark,
+        row: c,
+        cells: {
+          ...whenCells(day, time),
+          project: { text: project },
+          lv: { text: level },
+          reason: { text: flat(reason) },
+        },
+      }
+    })
+  }
+  const g = grouped(data)
+  if (tab === 'questions') {
+    return g.needs.map(p => {
+      const look = p.status === 'failed' ? LOOK.failed : LOOK.needs
+      return {
+        id: p.name,
+        mark: look.mark,
+        color: look.color,
+        project: p,
+        kind: 'needs' as Kind,
+        cells: {
+          project: { text: p.name },
+          question: { text: firstSentence(prose(questionOf(p))) },
+          age: { text: age(p.resultAt || taskStart(p.taskId)) },
+        },
+      }
+    })
+  }
+  return (['needs', 'running', 'review', 'idle', 'other'] as Kind[]).flatMap(k =>
+    g[k].map(p => {
+      const ag = mainAgent(agents, p.name)
+      const st = stateOf(p, k)
+      const turnAt = ag?.turnAt || ag?.startedAt || taskStart(p.taskId)
+      const doing = ag?.state === 'working' ? activityWords(ag.last) : ''
+      const note =
+        k === 'needs'
+          ? firstSentence(prose(questionOf(p)))
+          : k === 'running'
+            ? doing && !/^(done|needs input|failed)\b/i.test(doing)
+              ? doing
+              : 'working'
+            : k === 'review'
+              ? firstSentence(prose(p.nextStep)) || firstSentence(prose(p.summary || p.task))
+              : ''
+      return {
+        id: p.name,
+        mark: st.mark,
+        color: st.color,
+        dim: ['idle', 'stopped', 'dormant'].includes(st.word),
+        bold: k === 'review' && p.resultAt > (seen[p.name] ?? 0),
+        project: p,
+        kind: k,
+        cells: {
+          name: { text: p.name },
+          state: { text: st.word, color: st.color },
+          lv: { text: p.level === '-' ? '' : p.level },
+          note: { text: flat(note) },
+          age: { text: k === 'running' ? age(turnAt) : age(p.resultAt || taskStart(p.taskId)) },
+        },
+      }
+    }),
+  )
+}
+
+export type Sel = { id: string; index: number }
+
+/** The selected row: by identity, or the nearest place once it is gone. -1 in an empty list. */
+export function indexOf(items: Item[], sel: Sel | undefined): number {
+  if (!items.length) return -1
+  if (!sel) return 0
+  const i = items.findIndex(x => x.id === sel.id)
+  return i >= 0 ? i : Math.min(sel.index, items.length - 1)
+}
+
+// ---- columns -------------------------------------------------------------------------
+
+/** `width` 0 takes what is left. */
+export type Col = { key: string; head: string; width: number; right?: boolean }
+
+/** A row's prefix: the selection bar, a space, the glyph, a space. */
+export const PREFIX = 4
+
+const col = (key: string, head: string, width = 0, right = false): Col => ({ key, head, width, right })
+
+export function columnsOf(tab: string, W: number): Col[] {
+  const band = W < 60 ? 0 : W < 84 ? 1 : 2
+  const pick = <T,>(narrow: T, medium: T, wide: T): T => [narrow, medium, wide][band]!
+  const project = (w: number) => col('project', 'PROJECT', w)
+  const lv = col('lv', 'LV', 2)
+  const ageCol = col('age', 'AGE', 4, true)
+  const state = col('state', 'STATE', 7)
+  const status = col('status', 'STATUS', 11)
+  const when = col(band === 0 ? 'whenShort' : 'when', 'WHEN', pick(5, 11, 11))
+  let cols: Col[]
+  switch (tab) {
+    case 'agents':
+      cols = pick(
+        [project(0), state, lv, ageCol],
+        [project(18), state, lv, col('doing', 'DOING'), ageCol],
+        [project(22), state, lv, col('doing', 'DOING'), ageCol],
+      )
+      break
+    case 'registry':
+      cols = pick(
+        [project(0), status, lv],
+        [project(18), status, lv, col('last', 'LAST TASK')],
+        [project(22), status, lv, col('last', 'LAST TASK')],
+      )
+      break
+    case 'ledger':
+      cols = pick(
+        [when, project(0), col('event', 'EVENT', 13)],
+        [when, project(16), col('event', 'EVENT', 13), col('outcome', 'OUTCOME')],
+        [when, project(22), lv, col('event', 'EVENT', 19), col('outcome', 'OUTCOME')],
+      )
+      break
+    case 'queue':
+      cols = pick(
+        [when, project(0), lv],
+        [when, project(16), lv, col('reason', 'REASON')],
+        [when, project(22), lv, col('reason', 'REASON')],
+      )
+      break
+    case 'questions':
+      cols = [project(pick(14, 18, 22)), col('question', 'QUESTION'), ageCol]
+      break
+    default:
+      cols = pick(
+        [col('name', 'PROJECT'), state, ageCol],
+        [col('name', 'PROJECT', 18), state, col('note', 'NOTE'), ageCol],
+        [col('name', 'PROJECT', 22), state, lv, col('note', 'NOTE'), ageCol],
+      )
+  }
+  // very narrow: the glyph says the state, its word goes
+  if (W < 34) cols = cols.filter(c => !['state', 'status', 'event'].includes(c.key))
+  const taken = PREFIX + cols.reduce((n, c) => n + c.width, 0) + 2 * (cols.length - 1)
+  return cols.map(c => (c.width ? c : { ...c, width: Math.max(4, W - taken) }))
+}
+
+// ---- detail views --------------------------------------------------------------------
+
+/** Words wrapped to `width` cells; a word longer than a line is broken. */
+export function wrapLines(text: string, width: number): string[] {
+  const out: string[] = []
+  for (const source of text.split('\n')) {
+    let line = ''
+    for (const word of source.split(' ').filter(Boolean)) {
+      const next = line ? `${line} ${word}` : word
+      if ([...next].length <= width) {
+        line = next
+        continue
+      }
+      // a long word (a path) fills the line it starts on instead of leaving it half empty
+      const long = [...word].length > width
+      if (line && !long) out.push(line)
+      let rest = [...(long ? next : word)]
+      while (rest.length > width) {
+        out.push(rest.slice(0, width).join(''))
+        rest = rest.slice(width)
+      }
+      line = rest.join('')
+    }
+    if (line) out.push(line)
+  }
+  return out
+}
+
+export type Part =
+  /** text under a heading; `cut` 1 is shortened first, 3 last */
+  | { t: 'prose'; label: string; text: string; cut: 1 | 2 | 3 }
+  /** a short value beside its label */
+  | { t: 'field'; label: string; value: string; color?: string }
+  /** the options, the answer field and the approval copy: never cut */
+  | { t: 'ask' }
+
+export type Detail = {
+  title: string
+  status: Cell
+  parts: Part[]
+  project?: Proj
+  agent?: LiveAgent
+  actions: ('chat' | 'peek' | 'pause')[]
+  ask?: { question: string; options: { letter: string; label: string }[]; approval: boolean }
+}
+
+/** Readable prose that keeps its line breaks. */
+function paragraphs(s: string): string {
+  return basenames(dropTables(s)).replace(/\*\*|__|`/g, '')
+}
+
+const stamp = (ms: number) => {
+  const d = new Date(ms)
+  return ms ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} · ${age(ms)} ago` : ''
+}
+
+export function detailOf(tab: string, item: Item, data: Data): Detail {
+  const field = (label: string, value: string, color?: string): Part => ({ t: 'field', label, value, color })
+  const prosePart = (label: string, text: string, cut: 1 | 2 | 3): Part => ({ t: 'prose', label, text, cut })
+  const present = (parts: Part[]) =>
+    parts.filter(p => (p.t === 'field' ? p.value !== '' && p.value !== '-' : p.t !== 'prose' || p.text !== ''))
+  const reach = (ag: LiveAgent | undefined): Detail['actions'] => (ag ? ['chat', 'peek'] : [])
+
+  if (tab === 'agents') {
+    const a = item.agent!
+    const st = agentState(a)
+    const working = a.state === 'working'
+    return {
+      title: a.project,
+      status: { text: `${st.mark} ${st.word} · ${a.level}`, color: st.color },
+      agent: a,
+      actions: working ? ['chat', 'peek', 'pause'] : ['chat', 'peek'],
+      parts: present([
+        prosePart('GOAL', prose(a.goal), 3),
+        prosePart(working ? 'DOING NOW' : 'LAST SAID', working ? activityWords(a.last) : prose(a.last), 3),
+        prosePart('RESULT', paragraphs(a.resultSummary), 1),
+        prosePart('NEXT STEP', paragraphs(a.resultNext), 2),
+        field('TASK', a.taskId),
+        field('STARTED', stamp(a.startedAt)),
+      ]),
+    }
+  }
+  if (tab === 'registry') {
+    const p = item.project!
+    const ag = mainAgent(data.agents, p.name)
+    return {
+      title: p.name,
+      status: { text: `${item.mark} ${p.status || '-'}`, color: item.color },
+      project: p,
+      agent: ag,
+      actions: reach(ag),
+      parts: present([
+        field('PATH', p.path),
+        field('STATUS', p.status, item.color),
+        field('LEVEL', p.level),
+        field('LAST TASK', flat(p.task)),
+        field('TASK ID', p.taskId),
+        field('SESSION', p.session),
+      ]),
+    }
+  }
+  if (tab === 'ledger') {
+    const [day = '', time = '', taskId = '', project = '', level = '', model = '', event = '', outcome = ''] = item.row!
+    return {
+      title: project,
+      status: { text: `${item.mark} ${event}`, color: item.color },
+      actions: [],
+      parts: present([
+        field('DATE', `${day} ${time}`),
+        field('TASK', taskId),
+        field('PROJECT', project),
+        field('LEVEL', level),
+        field('MODEL', model),
+        field('EVENT', event, item.color),
+        prosePart('OUTCOME', outcome === '-' ? '' : outcome, 1),
+      ]),
+    }
+  }
+  if (tab === 'queue') {
+    const [at = '', project = '', level = '', brief = '', reason = ''] = item.row!
+    return {
+      title: project,
+      status: { text: `${item.mark} queued` },
+      actions: [],
+      parts: present([
+        field('QUEUED', at),
+        field('PROJECT', project),
+        field('LEVEL', level),
+        prosePart('BRIEF', brief, 2),
+        prosePart('REASON', reason, 1),
+      ]),
+    }
+  }
+
+  // a project, from the Projects or the Questions view
+  const p = item.project!
+  const k = item.kind ?? 'idle'
+  const ag = mainAgent(data.agents, p.name)
+  const st = stateOf(p, k)
+  const asking = k === 'needs'
+  const question = asking ? questionOf(p) : ''
+  const running = k === 'running'
+  const turnAt = ag?.turnAt || ag?.startedAt || taskStart(p.taskId)
+  const when = running ? age(turnAt) : age(p.resultAt || taskStart(p.taskId))
+  const budget = BUDGET_MIN[p.level] ?? 0
+  const actions = reach(ag)
+  if (running && tab === 'projects') actions.push('pause')
+  return {
+    title: p.name,
+    status: { text: [`${st.mark} ${st.word}`, when].join(' ').trim() + (p.level && p.level !== '-' ? ` · ${p.level}` : ''), color: st.color },
+    project: p,
+    agent: ag,
+    actions,
+    ask: asking
+      ? { question, options: optionsOf(question), approval: /unigent approve|signed approval/i.test(question) }
+      : undefined,
+    parts: present([
+      prosePart('QUESTION', paragraphs(question), 3),
+      ...(asking ? [{ t: 'ask' } as Part] : []),
+      prosePart('NOW', running ? item.cells['note']?.text ?? '' : '', 2),
+      prosePart('SUMMARY', question && p.summary === question ? '' : paragraphs(p.summary) || (asking || running ? '' : 'no result yet'), 1),
+      prosePart('NEXT STEP', paragraphs(p.nextStep), 2),
+      field('BRANCH', p.branch),
+      field('TURN', running && budget ? `${age(turnAt)} of ${budget}m · ${p.level}` : ''),
+    ]),
+  }
+}
+
+const BUDGET_MIN: Record<string, number> = { L0: 10, L1: 30, L2: 45, L3: 90 }
+
+/** The label column of a detail's short values. */
+export const LABEL_W = 11
+
+export type Line =
+  | { t: 'blank' }
+  | { t: 'head'; text: string }
+  | { t: 'text'; text: string }
+  | { t: 'field'; label: string; value: string; color?: string }
+  | { t: 'ask' }
+
+/**
+ * A detail's lines inside `room` rows. `fixed` is what the ask block and the actions take. When the
+ * text is too long, the summary goes first, then the next step, then the question; the "more" button
+ * this returns costs a row of its own, and `expanded` shows everything.
+ */
+export function layoutDetail(parts: Part[], W: number, room: number, fixed: { ask: number; actions: number }, expanded: boolean) {
+  const bodies = parts.map(p =>
+    p.t === 'prose' ? wrapLines(p.text, W - 2) : p.t === 'field' ? wrapLines(p.value, W - 2 - LABEL_W) : [],
+  )
+  const keep = bodies.map(b => b.length)
+  let spaced = true
+
+  const build = (): Line[] => {
+    const out: Line[] = []
+    let last = ''
+    parts.forEach((p, i) => {
+      if (p.t !== 'ask' && !keep[i]) return
+      // short values sit together; every other block starts after a blank line
+      if (spaced && out.length && !(p.t === 'field' && last === 'field')) out.push({ t: 'blank' })
+      last = p.t
+      if (p.t === 'ask') return void out.push({ t: 'ask' })
+      const shown = bodies[i]!.slice(0, keep[i])
+      if (keep[i]! < bodies[i]!.length) {
+        const end = [...shown[shown.length - 1]!].slice(0, W - 3).join('')
+        shown[shown.length - 1] = `${end.replace(/[\s.,;:]+$/, '')}…`
+      }
+      if (p.t === 'prose') {
+        out.push({ t: 'head', text: p.label })
+        for (const text of shown) out.push({ t: 'text', text })
+      } else {
+        shown.forEach((value, j) => out.push({ t: 'field', label: j ? '' : p.label, value, color: p.color }))
+      }
+    })
+    return out
+  }
+  const cut = () => keep.some((n, i) => n < bodies[i]!.length)
+  const height = () => {
+    const lines = build()
+    const rows = lines.reduce((n, l) => n + (l.t === 'ask' ? fixed.ask : 1), 0)
+    return rows + (cut() ? 1 : 0) + fixed.actions
+  }
+
+  const full = build()
+  if (height() <= room) return { lines: full, more: false }
+  const shrink = (level: number, least: number) =>
+    parts.forEach((p, i) => {
+      if (p.t !== 'prose' || p.cut !== level) return
+      while (keep[i]! > least && height() > room) keep[i]!--
+    })
+  shrink(1, 1)
+  shrink(2, 1)
+  shrink(3, 2)
+  if (height() > room) spaced = false
+  shrink(1, 0)
+  shrink(2, 0)
+  for (let i = parts.length - 1; i >= 0; i--) if (parts[i]!.t === 'field' && height() > room) keep[i] = 0
+  shrink(3, 1)
+  const more = cut()
+  return { lines: expanded && more ? full : build(), more }
+}
