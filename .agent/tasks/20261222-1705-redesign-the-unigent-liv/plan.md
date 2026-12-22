@@ -9,3 +9,4 @@ Design system: no design-system files or preference in this repo; the Proshore p
 
 # Resumed 19:41 (brief-1940.md)
 The builder's uncommitted work is copied onto this branch: 40 pass, 5 fail, and there are no tests yet for keys, selection, Enter/Esc or the queue row. Next: fix and finish the tests, write a first result.md, one verifier review, fixes, final result. result.md is due by 20:20.
+Finished: both review rounds done, result.md and handoff.md written.
