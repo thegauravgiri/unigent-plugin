@@ -25,11 +25,11 @@ export function tidy(s: string): string {
     .trim()
 }
 
-/** One line, no markdown. */
+/** One line, no markdown. Underscores stay: `__init__.py` is a name, not bold text. */
 export function flat(s: string): string {
   return s
     .replace(/<[^>]+>/g, ' ')
-    .replace(/\*\*|__|`/g, '')
+    .replace(/\*\*|`/g, '')
     .replace(/^#+\s*/gm, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -89,12 +89,12 @@ export function optionsOf(q: string): { letter: string; label: string }[] {
     const after = text.slice(m.index + m[0].length)
     const before = text.slice(prevEnd, m.index)
     // "(A) count all rows" → label after; "count all rows (A) or …" → label before
-    const afterLabel = /^\s*[:\-–]?\s*([^()?.;]{3,60})/.exec(after)?.[1] ?? ''
+    const afterLabel = /^\s*[:\-–]?\s*([^()?.;]{3,200})/.exec(after)?.[1] ?? ''
     const beforeLabel = (before.split(/[?.;:]|\bor\b|,/).pop() ?? '').trim()
     const useBefore = /^\s*(or\b|[?.,;]|$)/.test(after) && beforeLabel.length >= 3
     let label = (useBefore ? beforeLabel : afterLabel || beforeLabel).trim()
     label = label.replace(/^(should|do|does|is|are)\s+/i, '').replace(/\s+(or|and)$/i, '')
-    out.push({ letter, label: clip(label, 34) })
+    out.push({ letter, label })
     prevEnd = m.index + m[0].length
   }
   return out.length >= 2 ? out : []
@@ -358,8 +358,8 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>): 
         cells: {
           project: { text: p.name },
           status: { text: p.status || '-', color: look.color },
-          lv: { text: p.level || '-' },
-          last: { text: flat(p.task || '-') },
+          lv: { text: p.level === '-' ? '' : p.level },
+          last: { text: p.task === '-' ? '' : flat(p.task) },
         },
       }
     })
@@ -476,9 +476,11 @@ export const PREFIX = 4
 
 const col = (key: string, head: string, width = 0, right = false): Col => ({ key, head, width, right })
 
-export function columnsOf(tab: string, W: number): Col[] {
+/** `longest` is the longest project name shown: its column grows for it while the text beside it keeps room. */
+export function columnsOf(tab: string, W: number, longest = 0): Col[] {
   const band = W < 60 ? 0 : W < 84 ? 1 : 2
   const pick = <T,>(narrow: T, medium: T, wide: T): T => [narrow, medium, wide][band]!
+  const grow = (least: number, most: number) => Math.max(least, Math.min(most, longest))
   const project = (w: number) => col('project', 'PROJECT', w)
   const lv = col('lv', 'LV', 2)
   const ageCol = col('age', 'AGE', 4, true)
@@ -490,43 +492,48 @@ export function columnsOf(tab: string, W: number): Col[] {
     case 'agents':
       cols = pick(
         [project(0), state, lv, ageCol],
-        [project(18), state, lv, col('doing', 'DOING'), ageCol],
-        [project(22), state, lv, col('doing', 'DOING'), ageCol],
+        [project(grow(18, 24)), state, lv, col('doing', 'DOING'), ageCol],
+        [project(grow(22, 38)), state, lv, col('doing', 'DOING'), ageCol],
       )
       break
     case 'registry':
       cols = pick(
         [project(0), status, lv],
-        [project(18), status, lv, col('last', 'LAST TASK')],
-        [project(22), status, lv, col('last', 'LAST TASK')],
+        [project(grow(18, 24)), status, lv, col('last', 'LAST TASK')],
+        [project(grow(22, 38)), status, lv, col('last', 'LAST TASK')],
       )
       break
     case 'ledger':
       cols = pick(
         [when, project(0), col('event', 'EVENT', 13)],
-        [when, project(16), col('event', 'EVENT', 13), col('outcome', 'OUTCOME')],
-        [when, project(22), lv, col('event', 'EVENT', 19), col('outcome', 'OUTCOME')],
+        [when, project(grow(16, 20)), col('event', 'EVENT', 13), col('outcome', 'OUTCOME')],
+        [when, project(grow(22, 28)), lv, col('event', 'EVENT', 14), col('outcome', 'OUTCOME')],
       )
       break
     case 'queue':
       cols = pick(
         [when, project(0), lv],
-        [when, project(16), lv, col('reason', 'REASON')],
-        [when, project(22), lv, col('reason', 'REASON')],
+        [when, project(grow(16, 20)), lv, col('reason', 'REASON')],
+        [when, project(grow(22, 38)), lv, col('reason', 'REASON')],
       )
       break
     case 'questions':
-      cols = [project(pick(14, 18, 22)), col('question', 'QUESTION'), ageCol]
+      // narrow: the question needs the room more than its age does
+      cols = pick(
+        [project(grow(9, 14)), col('question', 'QUESTION')],
+        [project(grow(18, 24)), col('question', 'QUESTION'), ageCol],
+        [project(grow(22, 38)), col('question', 'QUESTION'), ageCol],
+      )
       break
     default:
       cols = pick(
         [col('name', 'PROJECT'), state, ageCol],
-        [col('name', 'PROJECT', 18), state, col('note', 'NOTE'), ageCol],
-        [col('name', 'PROJECT', 22), state, lv, col('note', 'NOTE'), ageCol],
+        [col('name', 'PROJECT', grow(18, 24)), state, col('note', 'NOTE'), ageCol],
+        [col('name', 'PROJECT', grow(22, 38)), state, lv, col('note', 'NOTE'), ageCol],
       )
   }
   // very narrow: the glyph says the state, its word goes
-  if (W < 34) cols = cols.filter(c => !['state', 'status', 'event'].includes(c.key) && !(tab === 'questions' && c.key === 'age'))
+  if (W < 34) cols = cols.filter(c => !['state', 'status', 'event'].includes(c.key))
   const taken = PREFIX + cols.reduce((n, c) => n + c.width, 0) + 2 * (cols.length - 1)
   return cols.map(c => (c.width ? c : { ...c, width: Math.max(4, W - taken) }))
 }
@@ -577,10 +584,16 @@ export type Detail = {
   ask?: { question: string; options: { letter: string; label: string }[]; approval: boolean }
 }
 
-/** Readable prose that keeps its line breaks. */
-function paragraphs(s: string): string {
-  return basenames(dropTables(s)).replace(/\*\*|__|`/g, '')
+/** Readable prose that keeps its line breaks; a table's rows become "a · b" lines. */
+function verbatim(s: string): string {
+  return s
+    .split('\n')
+    .filter(l => !/^\s*\|[\s|:-]+$/.test(l))
+    .map(l => (/^\s*\|/.test(l) ? l.split('|').map(c => c.trim()).filter(Boolean).join(' · ') : l))
+    .join('\n')
+    .replace(/\*\*|`/g, '')
 }
+const paragraphs = (s: string) => basenames(verbatim(s))
 
 const stamp = (ms: number) => {
   const d = new Date(ms)
@@ -624,7 +637,6 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       actions: reach(ag),
       parts: present([
         field('PATH', p.path),
-        field('STATUS', p.status, item.color),
         field('LEVEL', p.level),
         field('LAST TASK', flat(p.task)),
         field('TASK ID', p.taskId),
@@ -641,10 +653,8 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       parts: present([
         field('DATE', `${day} ${time}`),
         field('TASK', taskId),
-        field('PROJECT', project),
         field('LEVEL', level),
         field('MODEL', model),
-        field('EVENT', event, item.color),
         prosePart('OUTCOME', outcome === '-' ? '' : outcome, 1),
       ]),
     }
@@ -657,7 +667,6 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       actions: [],
       parts: present([
         field('QUEUED', at),
-        field('PROJECT', project),
         field('LEVEL', level),
         prosePart('BRIEF', brief, 2),
         prosePart('REASON', reason, 1),
@@ -688,13 +697,14 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       ? { question, options: optionsOf(question), approval: /unigent approve|signed approval/i.test(question) }
       : undefined,
     parts: present([
-      prosePart('QUESTION', paragraphs(question), 3),
+      // whole paths: the owner decides from this text
+      prosePart('QUESTION', verbatim(question), 3),
       ...(asking ? [{ t: 'ask' } as Part] : []),
       prosePart('NOW', running ? item.cells['note']?.text ?? '' : '', 2),
       prosePart('SUMMARY', question && p.summary === question ? '' : paragraphs(p.summary) || (asking || running ? '' : 'no result yet'), 1),
       prosePart('NEXT STEP', paragraphs(p.nextStep), 2),
       field('BRANCH', p.branch),
-      field('TURN', running && budget ? `${age(turnAt)} of ${budget}m · ${p.level}` : ''),
+      field('TURN', running && budget ? `${age(turnAt)} of ${budget}m` : ''),
     ]),
   }
 }
@@ -714,7 +724,8 @@ export type Line =
 /**
  * A detail's lines inside `room` rows. `fixed` is what the ask block and the actions take. When the
  * text is too long, the summary goes first, then the next step, then the question; the "more" button
- * this returns costs a row of its own, and `expanded` shows everything.
+ * this returns costs a row of its own (`gap`: and a blank one), and `expanded` shows everything. `rows`
+ * is the height when not expanded: over `room` when the ask block alone is too tall.
  */
 export function layoutDetail(parts: Part[], W: number, room: number, fixed: { ask: number; actions: number }, expanded: boolean) {
   const bodies = parts.map(p =>
@@ -750,11 +761,11 @@ export function layoutDetail(parts: Part[], W: number, room: number, fixed: { as
   const height = () => {
     const lines = build()
     const rows = lines.reduce((n, l) => n + (l.t === 'ask' ? fixed.ask : 1), 0)
-    return rows + (cut() ? 1 : 0) + fixed.actions
+    return rows + (cut() ? (spaced ? 2 : 1) : 0) + fixed.actions
   }
 
   const full = build()
-  if (height() <= room) return { lines: full, more: false }
+  if (height() <= room) return { lines: full, more: false, gap: false, rows: height() }
   const shrink = (level: number, least: number) =>
     parts.forEach((p, i) => {
       if (p.t !== 'prose' || p.cut !== level) return
@@ -769,5 +780,5 @@ export function layoutDetail(parts: Part[], W: number, room: number, fixed: { as
   for (let i = parts.length - 1; i >= 0; i--) if (parts[i]!.t === 'field' && height() > room) keep[i] = 0
   shrink(3, 1)
   const more = cut()
-  return { lines: expanded && more ? full : build(), more }
+  return { lines: expanded && more ? full : build(), more, gap: more && spaced, rows: height() }
 }

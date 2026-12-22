@@ -140,7 +140,7 @@ In Projects, what needs you comes first:
 - **● running** rows show what the agent is doing; **✓ done** rows are results from the last 24 hours, bold until you have opened them.
 - Everything else follows, most recent first. The line above the tabs shows today's task count, how much is queued, and `cleanup`.
 
-Press Enter on a row, or click it, to open its detail in place of the list; Esc goes back to the same row. A project's detail shows its question, summary, next step and branch, then `chat`, `peek` and, while running, `pause` (press twice). To answer a question, press an option letter or click the field and type, then Enter; it goes through `unigent reply`. Text that does not fit opens with `more ▸`.
+Press Enter on a row, or click it, to open its detail in place of the list; Esc goes back to the same row. A project's detail shows its question, summary, next step and branch, then `chat`, `peek` and, while running, `pause` (press twice). To answer a question, press Enter to go to the answer field (or click an option's letter to fill it), type, then Enter; it goes through `unigent reply`. Text that does not fit opens with `more ▸`.
 
 - **chat** takes you to that agent's own session, so you talk to it directly. What happens depends on how the orchestrator runs:
   - **In a terminal:** the board asks first; `Open` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
@@ -153,7 +153,7 @@ Hotkeys (with the panel focused):
 | Key | Does |
 | --- | --- |
 | `↑` `↓` or `k` `j` | move the selection (also `PgUp`, `PgDn`, `Home`, `End` and the wheel) |
-| `Enter` | open the selected row |
+| `Enter` | open the selected row; in a detail with a question, go to the answer field |
 | `Esc` | back: from a detail to the list, from peek to where you opened it |
 | `p` `a` `g` `l` `u` `q` | Projects, Agents, Registry, Ledger, Queue, Questions (the underlined letter) |
 | `o` | in a detail or peek: chat with that agent |

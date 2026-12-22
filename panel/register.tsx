@@ -809,6 +809,12 @@ async function choose($: any, curTab: TabId, item: Item, index: number, open: bo
   }))
 }
 
+/** "pause now?" is a question about this moment: leaving the detail withdraws it. */
+async function disarm($: any) {
+  if ((await read($, expanded)).some(k => k.startsWith('pause?:')))
+    await update($, expanded, l => l.filter(k => !k.startsWith('pause?:')))
+}
+
 async function openRow($: any, curTab: TabId, item: Item, index: number) {
   ring = ''
   await choose($, curTab, item, index, true)
@@ -821,12 +827,22 @@ async function openRow($: any, curTab: TabId, item: Item, index: number) {
 
 async function closeDetail($: any) {
   ring = ''
+  await disarm($)
   await update($, nav, n => ({ ...n, open: null }))
 }
 
+/** Move the focus ring, when there is one, so that only one thing is highlighted and Enter means that. */
+function takeRing($: any, key: string) {
+  if (!ring || ring === key) return
+  ring = key
+  // the engine waits for a row that the next drawing brings
+  void Promise.resolve($.ui.focus({ requestId: PANE, key })).catch(() => {})
+}
+
 async function setTab($: any, to: TabId) {
-  // a ring on a tab stays there; one on a row or a field goes with its view
-  if (!ring.startsWith('tab-')) ring = ''
+  // whatever had the ring, the new tab has it now: Enter must never press what the owner has left
+  takeRing($, `tab-${to}`)
+  await disarm($)
   await update($, tab, () => to)
   await update($, nav, n => ({ ...n, open: null }))
 }
@@ -837,17 +853,13 @@ async function moveTo($: any, curTab: TabId, items: Item[], from: number, to: nu
   if (at === from) return false
   const item = items[at]!
   await choose($, curTab, item, at, false)
-  // the engine inverts the element with the ring: take it along, so only one thing is highlighted
-  if (ring.startsWith('row-') || ring.startsWith('tab-')) {
-    ring = `row-${item.id}`
-    void Promise.resolve($.ui.focus({ requestId: PANE, key: ring })).catch(() => {})
-  }
+  takeRing($, `row-${item.id}`)
   return true
 }
 
 // ---- keys --------------------------------------------------------------------------------
 
-const KEYS = ['up', 'down', 'j', 'k', 'pageup', 'pagedown', 'home', 'end', 'return', 'escape', ...TABS.map(t => t.key)]
+const KEYS = ['up', 'down', 'j', 'k', 'pageup', 'pagedown', 'home', 'end', 'return', 'escape', 'b', ...TABS.map(t => t.key)]
 
 /** Whether the panel does something with this key. The engine waits, so it only reads and writes state. */
 async function takeKey($: any, e: any): Promise<boolean> {
@@ -876,7 +888,12 @@ async function takeKey($: any, e: any): Promise<boolean> {
     return true
   }
   if (s.opened) {
-    if (key !== 'escape') return false
+    if (key === 'return' && !ring && detail?.ask) {
+      ring = `ans-${detail.project!.name}`
+      void Promise.resolve($.ui.focus({ requestId: PANE, key: ring })).catch(() => {})
+      return true
+    }
+    if (key !== 'escape' && key !== 'b') return false
     await closeDetail($)
     return true
   }
@@ -943,10 +960,60 @@ async function renderBoard($: any, e: any) {
   }
 
   // blank rows above and below are the first thing a short pane gives up
-  const pad = bodyRows >= 16 ? 1 : 0
-  const compact = cols < 42 || bodyRows < 8
-  const titleH = compact ? 1 : 2
-  const taken = pad * 3 + titleH + bannerRows(drafts, data.agents, cols)
+  let pad = bodyRows >= 16 ? 1 : 0
+  let compact = cols < 42 || bodyRows < 8
+  const banner = bannerRows(drafts, data.agents, cols)
+  const takenRows = () => pad * 3 + (compact ? 1 : 2) + banner
+  const plan = opened ? planDetail() : undefined
+  const taken = takenRows()
+  /**
+   * What the open detail draws, and in how many rows. The options, the answer field and the actions are
+   * never cut, so a short pane gives up the air first, then the big title, then the options' second lines.
+   */
+  function planDetail() {
+    const d = detailOf(curTab, opened!, data)
+    const moreKey = `more:${curTab}:${opened!.id}`
+    const expandedMore = isOpen(moreKey)
+    const asking = isOpen(`pause?:${d.title}`)
+    const wanted = d.actions.map(a => ({
+      a,
+      key: a === 'chat' ? 'o' : a === 'peek' ? 'v' : 's',
+      text: a === 'pause' && asking ? 'pause now?' : a,
+    }))
+    // the engine draws "o: chat": the hotkey costs three cells
+    const actionRows: (typeof wanted)[] = []
+    let used = cols
+    for (const x of wanted) {
+      const w = x.text.length + 3
+      if (used + 3 + w > cols - 2) {
+        actionRows.push([x])
+        used = w
+      } else {
+        actionRows[actionRows.length - 1]!.push(x)
+        used += 3 + w
+      }
+    }
+    const ask = d.ask
+    for (let step = 0; ; step++) {
+      if (step >= 1) pad = 0
+      if (step >= 2) compact = true
+      const airy = step < 3
+      const optionLines = (ask?.options ?? []).map(o => ({
+        letter: o.letter,
+        lines: airy ? wrapLines(o.label || o.letter, cols - 5) : [cutCell(o.label || o.letter, cols - 5)],
+      }))
+      const askRows = ask
+        ? optionLines.reduce((n, o) => n + o.lines.length, 0) + (airy && optionLines.length ? 1 : 0) + 1 + (ask.approval ? 1 : 0)
+        : 0
+      // the back line, the footer, the tabs and the blank row under the back line
+      const space = bodyRows - takenRows() - (airy ? 4 : 3)
+      const actions = actionRows.length ? actionRows.length + (airy ? 1 : 0) : 0
+      const text = layoutDetail(d.parts, cols, space, { ask: askRows, actions }, expandedMore)
+      if (text.rows <= space || step === 3)
+        return { d, ag: d.agent, moreKey, expandedMore, asking, actionRows, ask, optionLines, askRows, space, airy, ...text }
+    }
+  }
+
   const blank = (key: string) => <Text key={key}> </Text>
   const blanks = (key: string, n: number) => Array.from({ length: Math.max(0, n) }, (_, i) => blank(`${key}-${i}`))
 
@@ -1035,44 +1102,7 @@ async function renderBoard($: any, e: any) {
 
   // ---- one row's detail
   if (opened) {
-    const d = detailOf(curTab, opened, data)
-    const ag = d.agent
-    const moreKey = `more:${curTab}:${opened.id}`
-    const expandedMore = isOpen(moreKey)
-
-    const asking = isOpen(`pause?:${d.title}`)
-    const wanted = d.actions.map(a => ({
-      a,
-      key: a === 'chat' ? 'o' : a === 'peek' ? 'v' : 's',
-      text: a === 'pause' && asking ? 'pause now?' : a,
-    }))
-    // the engine draws "o: chat": the hotkey costs three cells
-    const actionRows: (typeof wanted)[] = []
-    let used = cols
-    for (const x of wanted) {
-      const w = x.text.length + 3
-      if (used + 3 + w > cols - 2) {
-        actionRows.push([x])
-        used = w
-      } else {
-        actionRows[actionRows.length - 1]!.push(x)
-        used += 3 + w
-      }
-    }
-
-    const ask = d.ask
-    const optionLines = (ask?.options ?? []).map(o => ({ letter: o.letter, lines: wrapLines(o.label || o.letter, cols - 5) }))
-    const askRows = ask
-      ? optionLines.reduce((n, o) => n + o.lines.length, 0) + (optionLines.length ? 1 : 0) + 1 + (ask.approval ? 1 : 0)
-      : 0
-    const space = bodyRows - taken - 4
-    const { lines, more } = layoutDetail(
-      d.parts,
-      cols,
-      space,
-      { ask: askRows, actions: actionRows.length ? actionRows.length + 1 : 0 },
-      expandedMore,
-    )
+    const { d, ag, moreKey, expandedMore, asking, actionRows, ask, optionLines, askRows, space, lines, more, gap, airy } = plan!
 
     const askBlock = () => {
       const p = d.project!
@@ -1102,11 +1132,11 @@ async function renderBoard($: any, e: any) {
               </Box>
             </Box>
           ))}
-          {optionLines.length > 0 && blank('ask-gap')}
+          {airy && optionLines.length > 0 && blank('ask-gap')}
           <Box marginLeft={2}>
             <Input
               key={field}
-              placeholder={ask!.options.length && cols >= 40 ? '› pick a letter or type an answer…' : '› answer…'}
+              placeholder={ask!.options.length && cols >= 42 ? '› Enter to type, or click a letter…' : '› Enter to type…'}
               value={drafts[dkey] ?? ''}
               onInput={(v: string) => {
                 ring = field
@@ -1137,7 +1167,7 @@ async function renderBoard($: any, e: any) {
     }
 
     const status = clip(d.status.text, cols - 12)
-    const nameRoom = cols - 3 - [...status].length - 1
+    const nameRoom = cols - [...status].length - 1
     const name = clip(`← ${d.title}`, nameRoom)
     let height = 0
     const content = lines.map((l, i) => {
@@ -1165,25 +1195,26 @@ async function renderBoard($: any, e: any) {
         </Box>
       )
     })
-    height += (more ? 1 : 0) + (actionRows.length ? actionRows.length + 1 : 0)
+    height += (more ? 1 : 0) + (gap ? 1 : 0) + (actionRows.length ? actionRows.length + (airy ? 1 : 0) : 0)
 
     return frame(
       <Box flexDirection="column">
         <Box>
-          <Button key="back-list" plain hotkey="b" onPress={() => closeDetail($)}>
+          <Button key="back-list" plain onPress={() => closeDetail($)}>
             <Text bold>{name}</Text>
           </Button>
-          <Text>{' '.repeat(Math.max(1, cols - 3 - [...name].length - [...status].length))}</Text>
+          <Text>{' '.repeat(Math.max(1, cols - [...name].length - [...status].length))}</Text>
           <Text color={d.status.color}>{status}</Text>
         </Box>
-        {blank('head-gap')}
+        {airy && blank('head-gap')}
         {content}
+        {gap && blank('more-gap')}
         {more && (
           <Button key="more" plain onPress={() => flag(moreKey)}>
             <Text dimColor>{expandedMore ? 'less' : 'more ▸'}</Text>
           </Button>
         )}
-        {actionRows.length > 0 && blank('act-gap')}
+        {airy && actionRows.length > 0 && blank('act-gap')}
         {actionRows.map((r, i) => (
           <Box key={`acts-${i}`} marginLeft={2} gap={3}>
             {r.map(x => (
@@ -1216,7 +1247,7 @@ async function renderBoard($: any, e: any) {
 
   // ---- a list
   const W = cols
-  const columns = columnsOf(curTab, W)
+  const columns = columnsOf(curTab, W, Math.max(0, ...items.map(x => [...(x.cells['name'] ?? x.cells['project'])!.text].length)))
   const header = bodyRows >= 5
   const rows = Math.max(1, bodyRows - taken - (header ? 1 : 0) - 2)
   pageRows = rows
@@ -1574,7 +1605,7 @@ async function renderAgent($: any, e: any, name: string) {
       {switchBanner($, e, drafts, list)}
       <Box>
         <Button key="back" plain hotkey="b" onPress={() => backToBoard($)}>
-          <Text bold>{fit(`← ${a.project}`, cols - (narrow ? 12 : 18))}</Text>
+          <Text bold>{fit(`← ${a.project}`, cols - (narrow ? 12 : 18) - 3)}</Text>
         </Button>
         <Text color={working ? 'green' : waiting ? 'yellow' : undefined} dimColor={!working && !waiting}>
           {fitLeft(`${stateWord} ${stateAge}`, narrow ? 12 : 18)}

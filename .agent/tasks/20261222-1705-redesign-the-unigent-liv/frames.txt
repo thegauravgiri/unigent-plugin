@@ -79,7 +79,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │   · mobile-app             idle         L1 │
 │   ‖ data-pipeline          paused       L2 │
 │   ■ toy-game               stopped      L0 │
-│   · old-prototype          dormant      -  │
+│   · old-prototype          dormant         │
 │                                            │
 │                                            │
 │                                            │
@@ -170,9 +170,9 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀          10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2   │
 │                                            │
-│     PROJECT         QUESTION           AGE │
-│ ▌ ▲ docs-site       Which count sho…    2h │
-│   ✕ storefront-ch…  The sample paym…    5h │
+│     PROJECT         QUESTION               │
+│ ▌ ▲ docs-site       Which count should th… │
+│   ✕ storefront-ch…  The sample payment te… │
 │                                            │
 │                                            │
 │                                            │
@@ -203,15 +203,15 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│     PROJECT             STATE    NOTE                            AGE │
-│ ▌ ▲ docs-site           waiting  Which count should the link…     2h │
-│   ✕ storefront-checko…  failed   The sample payment tests fai…    5h │
-│   ● shop-api            running  Time the sample search query…    4m │
-│   ✓ notes-cli           done     Review the branch and push i…   30m │
-│   ✓ mobile-app          done     Try it on a phone.              10h │
-│   ‖ data-pipeline       paused                                    1d │
-│   ■ toy-game            stopped                                      │
-│   · old-prototype       dormant                                      │
+│     PROJECT                   STATE    NOTE                      AGE │
+│ ▌ ▲ docs-site                 waiting  Which count should the…    2h │
+│   ✕ storefront-checkout-ser…  failed   The sample payment tes…    5h │
+│   ● shop-api                  running  Time the sample search…    4m │
+│   ✓ notes-cli                 done     Review the branch and…    30m │
+│   ✓ mobile-app                done     Try it on a phone.        10h │
+│   ‖ data-pipeline             paused                              1d │
+│   ■ toy-game                  stopped                                │
+│   · old-prototype             dormant                                │
 │                                                                      │
 │                                                                      │
 │                                                                      │
@@ -269,15 +269,15 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│     PROJECT             STATUS       LV  LAST TASK                   │
-│ ▌ ▲ docs-site           needs-input  L2  link check                  │
-│   ✕ storefront-checko…  failed       L3  split the payment step out… │
-│   ● shop-api            working      L1  search speed                │
-│   · notes-cli           idle         L1  export command              │
-│   · mobile-app          idle         L1  dark theme                  │
-│   ‖ data-pipeline       paused       L2  nightly import of the samp… │
-│   ■ toy-game            stopped      L0  sound effects               │
-│   · old-prototype       dormant      -   -                           │
+│     PROJECT                   STATUS       LV  LAST TASK             │
+│ ▌ ▲ docs-site                 needs-input  L2  link check            │
+│   ✕ storefront-checkout-ser…  failed       L3  split the payment st… │
+│   ● shop-api                  working      L1  search speed          │
+│   · notes-cli                 idle         L1  export command        │
+│   · mobile-app                idle         L1  dark theme            │
+│   ‖ data-pipeline             paused       L2  nightly import of th… │
+│   ■ toy-game                  stopped      L0  sound effects         │
+│   · old-prototype             dormant                                │
 │                                                                      │
 │                                                                      │
 │                                                                      │
@@ -302,29 +302,29 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│     WHEN         PROJECT           EVENT          OUTCOME            │
-│ ▌ ● 12-22 16:00  shop-api          dispatched     aaaa1111           │
-│   ✓ 12-22 15:07  docs-site         finished       done               │
-│   ✓ 12-22 14:14  notes-cli         pushed         feature/faster-se… │
-│   · 12-22 13:21  storefront-chec…  queued         daily cap: 8 of 8… │
-│   ■ 12-22 12:28  shop-api          watchdog-stop  over 30m           │
-│   ● 12-22 11:35  docs-site         replied        aaaa1111 (message… │
-│   ✕ 12-22 10:42  notes-cli         finished       failed: the sampl… │
-│   ‖ 12-22 09:49  storefront-chec…  paused         aaaa1111           │
-│   ● 12-22 08:56  shop-api          dispatched     aaaa1111           │
-│   ✓ 12-22 07:03  docs-site         finished       done               │
-│   ✓ 12-22 06:10  notes-cli         pushed         feature/faster-se… │
-│   · 12-22 05:17  storefront-chec…  queued         daily cap: 8 of 8… │
-│   ■ 12-21 16:24  shop-api          watchdog-stop  over 30m           │
-│   ● 12-21 15:31  docs-site         replied        aaaa1111 (message… │
-│   ✕ 12-21 14:38  notes-cli         finished       failed: the sampl… │
-│   ‖ 12-21 13:45  storefront-chec…  paused         aaaa1111           │
-│   ● 12-21 12:52  shop-api          dispatched     aaaa1111           │
-│   ✓ 12-21 11:59  docs-site         finished       done               │
-│   ✓ 12-21 10:06  notes-cli         pushed         feature/faster-se… │
-│   · 12-21 09:13  storefront-chec…  queued         daily cap: 8 of 8… │
-│   ■ 12-21 08:20  shop-api          watchdog-stop  over 30m           │
-│   ● 12-21 07:27  docs-site         replied        aaaa1111 (message… │
+│     WHEN         PROJECT               EVENT          OUTCOME        │
+│ ▌ ● 12-22 16:00  shop-api              dispatched     aaaa1111       │
+│   ✓ 12-22 15:07  docs-site             finished       done           │
+│   ✓ 12-22 14:14  notes-cli             pushed         feature/faste… │
+│   · 12-22 13:21  storefront-checkout…  queued         daily cap: 8…  │
+│   ■ 12-22 12:28  shop-api              watchdog-stop  over 30m       │
+│   ● 12-22 11:35  docs-site             replied        aaaa1111 (mes… │
+│   ✕ 12-22 10:42  notes-cli             finished       failed: the s… │
+│   ‖ 12-22 09:49  storefront-checkout…  paused         aaaa1111       │
+│   ● 12-22 08:56  shop-api              dispatched     aaaa1111       │
+│   ✓ 12-22 07:03  docs-site             finished       done           │
+│   ✓ 12-22 06:10  notes-cli             pushed         feature/faste… │
+│   · 12-22 05:17  storefront-checkout…  queued         daily cap: 8…  │
+│   ■ 12-21 16:24  shop-api              watchdog-stop  over 30m       │
+│   ● 12-21 15:31  docs-site             replied        aaaa1111 (mes… │
+│   ✕ 12-21 14:38  notes-cli             finished       failed: the s… │
+│   ‖ 12-21 13:45  storefront-checkout…  paused         aaaa1111       │
+│   ● 12-21 12:52  shop-api              dispatched     aaaa1111       │
+│   ✓ 12-21 11:59  docs-site             finished       done           │
+│   ✓ 12-21 10:06  notes-cli             pushed         feature/faste… │
+│   · 12-21 09:13  storefront-checkout…  queued         daily cap: 8…  │
+│   ■ 12-21 08:20  shop-api              watchdog-stop  over 30m       │
+│   ● 12-21 07:27  docs-site             replied        aaaa1111 (mes… │
 │ ────────────────────────────────────────────────────── 1-22 of 80 ── │
 │  Projects   Agents   Registry  [Ledger]  Queue   Questions           │
 │                                                                      │
@@ -335,10 +335,10 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│     WHEN         PROJECT           LV  REASON                        │
-│ ▌ · 12-22 09:12  notes-cli         L1  daily cap: 8 of 8 tasks today │
-│   · 12-22 09:40  storefront-chec…  L3  usage limit: the weekly wind… │
-│   · 12-21 17:05  mobile-app        L2  one task per project: a sess… │
+│     WHEN         PROJECT               LV  REASON                    │
+│ ▌ · 12-22 09:12  notes-cli             L1  daily cap: 8 of 8 tasks…  │
+│   · 12-22 09:40  storefront-checkout…  L3  usage limit: the weekly…  │
+│   · 12-21 17:05  mobile-app            L2  one task per project: a…  │
 │                                                                      │
 │                                                                      │
 │                                                                      │
@@ -368,9 +368,9 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│     PROJECT             QUESTION                                 AGE │
-│ ▌ ▲ docs-site           Which count should the link check rep…    2h │
-│   ✕ storefront-checko…  The sample payment tests fail after t…    5h │
+│     PROJECT                   QUESTION                           AGE │
+│ ▌ ▲ docs-site                 Which count should the link che…    2h │
+│   ✕ storefront-checkout-ser…  The sample payment tests fail a…    5h │
 │                                                                      │
 │                                                                      │
 │                                                                      │
@@ -401,15 +401,15 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                                                  10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                                                           │
 │                                                                                                    │
-│     PROJECT                 STATE    LV  NOTE                                                  AGE │
-│ ▌ ▲ docs-site               waiting  L2  Which count should the link check report?              2h │
-│   ✕ storefront-checkout-s…  failed   L3  The sample payment tests fail after the split: two…    5h │
-│   ● shop-api                running  L1  Time the sample search query again with the new in…    4m │
-│   ✓ notes-cli               done     L1  Review the branch and push it.                        30m │
-│   ✓ mobile-app              done     L1  Try it on a phone.                                    10h │
-│   ‖ data-pipeline           paused   L2                                                         1d │
-│   ■ toy-game                stopped  L0                                                            │
-│   · old-prototype           dormant                                                                │
+│     PROJECT                              STATE    LV  NOTE                                     AGE │
+│ ▌ ▲ docs-site                            waiting  L2  Which count should the link check rep…    2h │
+│   ✕ storefront-checkout-service-rewrite  failed   L3  The sample payment tests fail after t…    5h │
+│   ● shop-api                             running  L1  Time the sample search query again wi…    4m │
+│   ✓ notes-cli                            done     L1  Review the branch and push it.           30m │
+│   ✓ mobile-app                           done     L1  Try it on a phone.                       10h │
+│   ‖ data-pipeline                        paused   L2                                            1d │
+│   ■ toy-game                             stopped  L0                                               │
+│   · old-prototype                        dormant                                                   │
 │                                                                                                    │
 │                                                                                                    │
 │                                                                                                    │
@@ -467,15 +467,15 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                                                  10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                                                           │
 │                                                                                                    │
-│     PROJECT                 STATUS       LV  LAST TASK                                             │
-│ ▌ ▲ docs-site               needs-input  L2  link check                                            │
-│   ✕ storefront-checkout-s…  failed       L3  split the payment step out of the checkout flow       │
-│   ● shop-api                working      L1  search speed                                          │
-│   · notes-cli               idle         L1  export command                                        │
-│   · mobile-app              idle         L1  dark theme                                            │
-│   ‖ data-pipeline           paused       L2  nightly import of the sample records                  │
-│   ■ toy-game                stopped      L0  sound effects                                         │
-│   · old-prototype           dormant      -   -                                                     │
+│     PROJECT                              STATUS       LV  LAST TASK                                │
+│ ▌ ▲ docs-site                            needs-input  L2  link check                               │
+│   ✕ storefront-checkout-service-rewrite  failed       L3  split the payment step out of the check… │
+│   ● shop-api                             working      L1  search speed                             │
+│   · notes-cli                            idle         L1  export command                           │
+│   · mobile-app                           idle         L1  dark theme                               │
+│   ‖ data-pipeline                        paused       L2  nightly import of the sample records     │
+│   ■ toy-game                             stopped      L0  sound effects                            │
+│   · old-prototype                        dormant                                                   │
 │                                                                                                    │
 │                                                                                                    │
 │                                                                                                    │
@@ -500,29 +500,29 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                                                  10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                                                           │
 │                                                                                                    │
-│     WHEN         PROJECT                 LV  EVENT                OUTCOME                          │
-│ ▌ ● 12-22 16:00  shop-api                L1  dispatched           aaaa1111                         │
-│   ✓ 12-22 15:07  docs-site               L1  finished             done                             │
-│   ✓ 12-22 14:14  notes-cli               L1  pushed               feature/faster-search            │
-│   · 12-22 13:21  storefront-checkout-s…  L1  queued               daily cap: 8 of 8 tasks today…   │
-│   ■ 12-22 12:28  shop-api                L1  watchdog-stop        over 30m                         │
-│   ● 12-22 11:35  docs-site               L1  replied              aaaa1111 (message, in place)     │
-│   ✕ 12-22 10:42  notes-cli               L1  finished             failed: the sample tests do not… │
-│   ‖ 12-22 09:49  storefront-checkout-s…  L1  paused               aaaa1111                         │
-│   ● 12-22 08:56  shop-api                L1  dispatched           aaaa1111                         │
-│   ✓ 12-22 07:03  docs-site               L1  finished             done                             │
-│   ✓ 12-22 06:10  notes-cli               L1  pushed               feature/faster-search            │
-│   · 12-22 05:17  storefront-checkout-s…  L1  queued               daily cap: 8 of 8 tasks today…   │
-│   ■ 12-21 16:24  shop-api                L1  watchdog-stop        over 30m                         │
-│   ● 12-21 15:31  docs-site               L1  replied              aaaa1111 (message, in place)     │
-│   ✕ 12-21 14:38  notes-cli               L1  finished             failed: the sample tests do not… │
-│   ‖ 12-21 13:45  storefront-checkout-s…  L1  paused               aaaa1111                         │
-│   ● 12-21 12:52  shop-api                L1  dispatched           aaaa1111                         │
-│   ✓ 12-21 11:59  docs-site               L1  finished             done                             │
-│   ✓ 12-21 10:06  notes-cli               L1  pushed               feature/faster-search            │
-│   · 12-21 09:13  storefront-checkout-s…  L1  queued               daily cap: 8 of 8 tasks today…   │
-│   ■ 12-21 08:20  shop-api                L1  watchdog-stop        over 30m                         │
-│   ● 12-21 07:27  docs-site               L1  replied              aaaa1111 (message, in place)     │
+│     WHEN         PROJECT                       LV  EVENT           OUTCOME                         │
+│ ▌ ● 12-22 16:00  shop-api                      L1  dispatched      aaaa1111                        │
+│   ✓ 12-22 15:07  docs-site                     L1  finished        done                            │
+│   ✓ 12-22 14:14  notes-cli                     L1  pushed          feature/faster-search           │
+│   · 12-22 13:21  storefront-checkout-service…  L1  queued          daily cap: 8 of 8 tasks today…  │
+│   ■ 12-22 12:28  shop-api                      L1  watchdog-stop   over 30m                        │
+│   ● 12-22 11:35  docs-site                     L1  replied         aaaa1111 (message, in place)    │
+│   ✕ 12-22 10:42  notes-cli                     L1  finished        failed: the sample tests do no… │
+│   ‖ 12-22 09:49  storefront-checkout-service…  L1  paused          aaaa1111                        │
+│   ● 12-22 08:56  shop-api                      L1  dispatched      aaaa1111                        │
+│   ✓ 12-22 07:03  docs-site                     L1  finished        done                            │
+│   ✓ 12-22 06:10  notes-cli                     L1  pushed          feature/faster-search           │
+│   · 12-22 05:17  storefront-checkout-service…  L1  queued          daily cap: 8 of 8 tasks today…  │
+│   ■ 12-21 16:24  shop-api                      L1  watchdog-stop   over 30m                        │
+│   ● 12-21 15:31  docs-site                     L1  replied         aaaa1111 (message, in place)    │
+│   ✕ 12-21 14:38  notes-cli                     L1  finished        failed: the sample tests do no… │
+│   ‖ 12-21 13:45  storefront-checkout-service…  L1  paused          aaaa1111                        │
+│   ● 12-21 12:52  shop-api                      L1  dispatched      aaaa1111                        │
+│   ✓ 12-21 11:59  docs-site                     L1  finished        done                            │
+│   ✓ 12-21 10:06  notes-cli                     L1  pushed          feature/faster-search           │
+│   · 12-21 09:13  storefront-checkout-service…  L1  queued          daily cap: 8 of 8 tasks today…  │
+│   ■ 12-21 08:20  shop-api                      L1  watchdog-stop   over 30m                        │
+│   ● 12-21 07:27  docs-site                     L1  replied         aaaa1111 (message, in place)    │
 │ ──────────────────────────────────────────────────────────────────────────────────── 1-22 of 80 ── │
 │  Projects   Agents   Registry  [Ledger]  Queue   Questions                                         │
 │                                                                                                    │
@@ -533,10 +533,10 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                                                  10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                                                           │
 │                                                                                                    │
-│     WHEN         PROJECT                 LV  REASON                                                │
-│ ▌ · 12-22 09:12  notes-cli               L1  daily cap: 8 of 8 tasks today                         │
-│   · 12-22 09:40  storefront-checkout-s…  L3  usage limit: the weekly window is at 92 percent       │
-│   · 12-21 17:05  mobile-app              L2  one task per project: a session is still running      │
+│     WHEN         PROJECT                              LV  REASON                                   │
+│ ▌ · 12-22 09:12  notes-cli                            L1  daily cap: 8 of 8 tasks today            │
+│   · 12-22 09:40  storefront-checkout-service-rewrite  L3  usage limit: the weekly window is at 92… │
+│   · 12-21 17:05  mobile-app                           L2  one task per project: a session is stil… │
 │                                                                                                    │
 │                                                                                                    │
 │                                                                                                    │
@@ -566,9 +566,9 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                                                  10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                                                           │
 │                                                                                                    │
-│     PROJECT                 QUESTION                                                           AGE │
-│ ▌ ▲ docs-site               Which count should the link check report?                           2h │
-│   ✕ storefront-checkout-s…  The sample payment tests fail after the split: two of them expe…    5h │
+│     PROJECT                              QUESTION                                              AGE │
+│ ▌ ▲ docs-site                            Which count should the link check report?              2h │
+│   ✕ storefront-checkout-service-rewrite  The sample payment tests fail after the split: two…    5h │
 │                                                                                                    │
 │                                                                                                    │
 │                                                                                                    │
@@ -599,20 +599,19 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀          10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2   │
 │                                            │
-│ b: ← docs-site           ▲ waiting 2h · L2 │
+│ ← docs-site              ▲ waiting 2h · L2 │
 │                                            │
 │ QUESTION                                   │
 │   Which count should the link check        │
 │   report? Should redirects count as broken │
 │   (A) count them as broken or (B) list     │
-│   them separately in their own table.      │
-│   The report is read by the release        │
-│   checklist, so a change here moves the…   │
+│   them separately in their own table…      │
 │                                            │
 │   A  count them as broken                  │
-│   B  list them separately in their…        │
+│   B  list them separately in their own     │
+│      table                                 │
 │                                            │
-│   › pick a letter or type an answer…       │
+│   › Enter to type, or click a letter…      │
 │                                            │
 │ SUMMARY                                    │
 │   Fixed three broken links. Twelve…        │
@@ -621,6 +620,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │   Decide how redirects are counted.        │
 │                                            │
 │ BRANCH       feature/link-check            │
+│                                            │
 │ more ▸                                     │
 │                                            │
 │   o: chat   v: peek                        │
@@ -634,7 +634,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│ b: ← docs-site                                     ▲ waiting 2h · L2 │
+│ ← docs-site                                        ▲ waiting 2h · L2 │
 │                                                                      │
 │ QUESTION                                                             │
 │   Which count should the link check report? Should redirects count   │
@@ -644,9 +644,9 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │   moves the number it shows.                                         │
 │                                                                      │
 │   A  count them as broken                                            │
-│   B  list them separately in their…                                  │
+│   B  list them separately in their own table                         │
 │                                                                      │
-│   › pick a letter or type an answer…                                 │
+│   › Enter to type, or click a letter…                                │
 │                                                                      │
 │ SUMMARY                                                              │
 │   Fixed three broken links. Twelve redirects remain.                 │
@@ -669,7 +669,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│ b: ← shop-api                                      ● running 4m · L1 │
+│ ← shop-api                                         ● running 4m · L1 │
 │                                                                      │
 │ NOW                                                                  │
 │   Time the sample search query again with the new index              │
@@ -681,7 +681,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │   Review the branch and push it.                                     │
 │                                                                      │
 │ BRANCH       feature/faster-search                                   │
-│ TURN         4m of 30m · L1                                          │
+│ TURN         4m of 30m                                               │
 │                                                                      │
 │   o: chat   v: peek   s: pause                                       │
 │                                                                      │
@@ -702,7 +702,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│ b: ← notes-cli                                       ✓ done 30m · L1 │
+│ ← notes-cli                                          ✓ done 30m · L1 │
 │                                                                      │
 │ SUMMARY                                                              │
 │   Added an export command that writes every note to one Markdown     │
@@ -735,7 +735,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│ b: ← shop-api                                         ● running · L1 │
+│ ← shop-api                                            ● running · L1 │
 │                                                                      │
 │ GOAL                                                                 │
 │   Make the sample search faster                                      │
@@ -744,7 +744,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │   Time the sample search query again with the new index              │
 │                                                                      │
 │ TASK         20260101-0900-sample-task                               │
-│ STARTED      19:39 · 4m ago                                          │
+│ STARTED      19:43 · 4m ago                                          │
 │                                                                      │
 │   o: chat   v: peek   s: pause                                       │
 │                                                                      │
@@ -768,16 +768,16 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│ b: ← shop-api                                              ● working │
+│ ← shop-api                                                 ● working │
 │                                                                      │
 │ PATH         /work/shop-api                                          │
-│ STATUS       working                                                 │
 │ LEVEL        L1                                                      │
 │ LAST TASK    search speed                                            │
 │ TASK ID      20260101-0900-sample-task                               │
 │ SESSION      aaaa1111                                                │
 │                                                                      │
 │   o: chat   v: peek                                                  │
+│                                                                      │
 │                                                                      │
 │                                                                      │
 │                                                                      │
@@ -801,17 +801,17 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│ b: ← storefront-checkout-service-rewrite                    · queued │
+│ ← storefront-checkout-service-rewrite                       · queued │
 │                                                                      │
 │ DATE         2026-12-22 13:21                                        │
 │ TASK         20260101-0900-sample-task-3                             │
-│ PROJECT      storefront-checkout-service-rewrite                     │
 │ LEVEL        L1                                                      │
 │ MODEL        sample-model                                            │
-│ EVENT        queued                                                  │
 │                                                                      │
 │ OUTCOME                                                              │
 │   daily cap: 8 of 8 tasks today, run it tomorrow or raise the cap    │
+│                                                                      │
+│                                                                      │
 │                                                                      │
 │                                                                      │
 │                                                                      │
@@ -834,10 +834,9 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│ b: ← storefront-checkout-service-rewrite                    · queued │
+│ ← storefront-checkout-service-rewrite                       · queued │
 │                                                                      │
 │ QUEUED       2026-12-22 09:40                                        │
-│ PROJECT      storefront-checkout-service-rewrite                     │
 │ LEVEL        L3                                                      │
 │                                                                      │
 │ BRIEF                                                                │
@@ -845,6 +844,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │                                                                      │
 │ REASON                                                               │
 │   usage limit: the weekly window is at 92 percent                    │
+│                                                                      │
 │                                                                      │
 │                                                                      │
 │                                                                      │
@@ -867,7 +867,7 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │ █ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀                                    10:30 │
 │ █▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █   v0.3.3  ▲ 2                             │
 │                                                                      │
-│ b: ← docs-site                                     ▲ waiting 2h · L2 │
+│ ← docs-site                                        ▲ waiting 2h · L2 │
 │                                                                      │
 │ QUESTION                                                             │
 │   Which count should the link check report? Should redirects count   │
@@ -877,9 +877,9 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │   moves the number it shows.                                         │
 │                                                                      │
 │   A  count them as broken                                            │
-│   B  list them separately in their…                                  │
+│   B  list them separately in their own table                         │
 │                                                                      │
-│   › pick a letter or type an answer…                                 │
+│   › Enter to type, or click a letter…                                │
 │                                                                      │
 │ SUMMARY                                                              │
 │   Fixed three broken links. Twelve redirects remain.                 │
@@ -919,27 +919,25 @@ Rendered by claude plugin test . from invented data. Each frame is the whole pan
 │  Projects   Agents   Registry   Ledger  [Queue]  Questions           │
 │                                                                      │
 └──────────────────────────────────────────────────────────────────────┘
-===== agent view · shop-api, after sending "hello" (70 cols) · 14 rows (viewport 40) =====
+===== agent view · shop-api, after sending "hello" (70 cols) · 13 rows (viewport 40) =====
 ┌──────────────────────────────────────────────────────────────────────┐
-│b: ← shop-api                                                    done │
-│20m                                                                   │
+│b: ← shop-api                                                 done 20m│
 │  Make the sample search faster                                       │
 │                                                                      │
 │you  Make the sample search faster                               09:00│
 │·    Time the test query                                              │
 │✓    Added an index to the sample search.                             │
 │→    Review the branch.                                               │
-│you  hello                                                       19:42│
+│you  hello                                                       19:47│
 │                                                                      │
 │╭──────────────────────────────────────────────────────╮              │
 ││ › message shop-api…                                                 │
 ││ o: chat  (opens it here · come back with ← then Esc)                │
 │╰──────────────────────────────────────────────────────╯              │
 └──────────────────────────────────────────────────────────────────────┘
-===== agent view · shop-api, send failed (70 cols) · 14 rows (viewport 40) =====
+===== agent view · shop-api, send failed (70 cols) · 13 rows (viewport 40) =====
 ┌──────────────────────────────────────────────────────────────────────┐
-│b: ← shop-api                                                    done │
-│20m                                                                   │
+│b: ← shop-api                                                 done 20m│
 │  Make the sample search faster                                       │
 │                                                                      │
 │you  Make the sample search faster                               09:00│

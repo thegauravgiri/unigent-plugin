@@ -166,7 +166,7 @@ test('keys: p a g l u q switch the tabs, also out of a detail, and each tab keep
 test('keys: while the answer field has the focus every letter and Enter are text; Esc still goes back', async ($, on) => {
   const p = await panel($, on, seeded)
   await p.key('return')
-  expect(await p.text()).toContain('pick a letter')
+  expect(await p.text()).toContain('click a letter')
   await p.focus('ans-docs-site')
   for (const key of ['p', 'a', 'g', 'l', 'u', 'q', 'j', 'k', 'up', 'down', 'return']) expect(await p.key(key)).toBe(false)
   expect(await p.text()).toContain('esc back')
@@ -198,6 +198,60 @@ test('keys: Enter on another button presses that button, not the row', async ($,
   }
   await p.focus(undefined)
   expect(await p.key('return')).toBe(true)
+  await p.ui.unmount()
+})
+
+test('keys: moving on takes the ring along, so Enter never presses a button that was left', async ($, on) => {
+  const p = await panel($, on, seeded)
+  await p.focus('cleanup')
+  await p.key('down')
+  expect(p.focused.at(-1)).toMatch(/^row-storefront/)
+  expect(await p.key('return')).toBe(true)
+  expect(await p.text()).toContain('esc back')
+  await p.key('escape')
+  // a clicked tab, then another tab's letter
+  await p.focus('tab-projects')
+  await p.key('l')
+  expect(p.focused.at(-1)).toBe('tab-ledger')
+  expect(await p.key('return')).toBe(true)
+  expect(await p.text()).toContain('MODEL')
+  await p.ui.unmount()
+})
+
+test('keys: in a question Enter goes to the answer field, and b goes back', async ($, on) => {
+  const p = await panel($, on, seeded)
+  await p.key('return')
+  expect(await p.key('return')).toBe(true)
+  expect(p.focused).toEqual(['ans-docs-site'])
+  // now it is the field's: Enter sends, b is a letter
+  expect(await p.key('return')).toBe(false)
+  expect(await p.key('b')).toBe(false)
+  await p.key('escape')
+  expect(await p.key('b')).toBe(false)
+  await p.key('return')
+  expect(await p.key('b')).toBe(true)
+  expect(await p.selected()).toContain('docs-site')
+  await p.ui.unmount()
+})
+
+test('leaving a detail withdraws "pause now?"', async ($, on) => {
+  const p = await panel($, on, seeded)
+  for (const leave of ['escape', 'l']) {
+    await p.key('p')
+    await p.key('home')
+    await p.key('down')
+    await p.key('down')
+    await p.key('return')
+    expect(await p.text()).toContain('s: pause')
+    await p.ui.press({ key: 'pause-shop-api' })
+    expect(await p.text()).toContain('pause now?')
+    await p.key(leave)
+    await p.key('p')
+    await p.key('return')
+    expect(await p.text()).toContain('s: pause')
+    expect(await p.text()).not.toContain('pause now?')
+    await p.key('escape')
+  }
   await p.ui.unmount()
 })
 

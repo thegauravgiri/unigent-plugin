@@ -88,15 +88,15 @@ for (const cols of [44, 70, 100]) {
 }
 
 const DETAILS: [string, number, number, string, Record<string, unknown>, string[]][] = [
-  ['detail · project with a question', 44, 32, 'projects', open('projects', 'docs-site'), ['QUESTION', 'optb', 'answer', 'o: chat', 'v: peek']],
-  ['detail · project with a question', 70, 32, 'projects', open('projects', 'docs-site'), ['QUESTION', 'pick a letter', 'o: chat', 'v: peek']],
+  ['detail · project with a question', 44, 32, 'projects', open('projects', 'docs-site'), ['QUESTION', 'optb', 'Enter to type', 'o: chat', 'v: peek']],
+  ['detail · project with a question', 70, 32, 'projects', open('projects', 'docs-site'), ['QUESTION', 'click a letter', 'o: chat', 'v: peek']],
   ['detail · running project', 70, 30, 'projects', open('projects', 'shop-api'), ['NOW', 'TURN', 's: pause', 'feature/faster-search']],
   ['detail · finished project', 70, 30, 'projects', open('projects', 'notes-cli'), ['SUMMARY', 'NEXT STEP', 'feature/export']],
   ['detail · agent', 70, 30, 'agents', open('agents', FULL.agents[0]!.name), ['GOAL', 'DOING NOW', 'TASK', 'STARTED', 's: pause']],
   ['detail · registry row', 70, 30, 'registry', open('registry', 'shop-api'), ['PATH', '/work/shop-api', 'SESSION', 'aaaa1111']],
   ['detail · ledger row', 70, 30, 'ledger', open('ledger', ledgerId(3)), ['DATE', 'sample-model', 'OUTCOME', 'raise the cap']],
   ['detail · queue row', 70, 30, 'queue', open('queue', queueId(1)), ['QUEUED', 'BRIEF', 'checkout-retries.md', 'REASON']],
-  ['detail · question from the Questions tab', 70, 32, 'questions', open('questions', 'docs-site'), ['QUESTION', 'pick a letter']],
+  ['detail · question from the Questions tab', 70, 32, 'questions', open('questions', 'docs-site'), ['QUESTION', 'click a letter']],
 ]
 
 for (const [what, cols, rows, tab, nav, shows] of DETAILS) {
@@ -109,7 +109,8 @@ for (const [what, cols, rows, tab, nav, shows] of DETAILS) {
     for (const want of shows)
       if (want === 'optb') expect(await ui.find({ key: 'optb-docs-site-A' })).toBeDefined()
       else expect(text).toContain(want)
-    expect(text).toContain('b: ← ')
+    expect(text).toContain('← ')
+    expect(text).not.toContain('b: ')
     expect(text).toContain('esc back')
     expect(lastRow(lines)).toContain(cols >= 62 ? 'Questions' : 'Qs')
     await ui.unmount()
@@ -243,6 +244,38 @@ test('no view is taller than the pane; short panes give up the blank rows first'
     }
     await ui.unmount()
   }
+})
+
+test('a question with four options and an approval fits a short pane, tabs included', async ($, on) => {
+  const question =
+    'This needs your signed approval. How should the sample report treat old rows: (A) keep every one of them in the main table for now, (B) move them to a table of their own at the end, (C) drop them after a year, (D) ask again later?'
+  const board = {
+    ...FULL.board,
+    projects: FULL.board.projects.map((p: any) => (p.name === 'docs-site' ? { ...p, question } : p)),
+  }
+  const ui = await mount($, on, { ...FULL, board, tab: 'projects', nav: open('projects', 'docs-site') }, 44, 30)
+  for (const cols of [42, 44, 70, 100])
+    for (const rows of [14, 16, 18, 24, 40]) {
+      await ui.redraw(props(cols, rows) as any)
+      const lines = await drawn(ui, cols, rows)
+      expect(lastRow(lines)).toContain('Qu')
+      for (const key of ['optb-docs-site-A', 'optb-docs-site-D', 'ans-docs-site', 'approve-docs-site', 'chat-docs-site'])
+        expect(await ui.find({ key })).toBeDefined()
+    }
+  await ui.unmount()
+})
+
+test('a question shows names, paths and tables as they were written', async ($, on) => {
+  const question = 'Delete `/srv/sample/app/__init__.py`?\n\n| File | Rows |\n|---|---|\n| old.csv | 12 |'
+  const board = {
+    ...FULL.board,
+    projects: FULL.board.projects.map((p: any) => (p.name === 'docs-site' ? { ...p, question } : p)),
+  }
+  const ui = await mount($, on, { ...FULL, board, tab: 'questions', nav: open('questions', 'docs-site') }, 70, 32)
+  const text = (await drawn(ui, 70, 32)).join('\n')
+  expect(text).toContain('Delete /srv/sample/app/__init__.py?')
+  expect(text).toContain('old.csv · 12')
+  await ui.unmount()
 })
 
 test('inline placement is not padded out to the pane', async ($, on) => {
