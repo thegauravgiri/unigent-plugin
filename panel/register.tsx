@@ -6,6 +6,7 @@ import {
   LABEL_W,
   PREFIX,
   TABS,
+  TITLE_STEP_MS,
   activityWords,
   age,
   basenames,
@@ -29,6 +30,8 @@ import {
   labelOf,
   parseClosable,
   plain,
+  titleCells,
+  titleColour,
   treeOf,
   wordClip,
   layoutDetail,
@@ -99,19 +102,9 @@ const closing = atom({ plugin: 'unigent', key: 'closing' } as const, null as Clo
 /** "unigent" in two rows of half blocks */
 const BANNER = ['█ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀', '█▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █ ']
 const BANNER_W = 27
-
-/** HSL to hex, for the title's colours */
-function hsl(h: number, s: number, l: number): string {
-  s /= 100
-  l /= 100
-  const k = (n: number) => (n + h / 30) % 12
-  const a = s * Math.min(l, 1 - l)
-  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))
-  const x = (v: number) => Math.round(v * 255).toString(16).padStart(2, '0')
-  return `#${x(f(0))}${x(f(8))}${x(f(4))}`
-}
-/** The title's colour at column i of n: red on the left, through orange, yellow, green and cyan, to blue on the right. */
-const titleColour = (i: number, n: number): string => hsl((i / Math.max(1, n - 1)) * 240, 85, 66)
+const BANNER_KEYS = ['title-0', 'title-1']
+/** where the terminal cannot say whether it has the focus: the title rests after this much quiet */
+const TITLE_IDLE_STEPS = (5 * 60000) / TITLE_STEP_MS
 
 // module caches: they reset on reload, and the next poll refills them
 const transcriptPath = new Map<string, string>()
@@ -147,8 +140,65 @@ async function startPolling($: any) {
     await refreshBoard($)
     await refreshAgents($)
     await refreshClosable($)
+    // a panel that was hidden and shows again moves again
+    startTitle($)
   })
   $.clock.every(2500, () => refreshStreams($))
+}
+
+// ---- the moving title ------------------------------------------------------------------
+// Only the banner's two Rasters are repainted ($.ui.blit): nothing is redrawn, so the list, the
+// selection and a half-typed answer are not touched.
+
+let titleTimer: { cancel: () => void } | undefined
+let titleStep = 0
+/** true while the panel's last terminal drawing holds the moving banner */
+let titleDrawn = false
+/** steps since the owner last did something here */
+let titleQuiet = 0
+let titlePainting = false
+
+function stopTitle() {
+  titleTimer?.cancel()
+  titleTimer = undefined
+}
+
+/** Run the timer if a banner is drawn; the next step stops it again when nobody can see it. */
+function startTitle($: any) {
+  if (titleTimer || !titleDrawn) return
+  try {
+    titleTimer = $.clock.every(TITLE_STEP_MS, () => void paintTitle($))
+  } catch {}
+}
+
+function touchTitle($: any) {
+  titleQuiet = 0
+  startTitle($)
+}
+
+async function paintTitle($: any) {
+  if (titlePainting) return
+  titlePainting = true
+  try {
+    let focus: string | undefined
+    try {
+      focus = await read($, { plugin: 'engine', key: 'focus' } as const)
+    } catch {}
+    const pane = (await $.ui.panes()).find((p: any) => p.id === PANE)
+    const unseen = !pane?.isShown || !pane.isPlaced || focus === 'blurred'
+    if (unseen || !titleDrawn || (focus !== 'focused' && titleQuiet >= TITLE_IDLE_STEPS)) return stopTitle()
+    titleStep++
+    titleQuiet++
+    for (const [row, key] of BANNER_KEYS.entries()) {
+      const r = await $.ui.blit({ requestId: PANE, key, cells: titleCells(BANNER[row]!, titleStep) })
+      // not mounted any more, or another size: the next drawing starts it again
+      if (r?.deny) return stopTitle()
+    }
+  } catch {
+    stopTitle()
+  } finally {
+    titlePainting = false
+  }
 }
 
 // a unigent task session is named <project>-<yyyymmdd-hhmm-slug>-L<n>
@@ -1184,7 +1234,10 @@ async function renderBoard($: any, e: any) {
   const s = await snapshot($)
   const { data, drafts, curTab, items, chosen, opened } = s
   const b = data.board
-  if (b.noHome) return <Text wrap="wrap">{NO_HOME}</Text>
+  if (b.noHome) {
+    if (e.surface === 'terminal') titleDrawn = false
+    return <Text wrap="wrap">{NO_HOME}</Text>
+  }
   const open = await read($, expanded)
   const isOpen = (k: string) => open.includes(k)
   const flag = async (key: string) => {
@@ -1297,6 +1350,22 @@ async function renderBoard($: any, e: any) {
   let count = waiting > 0 ? `  ▲ ${waiting}` : ''
   if (ver.length + count.length > room) count = ''
   if (ver.length > room) ver = ''
+  let still = ''
+  try {
+    still = (await $.env.get('UNIGENT_TITLE_ANIMATE')) || ''
+  } catch {}
+  // only the terminal can repaint cells in place; elsewhere the colours stay put
+  const moving = e.surface === 'terminal' && !compact && !/^(0|off|false)$/i.test(still)
+  if (e.surface === 'terminal') {
+    titleDrawn = moving
+    if (moving) startTitle($)
+    else stopTitle()
+  }
+  const bannerRow = (row: number) => {
+    if (!moving) return coloured(BANNER[row]!, row)
+    const { Raster } = $.ui.resolve(e)
+    return <Raster key={BANNER_KEYS[row]!} columns={BANNER_W} rows={1} cells={titleCells(BANNER[row]!, titleStep)} />
+  }
   const title = compact ? (
     <Box>
       {coloured('UNIGENT', 0)}
@@ -1308,12 +1377,12 @@ async function renderBoard($: any, e: any) {
   ) : (
     <Box flexDirection="column">
       <Box>
-        {coloured(BANNER[0]!, 0)}
+        {bannerRow(0)}
         <Text>{' '.repeat(Math.max(1, cols - BANNER_W - clock.length))}</Text>
         {refresh}
       </Box>
       <Box>
-        {coloured(BANNER[1]!, 1)}
+        {bannerRow(1)}
         <Text dimColor>{ver}</Text>
         <Text color="yellow">{count}</Text>
       </Box>
@@ -1716,6 +1785,10 @@ async function renderAgent($: any, e: any, name: string) {
   const { Box, Text, Button, Input, Markdown, Progress } = $.ui.resolve(e)
   const cols: number = Math.max(30, e.props?.bodyColumns ?? 70)
   const narrow = cols < 60
+  if (e.surface === 'terminal') {
+    titleDrawn = false
+    stopTitle()
+  }
   const list = await read($, agents)
   const all = await read($, streams)
   const outbox = await read($, sent)
@@ -2058,6 +2131,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'unigent' }, async $ => {
+    titleQuiet = 0
     await startPolling($)
     await update($, view, () => '')
     await refreshBoard($)
@@ -2091,6 +2165,7 @@ export const register: Register = on => {
   for (const key of KEYS) {
     on('ui.key', { component: 'Pane', requestId: PANE, key }, async ($, e, next) => {
       try {
+        touchTitle($)
         if (await takeKey($, e)) return {}
       } catch {}
       return next(e)
@@ -2100,6 +2175,7 @@ export const register: Register = on => {
   on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     try {
       ring = String((e as any).element ?? '')
+      if ((e as any).origin?.kind === 'person') touchTitle($)
       // the person moved the ring onto a row (Tab, the arrows, a click): that row is selected
       if ((e as any).origin?.kind === 'person' && ring.startsWith('row-') && !(await read($, view))) {
         const s = await snapshot($)
@@ -2112,9 +2188,25 @@ export const register: Register = on => {
 
   on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     try {
+      if ((e as any).origin?.kind === 'person') touchTitle($)
       if (await takeScroll($, e)) return {}
     } catch {}
     return next(e)
+  })
+
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    titleDrawn = false
+    stopTitle()
+    return next(e)
+  })
+
+  on('state.set', { plugin: 'engine', key: 'focus' }, async ($, e, next) => {
+    const result = await next(e)
+    try {
+      if ((e as any).value === 'focused') touchTitle($)
+      else if ((e as any).value === 'blurred') stopTitle()
+    } catch {}
+    return result
   })
 
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {

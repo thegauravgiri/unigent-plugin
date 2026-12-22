@@ -1086,3 +1086,66 @@ export function layoutDetail(parts: Part[], W: number, room: number, fixed: { as
   const more = cut()
   return { lines: expanded && more ? full : build(), more, gap: more && spaced, rows: height() }
 }
+
+// ---- the title's colours -------------------------------------------------------------
+
+/** HSL to hex, for the title's colours */
+function hsl(h: number, s: number, l: number): string {
+  s /= 100
+  l /= 100
+  const k = (n: number) => (n + h / 30) % 12
+  const a = s * Math.min(l, 1 - l)
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))
+  const x = (v: number) => Math.round(v * 255).toString(16).padStart(2, '0')
+  return `#${x(f(0))}${x(f(8))}${x(f(4))}`
+}
+/** The still title's colour at column i of n: red on the left, through orange, yellow, green and cyan, to blue on the right. */
+export const titleColour = (i: number, n: number): string => hsl((i / Math.max(1, n - 1)) * 240, 85, 66)
+
+/** one colour step of the moving title, about 6.7 a second */
+export const TITLE_STEP_MS = 150
+/** steps a pattern stays (7.2 s), the last of them fading into the next */
+export const TITLE_PATTERN_STEPS = 48
+const FADE_STEPS = 10
+/** steps for a colour to slide once around (5.4 s) */
+const SLIDE_STEPS = 36
+
+/** a gradient that runs through the colours and back to the first */
+const loop = (stops: string[]) => (t: number) => {
+  const x = t * stops.length
+  const i = Math.floor(x) % stops.length
+  return mix(stops[i]!, stops[(i + 1) % stops.length]!, x - Math.floor(x))
+}
+function mix(a: string, b: string, t: number): string {
+  const part = (h: string, i: number) => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16)
+  const x = (i: number) => Math.round(part(a, i) + (part(b, i) - part(a, i)) * t).toString(16).padStart(2, '0')
+  return `#${x(0)}${x(1)}${x(2)}`
+}
+
+export const TITLE_PATTERNS: { name: string; at: (t: number) => string }[] = [
+  { name: 'rainbow', at: t => hsl(t * 360, 85, 66) },
+  { name: 'sunset', at: loop(['#ffd166', '#ff8c42', '#ff5d73', '#c86bfa', '#ff5d73', '#ff8c42']) },
+  { name: 'ocean', at: loop(['#3b82f6', '#22b8cf', '#5eead4', '#a5f3fc', '#38bdf8']) },
+  { name: 'neon', at: loop(['#ff2bd6', '#8a5cff', '#00e5ff', '#39ff14', '#faff00']) },
+  { name: 'aurora', at: loop(['#34d399', '#a7f3d0', '#22d3ee', '#818cf8', '#c084fc']) },
+]
+
+/** The moving title's colour at column i of n, `step` steps after it began. */
+export function titleColourAt(step: number, i: number, n: number): string {
+  // the columns cover two thirds of the gradient, which slides to the right
+  const t = ((((i / n) * (2 / 3) - step / SLIDE_STEPS) % 1) + 1) % 1
+  const k = Math.floor(step / TITLE_PATTERN_STEPS)
+  const now = TITLE_PATTERNS[k % TITLE_PATTERNS.length]!.at(t)
+  const fading = (step % TITLE_PATTERN_STEPS) - (TITLE_PATTERN_STEPS - FADE_STEPS) + 1
+  return fading > 0 ? mix(now, TITLE_PATTERNS[(k + 1) % TITLE_PATTERNS.length]!.at(t), fading / (FADE_STEPS + 1)) : now
+}
+
+/** One row of the title as a Raster's `cells`: [glyph, colour, terminal background] per column. */
+export function titleCells(row: string, step: number): string {
+  const chars = [...row]
+  const words = new Uint32Array(chars.length * 3)
+  chars.forEach((ch, i) => {
+    words.set([ch.codePointAt(0)!, parseInt(titleColourAt(step, i, chars.length).slice(1), 16), 0x01000000], i * 3)
+  })
+  return new Uint8Array(words.buffer).toBase64()
+}

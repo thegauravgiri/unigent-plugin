@@ -3,6 +3,14 @@
 // wide wraps and is noted in `wrapped`, never cut away.
 type El = { type: string; props?: any; children?: any[] }
 
+/** A Raster's cells, decoded: [code point, foreground, background] triplets. */
+export function cellsOf(cells: string): number[][] {
+  const bytes = Uint8Array.from(atob(cells), c => c.charCodeAt(0))
+  const words = new Uint32Array(bytes.buffer)
+  return Array.from({ length: words.length / 3 }, (_, i) => [words[i * 3]!, words[i * 3 + 1]!, words[i * 3 + 2]!])
+}
+const glyphs = (cells: string) => cellsOf(cells).map(c => String.fromCodePoint(c[0]!)).join('')
+
 const STYLE = (p: any): string => {
   const t: string[] = []
   if (p?.color) t.push(p.color)
@@ -58,6 +66,7 @@ export function render(n: any, w: number, annotate = false, wrapped: string[] = 
     return String(p.text ?? '')
       .split('\n')
       .flatMap(l => cut((annotate ? '‹md›' : '') + l.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/^- /, '• '), w))
+  if (el.type === 'Raster') return [glyphs(String(p.cells))]
   if (el.type === 'Progress') return cut(`◐ ${p.label ?? ''}`, w, 'truncate-end')
   if (el.type === 'Button') {
     const inner = kids.length ? kids.map((k: any) => go(k, 10000).join(' ')).join('') : p.label || ''

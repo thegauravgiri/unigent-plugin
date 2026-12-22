@@ -3,7 +3,7 @@
 // Run: claude plugin test . from the plugin root   (output lines start with "FRAME|")
 import { expect, test } from 'claude-code/testing'
 
-import { cells, printFrame, render } from './draw'
+import { cells, cellsOf, printFrame, render } from './draw'
 import { optionsOf } from '../model'
 import { FIX, FULL } from './fixtures'
 
@@ -182,10 +182,11 @@ test('the title is compact and never wraps below 42 inner columns', async ($, on
 })
 
 test('the full title runs from a reddish first cell to a bluish last one', async ($, on) => {
+  on('clock.every', () => ({ value: undefined }))
   const ui = await mount($, on, FULL, 70, 30)
   const colours: string[] = []
   const walk = (n: any) => {
-    if (typeof n?.props?.color === 'string' && n.props.color.startsWith('#')) colours.push(n.props.color)
+    if (n?.type === 'Raster') for (const c of cellsOf(n.props.cells)) colours.push('#' + c[1]!.toString(16).padStart(6, '0'))
     for (const c of n?.children ?? []) walk(c)
   }
   walk(await ui.drawn())
