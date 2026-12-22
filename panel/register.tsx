@@ -11,10 +11,12 @@ import {
   basenames,
   block,
   clip,
+  closeLines,
   columnsOf,
   cutCell,
   datedRows,
   detailOf,
+  finishedOf,
   firstSentence,
   fit,
   fitLeft,
@@ -24,13 +26,15 @@ import {
   isWaiting,
   itemsOf,
   kindOf,
+  labelOf,
+  parseClosable,
   layoutDetail,
   prose,
   tidy,
   wrapLines,
 } from './model'
 import type { Col, Data, Item, Kind, TabId } from './model'
-import type { Board, Helper, LiveAgent, Lists, Nav, Proj, Row, Sent } from './types'
+import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Nav, Proj, Row, Sent } from './types'
 
 // The live board: a pane over unigent's registry, task results and running sessions. It reads the
 // owner's home and acts only through the plugin's own `unigent` command; approvals stay with
@@ -82,6 +86,13 @@ const lists = atom({ plugin: 'unigent', key: 'lists' } as const, { ledger: [], q
 })
 /** the selected row of each view, and the row whose detail shows */
 const nav = atom({ plugin: 'unigent', key: 'nav' } as const, { sel: {}, open: null } as Nav, { shape: 'nav-1' })
+/** which sessions may be closed, as `unigent close <project> --list` answered */
+const closable = atom(
+  { plugin: 'unigent', key: 'closable' } as const,
+  {} as Record<string, Record<string, Closable>>,
+  { shape: 'closable-1' },
+)
+const closing = atom({ plugin: 'unigent', key: 'closing' } as const, null as Closing | null, { shape: 'closing-1' })
 /** "unigent" in two rows of half blocks */
 const BANNER = ['█ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀', '█▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █ ']
 const BANNER_W = 27
@@ -132,6 +143,7 @@ async function startPolling($: any) {
   $.clock.every(6000, async () => {
     await refreshBoard($)
     await refreshAgents($)
+    await refreshClosable($)
   })
   $.clock.every(2500, () => refreshStreams($))
 }
@@ -302,7 +314,7 @@ async function locate($: any): Promise<string> {
 
 /** Run the plugin's own `unigent`. Through bash, so it also starts on Windows (Git Bash). */
 async function unigent($: any, args: string[], timeoutMs: number): Promise<any> {
-  return $.process.run(['bash', `${$.plugin.root}/bin/unigent`, ...args], { cwd: home, timeoutMs })
+  return $.process.run(['bash', `${$.plugin.root}/bin/unigent`, ...args], { cwd: home || undefined, timeoutMs })
 }
 
 async function readResult($: any, path: string, taskId: string): Promise<Partial<Proj>> {
@@ -794,6 +806,62 @@ async function pauseProject($: any, project: string) {
   void refreshAgents($)
 }
 
+// ---- closing sessions -------------------------------------------------------------------
+
+/** Ask unigent what may be closed, for the project of the open detail. The rules live in close.sh only. */
+async function refreshClosable($: any) {
+  try {
+    const s = await snapshot($)
+    if (!s.opened) return
+    const d = detailOf(s.curTab, s.opened, s.data)
+    const project = d.closeAll ?? d.closeOne?.project
+    if (!project) return
+    const r = await unigent($, ['close', project, '--list'], 60000)
+    if (r.exitCode !== 0) return
+    const found = parseClosable(String(r.stdout ?? ''))
+    await update($, closable, m => ({ ...m, [project]: found }))
+  } catch {}
+}
+
+/** x or f was pressed: ask first. */
+async function askClose($: any, project: string, one: LiveAgent | undefined, finished: boolean) {
+  const [live, known] = await Promise.all([read($, agents), read($, closable)])
+  const queue = finished
+    ? finishedOf(live, project, known[project] ?? {}, one?.id)
+    : one
+      ? [{ id: one.id, label: labelOf(one, live) }]
+      : []
+  ring = ''
+  if (queue.length) await update($, closing, () => ({ project, queue, total: queue.length, finished, busy: false }))
+}
+
+/** y or n for the session asked about; the next one, if any, is asked for after it. */
+async function answerClose($: any, yes: boolean) {
+  const c = await read($, closing)
+  if (!c || c.busy) return
+  const [head, ...rest] = c.queue
+  ring = ''
+  if (yes) {
+    // marked first, so a second y cannot answer for a session not yet asked about
+    await update($, closing, () => ({ ...c, busy: true }))
+    try {
+      const args = ['close', c.project, head!.id, ...(c.finished ? ['--finished'] : [])]
+      const r = await unigent($, args, 60000)
+      const why = flat(String(r.stderr || r.stdout)).replace(/^unigent: /, '')
+      $.ui.toast(r.exitCode === 0 ? `■ closed ${head!.label}` : friendly(why))
+    } catch (err: any) {
+      $.ui.toast(`couldn't close ${head!.label}: ${friendly(String(err?.message ?? err))}`)
+    }
+  }
+  // leaving the detail meanwhile withdrew the rest
+  await update($, closing, now => (now && rest.length ? { ...c, queue: rest, busy: false } : null))
+  if (!yes) return
+  await agentsRun
+  await refreshBoard($)
+  await refreshAgents($)
+  await refreshClosable($)
+}
+
 // ---- banners ----------------------------------------------------------------------------
 
 const OPEN_HINT = 'Back to unigent: ← then Esc. Don\'t pick “unigent” in that list.'
@@ -897,8 +965,9 @@ async function choose($: any, curTab: TabId, item: Item, index: number, open: bo
   }))
 }
 
-/** "pause now?" is a question about this moment: leaving the detail withdraws it. */
+/** "pause now?" and "Close …?" are questions about this moment: leaving the detail withdraws them. */
 async function disarm($: any) {
+  await update($, closing, () => null)
   if ((await read($, expanded)).some(k => k.startsWith('pause?:')))
     await update($, expanded, l => l.filter(k => !k.startsWith('pause?:')))
 }
@@ -926,8 +995,11 @@ async function fold($: any, curTab: TabId, project: string, show: boolean) {
 async function openRow($: any, curTab: TabId, item: Item, index: number) {
   if (item.expandable) return fold($, curTab, item.id, !item.open)
   ring = ''
+  // a row that vanished on its own left its detail without withdrawing its question
+  await update($, closing, () => null)
   await choose($, curTab, item, index, true)
   await markRead($, item)
+  void refreshClosable($)
 }
 
 async function closeDetail($: any) {
@@ -1081,6 +1153,8 @@ async function renderBoard($: any, e: any) {
   let compact = cols < 42 || bodyRows < 8
   const banner = bannerRows(drafts, data.agents, cols)
   const takenRows = () => pad * 3 + (compact ? 1 : 2) + banner
+  const confirming = await read($, closing)
+  const verdicts = await read($, closable)
   const plan = opened ? planDetail() : undefined
   const taken = takenRows()
   /**
@@ -1092,7 +1166,10 @@ async function renderBoard($: any, e: any) {
     const moreKey = `more:${curTab}:${opened!.id}`
     const expandedMore = isOpen(moreKey)
     const asking = isOpen(`pause?:${d.title}`)
-    const wanted = d.actions.map(a => ({
+    const project = d.closeAll ?? d.closeOne?.project
+    const closes = closeLines(d, data.agents, project ? verdicts[project] : undefined, confirming, cols - 2)
+    // while a close waits for its answer, that is the only thing to press
+    const wanted = (confirming ? [] : d.actions).map(a => ({
       a,
       key: a === 'chat' ? 'o' : a === 'peek' ? 'v' : 's',
       text: a === 'pause' && asking ? 'pause now?' : a,
@@ -1124,13 +1201,16 @@ async function renderBoard($: any, e: any) {
         : 0
       // the back line, the footer, the tabs and the blank row under the back line
       const space = bodyRows - takenRows() - (airy ? 4 : 3)
-      const actions = actionRows.length ? actionRows.length + (airy ? 1 : 0) : 0
+      // in the shortest pane the reasons give way; buttons and the confirm prompt never do
+      const fitted = step < 3 || confirming ? closes : closes.filter(c => c.t !== 'note')
+      const acts = actionRows.length + fitted.length
+      const actions = acts ? acts + (airy ? 1 : 0) : 0
       const text = layoutDetail(d.parts, cols, space, { ask: askRows, actions }, expandedMore)
       if (text.rows > space && step === 3 && banner > 0)
         // a banner waits for its own answer: the detail's body comes back when it closes
-        return { d, ag: d.agent, moreKey, expandedMore, asking, actionRows: [], ask, optionLines, askRows, space, airy, lines: [], more: false, gap: false, rows: 0 }
+        return { d, ag: d.agent, moreKey, expandedMore, asking, actionRows: [], closes: fitted.filter(c => c.t !== 'note'), ask, optionLines, askRows, space, airy, lines: [], more: false, gap: false, rows: 0 }
       if (text.rows <= space || step === 3)
-        return { d, ag: d.agent, moreKey, expandedMore, asking, actionRows, ask, optionLines, askRows, space, airy, ...text }
+        return { d, ag: d.agent, moreKey, expandedMore, asking, actionRows, closes: fitted, ask, optionLines, askRows, space, airy, ...text }
     }
   }
 
@@ -1224,7 +1304,7 @@ async function renderBoard($: any, e: any) {
 
   // ---- one row's detail
   if (opened) {
-    const { d, ag, moreKey, expandedMore, asking, actionRows, ask, optionLines, askRows, space, lines, more, gap, airy } = plan!
+    const { d, ag, moreKey, expandedMore, asking, actionRows, closes, ask, optionLines, askRows, space, lines, more, gap, airy } = plan!
 
     const askBlock = () => {
       const p = d.project!
@@ -1317,7 +1397,8 @@ async function renderBoard($: any, e: any) {
         </Box>
       )
     })
-    height += (more ? 1 : 0) + (gap ? 1 : 0) + (actionRows.length ? actionRows.length + (airy ? 1 : 0) : 0)
+    const acts = actionRows.length + closes.length
+    height += (more ? 1 : 0) + (gap ? 1 : 0) + (acts ? acts + (airy ? 1 : 0) : 0)
 
     return frame(
       <Box flexDirection="column">
@@ -1336,7 +1417,7 @@ async function renderBoard($: any, e: any) {
             <Text dimColor>{expandedMore ? 'less' : 'more ▸'}</Text>
           </Button>
         )}
-        {airy && actionRows.length > 0 && blank('act-gap')}
+        {airy && acts > 0 && blank('act-gap')}
         {actionRows.map((r, i) => (
           <Box key={`acts-${i}`} marginLeft={2} gap={3}>
             {r.map(x => (
@@ -1356,6 +1437,36 @@ async function renderBoard($: any, e: any) {
             ))}
           </Box>
         ))}
+        {closes.map((c, i) => (
+          <Box key={`close-${i}`} marginLeft={2} gap={3}>
+            {c.t === 'note' && <Text dimColor>{c.text}</Text>}
+            {c.t === 'prompt' && (
+              <Text color="yellow" bold>
+                {c.text}
+              </Text>
+            )}
+            {c.t === 'button' && (
+              <Button
+                key={`close-${c.key}-${d.title}`}
+                plain
+                hotkey={c.key}
+                onPress={() => askClose($, d.closeAll ?? d.closeOne!.project, d.closeOne, c.key === 'f')}
+              >
+                <Text color="cyan">{c.text}</Text>
+              </Button>
+            )}
+            {c.t === 'answer' && (
+              <Button key={`yes-${c.id}`} plain hotkey="y" onPress={() => answerClose($, true)}>
+                <Text color="yellow">yes, close</Text>
+              </Button>
+            )}
+            {c.t === 'answer' && (
+              <Button key={`no-${c.id}`} plain hotkey="n" onPress={() => answerClose($, false)}>
+                <Text>no, keep</Text>
+              </Button>
+            )}
+          </Box>
+        ))}
         {!inline && blanks('fill', space - height)}
         <Box>
           <Text color="gray">── </Text>
@@ -1369,7 +1480,7 @@ async function renderBoard($: any, e: any) {
 
   // ---- a list
   const W = cols
-  const columns = columnsOf(curTab, W, Math.max(0, ...items.map(x => [...(x.cells['name'] ?? x.cells['project'])!.text].length)))
+  const columns = columnsOf(curTab, W, Math.max(0, ...items.map(x => [...(x.cells['name'] ?? x.cells['project'])!.text].length + (x.parent ? (W < 60 ? 3 : 5) : 0))))
   const header = bodyRows >= 5
   const rows = Math.max(1, bodyRows - taken - (header ? 1 : 0) - 2)
   pageRows = rows

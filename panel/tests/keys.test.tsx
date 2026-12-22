@@ -268,7 +268,7 @@ test('leaving a detail withdraws "pause now?"', async ($, on) => {
     await p.key('p')
     await p.key('home')
     for (let i = 0; i < 3; i++) await p.key('down')
-    expect(await p.selected()).toContain('lead')
+    expect(await p.selected()).toContain('sample task')
     await p.key('return')
   }
   for (const leave of ['escape', 'l']) {

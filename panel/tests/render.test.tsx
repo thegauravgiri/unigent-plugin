@@ -547,7 +547,7 @@ test('a press expands a project into its agents and a second press folds it', as
   console.log(printFrame('projects expanded (70 cols)', 70, 30, lines))
   const at = lines.findIndex(l => l.includes('▾ shop-api'))
   const [lead, designer, builder, verifier] = lines.slice(at + 1, at + 5)
-  expect(lead).toMatch(/● +lead +working/)
+  expect(lead).toMatch(/● +sample task +working/)
   expect(designer).toMatch(/✓ +designer +done/)
   expect(builder).toMatch(/● +builder +working/)
   expect(verifier).toMatch(/· +verifier +idle/)

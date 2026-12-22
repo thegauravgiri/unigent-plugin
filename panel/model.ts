@@ -1,6 +1,6 @@
 // The panel's pure half: text helpers, the rows of each view and the column and height arithmetic.
 // Nothing here touches the engine, so the drawing and the key hooks can share one answer.
-import type { Board, Helper, LiveAgent, Lists, Proj } from './types'
+import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Proj } from './types'
 
 export const REVIEW_WINDOW_MS = 24 * 3600 * 1000
 
@@ -74,6 +74,31 @@ export function taskStart(taskId: string): number {
   const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(taskId)
   if (!m) return 0
   return new Date(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!).getTime()
+}
+
+const FILLER = new Set(
+  'a an the as to of for on in into from and or but with by at is are be it its let make add give ship find out whether'.split(' '),
+)
+
+/** A few words that say which task a session is on: from its slug, or the version for a release. */
+export function taskLabel(taskId: string, goal = '', summary = ''): string {
+  const words = taskId.replace(/^\d{8}-\d{4}-/, '').split('-').filter(Boolean)
+  if (words[0] === 'release') {
+    const version = /\b\d+\.\d+\.\d+\b/.exec(`${goal} ${summary}`)?.[0]
+    if (version) return `release ${version}`
+  }
+  const kept = words.filter(w => !FILLER.has(w))
+  return cutCell((kept.length >= 2 ? kept : words).join(' '), 22)
+}
+
+/** What a session is called in the panel: its task; with the start time when two share one. */
+export function labelOf(a: LiveAgent, all: LiveAgent[]): string {
+  if (a.role !== 'lead') return a.role
+  const short = (x: LiveAgent) => taskLabel(x.taskId, x.goal, x.resultSummary) || x.role
+  const mine = short(a)
+  if (!all.some(x => x.sessionId !== a.sessionId && x.role === 'lead' && x.project === a.project && short(x) === mine)) return mine
+  const at = /^\d{8}-(\d{2})(\d{2})/.exec(a.taskId)
+  return at ? `${cutCell(mine, 16)} ${at[1]}:${at[2]}` : mine
 }
 
 /** Options a question offers as (A) (B) …, each with a short label taken from the text. */
@@ -282,7 +307,8 @@ export function stateOf(p: Proj, k: Kind): { word: string; mark: string; color?:
 
 export function agentState(a: LiveAgent): { word: string; mark: string; color?: string } {
   if (a.state === 'working') return { word: 'working', ...LOOK.running }
-  if (isWaiting(a)) return { word: 'waiting', ...LOOK.needs }
+  // the registry's needs-input is about the current session only, not an older finished one
+  if (isWaiting(a) && (a.isCurrent || !a.resultStatus.startsWith('done'))) return { word: 'waiting', ...LOOK.needs }
   if (a.resultStatus.startsWith('done')) return { word: 'done', ...LOOK.review }
   if (a.resultStatus.startsWith('fail')) return { word: 'failed', ...LOOK.failed }
   return { word: 'idle', ...LOOK.idle }
@@ -303,7 +329,7 @@ export function ledgerLook(event: string, outcome: string): { mark: string; colo
   if (MOVED.includes(event)) return LOOK.running
   if (ENDED.includes(event) || (event === 'after-merge' && /^ok/i.test(outcome))) return LOOK.review
   if (event === 'paused') return LOOK.paused
-  if (event === 'watchdog-stop') return LOOK.stopped
+  if (event === 'watchdog-stop' || event === 'closed') return LOOK.stopped
   return LOOK.idle
 }
 
@@ -358,6 +384,8 @@ function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | u
     mark: st.mark,
     color: st.color,
     bold: st.word === 'working',
+    // finished ones step back, so the working one stands out
+    dim: ['done', 'failed', 'idle'].includes(st.word),
     parent: p.name,
     project: p,
     kind: k,
@@ -374,7 +402,7 @@ function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | u
     const doing = working ? activityWords(a.last) || 'working' : withoutState(firstSentence(prose(a.last)))
     const since = working ? a.turnAt || a.startedAt : a.lastAt || a.startedAt
     return [
-      { ...row(a.sessionId, a.role, agentState(a), doing, since), agent: a, main: a === main },
+      { ...row(a.sessionId, labelOf(a, sessions), agentState(a), doing, since), agent: a, main: a === main },
       ...a.helpers.map(h => ({
         ...row(`${a.sessionId}/${h.id}`, h.role, helperState(h), h.what, h.state === 'working' ? h.startedAt : h.lastAt),
         agent: a,
@@ -544,7 +572,7 @@ export function columnsOf(tab: string, W: number, longest = 0): Col[] {
     default:
       cols = pick(
         [col('name', 'PROJECT'), state, col('count', 'AGENTS', 8), ageCol],
-        [col('name', 'PROJECT', grow(18, 20)), state, col('note', 'NOTE'), ageCol],
+        [col('name', 'PROJECT', grow(18, 24)), state, col('note', 'NOTE'), ageCol],
         [col('name', 'PROJECT', grow(22, 38)), state, col('note', 'NOTE'), ageCol],
       )
   }
@@ -555,6 +583,65 @@ export function columnsOf(tab: string, W: number, longest = 0): Col[] {
 }
 
 // ---- detail views --------------------------------------------------------------------
+
+/** One row under a detail's actions: a button, the reason one is unavailable, or the confirm prompt. */
+export type CloseLine =
+  | { t: 'button'; key: 'x' | 'f'; text: string }
+  | { t: 'note'; text: string }
+  | { t: 'prompt'; text: string }
+  | { t: 'answer'; id: string }
+
+/** What `unigent close <project> --list` printed, by session id. */
+export function parseClosable(out: string): Record<string, Closable> {
+  const found: Record<string, Closable> = {}
+  for (const line of out.split('\n')) {
+    const [id, may, done, why = ''] = line.split('\t')
+    if (id && may && done) found[id] = { ok: may === 'yes', done: done === 'yes', why: why.trim() }
+  }
+  return found
+}
+
+/** The finished sessions of a project that may be closed, the one of the open row last: its detail goes with it. */
+export function finishedOf(agents: LiveAgent[], project: string, known: Record<string, Closable>, last?: string) {
+  return agents
+    .filter(a => a.project === project && known[a.id]?.ok && known[a.id]?.done)
+    .sort((a, b) => Number(a.id === last) - Number(b.id === last))
+    .map(a => ({ id: a.id, label: labelOf(a, agents) }))
+}
+
+/** The close rows of a detail. `known` is undefined until unigent has answered. */
+export function closeLines(
+  d: Detail,
+  agents: LiveAgent[],
+  known: Record<string, Closable> | undefined,
+  closing: Closing | null,
+  width: number,
+): CloseLine[] {
+  if (!d.closeOne && !d.closeAll) return []
+  const note = (text: string): CloseLine[] => wrapLines(text, width).map(t => ({ t: 'note', text: t }))
+  if (closing) {
+    const head = closing.queue[0]!
+    if (closing.busy) return note(`closing ${head.label}…`)
+    const nth = closing.total > 1 ? ` (${closing.total - closing.queue.length + 1} of ${closing.total})` : ''
+    return [
+      ...wrapLines(`Close ${head.label}?${nth}`, width).map(t => ({ t: 'prompt' as const, text: t })),
+      { t: 'answer', id: head.id },
+    ]
+  }
+  if (!known) return note('checking what can be closed…')
+  const out: CloseLine[] = []
+  if (d.closeOne) {
+    const at = known[d.closeOne.id]
+    if (at?.ok) out.push({ t: 'button', key: 'x', text: 'Close session' })
+    else out.push(...note(`Close session unavailable: ${at?.why || 'not a unigent task session'}`))
+  }
+  if (d.closeAll) {
+    const n = finishedOf(agents, d.closeAll, known).length
+    if (n) out.push({ t: 'button', key: 'f', text: `Close finished sessions (${n})` })
+    else out.push(...note('Close finished sessions unavailable: none is finished and idle'))
+  }
+  return out
+}
 
 /** Words wrapped to `width` cells; a word longer than a line is broken. */
 export function wrapLines(text: string, width: number): string[] {
@@ -597,6 +684,10 @@ export type Detail = {
   project?: Proj
   agent?: LiveAgent
   actions: ('chat' | 'peek' | 'pause')[]
+  /** the session this detail may close: opened from its row */
+  closeOne?: LiveAgent
+  /** the project whose finished sessions this detail may close */
+  closeAll?: string
   ask?: { question: string; options: { letter: string; label: string }[]; approval: boolean }
 }
 
@@ -637,7 +728,7 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
         prosePart('TASK GIVEN', prose(h.what), 3),
         field('STARTED', stamp(h.startedAt)),
         field('LAST WRITE', stamp(h.lastAt)),
-        field('STARTED BY', a.role),
+        field('STARTED BY', labelOf(a, data.agents)),
       ]),
     }
   }
@@ -650,8 +741,9 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
     const own = item.project && !mainAgent(data.agents, a.project) ? item.project : undefined
     return {
       title: a.project,
-      status: { text: `${st.mark} ${a.role} · ${st.word}`, color: st.color },
+      status: { text: `${st.mark} ${labelOf(a, data.agents)} · ${st.word}`, color: st.color },
       agent: a,
+      closeOne: a,
       actions: working && a.role === 'lead' ? ['chat', 'peek', 'pause'] : ['chat', 'peek'],
       parts: present([
         prosePart('GOAL', prose(a.goal), 3),
@@ -720,6 +812,8 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
     project: p,
     agent: ag,
     actions,
+    closeOne: item.agent,
+    closeAll: ag ? p.name : undefined,
     ask: asking
       ? { question, options: optionsOf(question), approval: /unigent approve|signed approval/i.test(question) }
       : undefined,

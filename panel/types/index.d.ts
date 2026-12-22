@@ -86,6 +86,12 @@ export type LiveAgent = {
   turnAt?: number
 }
 
+/** unigent's verdict on closing one task session. */
+export type Closable = { ok: boolean; done: boolean; why: string }
+
+/** The confirm in progress: one session after the other, each with its own y / n. */
+export type Closing = { project: string; queue: { id: string; label: string }[]; total: number; finished: boolean; busy: boolean }
+
 /** One line of an agent's live stream. */
 export type Row = {
   kind: 'text' | 'tool' | 'result' | 'you'
@@ -117,6 +123,10 @@ declare module 'claude-code' {
       tab: Shaped<string>
       lists: Shaped<Lists>
       nav: Shaped<Nav>
+      /** what may be closed, by project and session id */
+      closable: Shaped<Record<string, Record<string, Closable>>>
+      /** the close being confirmed, or null */
+      closing: Shaped<Closing | null>
     }
   }
 }
