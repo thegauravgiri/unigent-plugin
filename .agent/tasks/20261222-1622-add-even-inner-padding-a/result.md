@@ -1,12 +1,9 @@
 # Task result
-Status: needs input
-Summary: No edit made: the panel in the screenshot (block-letter title, clock, ×) is not in this base; that code exists only in the local, unpushed feature/live-board-panel (0.3.3).
-Evidence: origin/main = 1525e68 (0.3.1) has no banner; `git merge-base --is-ancestor origin/main HEAD` passes; afec478 (banner) is on feature/live-board-panel only, not on origin/main.
-Files changed: .agent/tasks/20261222-1622-add-even-inner-padding-a/ (brief copy, branch.txt, result.md, handoff.md)
+Status: done
+Summary: The board now has one cell of space on the top, left, right and bottom; the clock and rows no longer touch the edges. The change sits on the local feature/live-board-panel work (0.3.3), merged into this branch, not on main.
+Evidence: `claude plugin test .` 24 pass, 0 fail (docked 70 cols and narrow 44 cols frames checked by eye: padding on every side, rows inside the border); `tsc -p panel` shows only pre-existing errors (missing claude-code types), none new; not pushed.
+Files changed: panel/register.tsx, .agent/tasks/20261222-1622-add-even-inner-padding-a/{brief.md,branch.txt,result.md,handoff.md}
 Branch: feature/inner-panel-padding
-Question: Which code should the padding change go on?
-- build-on-live-board: cut from local feature/live-board-panel (0.3.3, unpushed); the PR would also carry its live-board commits.
-- wait-for-merge: hold until the live-board work lands on main, then redo the change on main.
-Open questions: the choice above; the screenshot says v0.3.1 while the local branch's plugin.json says 0.3.3.
-Next step: Owner picks an option; then the change is made, tested with the render test and a long-summary negative case, and committed.
-Lesson candidate: Check that the base contains the code a brief describes before starting; a screenshot can come from an unmerged local branch.
+Open questions: The local branch is unpushed; the PR would carry its 0.3.3 commits. The × close button is drawn by the host, so the test frames cannot show it.
+Next step: Owner review; push of feature/inner-panel-padding is for the owner to ask for.
+Lesson candidate: Engine padding props (paddingX, marginX on the root) were ignored by the render test; margin on a nested box with marginLeft/marginTop worked.

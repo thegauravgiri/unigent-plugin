@@ -877,7 +877,8 @@ function switchBanner($: any, e: any, drafts: Record<string, string>, live: Live
 
 async function renderBoard($: any, e: any) {
   const { Box, Text, Button, Input, Markdown } = $.ui.resolve(e)
-  const cols: number = Math.max(30, e.props?.bodyColumns ?? 70)
+  // one cell of padding on each side: everything below lays out in the inner width
+  const cols: number = Math.max(30, (e.props?.bodyColumns ?? 70) - 2)
   const narrow = cols < 60
   const b = await read($, board)
   const open = await read($, expanded)
@@ -1123,6 +1124,7 @@ async function renderBoard($: any, e: any) {
 
   return (
     <Box flexDirection="column">
+      <Box flexDirection="column" marginLeft={1} marginTop={1} marginBottom={1}>
       {openBanner($, e, drafts, live)}
       {switchBanner($, e, drafts, live)}
       <Box flexDirection="column" marginBottom={1}>
@@ -1178,6 +1180,7 @@ async function renderBoard($: any, e: any) {
           )}
         </Box>
       )}
+      </Box>
     </Box>
   )
 }
