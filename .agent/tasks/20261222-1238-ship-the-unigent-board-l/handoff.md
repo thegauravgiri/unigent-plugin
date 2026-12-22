@@ -1,18 +1,11 @@
 # Handoff
-Goal: ship the live board inside the plugin, matching the approved minimal redesign.
-Done: 0.3.0 to 0.3.2 (see git log), then 0.3.3: redesigned renderBoard, renderAgent, banners and helpers ported from the local copy (snapshot of 14:18), `LiveAgent.turnAt`, tests, README "Live board", CHANGELOG.
-Next: decide on the two later tweaks (below) before the local copy is deleted; install 0.3.3 and look at the board in a real terminal; then follow README "Upgrading from the local copy".
-Not included (made in the local copy at 14:22, hooks/register.tsx, near the end of renderAgent):
-- the Box holding the message Input gains `borderStyle="round" borderColor="gray" paddingX={1}`;
-- the hint becomes "opens its chat here · to come back: ← then Esc".
-How to verify:
-- `claude plugin validate .`, `claude plugin test .`
-- `tsc -p panel` (needs `.claude-plugin/types/`; I copied the local mod's in, then removed them)
-- `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin:/opt/homebrew/bin bash tests/e2e.sh`
+Goal: ship the live board inside the plugin, matching the panel the owner approves.
+Done: 0.3.0 to 0.3.3 (see git log), then the owner's three fixes, ported from the local copy as of 14:26: boxed message field; peek Button "chat" plus "(opens it here · come back with ← then Esc)"; no n-hotkey header button (▲ count is plain text); no Input labels (› is in the placeholder); name padding outside the row Buttons. These answer the earlier open question about the 14:22 tweaks.
+Next: decide on the newer local-copy changes (below) before deleting that copy; look at the board in a real terminal.
+Not included (added to the local copy while the e2e suite ran): `BANNER` two-row "unigent" header with the plugin version (`Board.version`), and `fold()` expandable lines in renderAgent. A port must read the version from `$.plugin.root`, not through the local copy's `unigent($)` path.
+How to verify: `claude plugin validate .`; `claude plugin test .`; `tsc -p panel`; `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin:/opt/homebrew/bin bash tests/e2e.sh`
 Decisions:
-- Built from the local copy with this repo's path, home, polling and press logic put back; `register` and the path code are unchanged from 0.3.2.
-- The redesign replaces 0.3.1's primary "Open in main chat" Button with a plain `chat (o)`, and 0.3.2's wording in the two banners; tests updated to match.
-- Added a test that only one row is expanded at a time.
-- Source behaviour kept although the design rules could be read otherwise: `pause now?` and a failed result's `▲` are yellow, and failed tool lines are red.
-Not tested: real terminal look, real handover, Windows, Linux.
-Open questions: the two 14:22 tweaks.
+- The `n` hotkey is removed, as the owner's fix overrides the brief's "n focuses the first answer"; README and CHANGELOG updated.
+- Version stays 0.3.3, which has not been pushed or released.
+Not tested: real terminal drawing (the engine's `key:` and `label:` prefixes are not reproduced by the test renderer), Windows, Linux.
+Open questions: the newer local-copy changes.

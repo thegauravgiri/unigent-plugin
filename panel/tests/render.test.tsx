@@ -191,7 +191,7 @@ const SCENES: (Scene & { shows: string[] })[] = [
       view: shop.name,
       sent: { [shop.name]: [{ text: 'hello', at: Date.now() - 3000, status: 'delivered', note: 'live' }] },
     },
-    shows: ['← shop-api', 'done', 'hello', 'message shop-api…', 'chat (o)', 'back with ← then Esc'],
+    shows: ['← shop-api', 'done', 'hello', '› message shop-api…', 'chat', '(opens it here · come back with ← then Esc)'],
   },
   {
     title: 'agent view · shop-api, send failed (70 cols)',
@@ -273,3 +273,38 @@ for (const cols of [70, 44]) {
     await ui.unmount()
   })
 }
+
+// the terminal engine draws a Button's hotkey as "key:" and an Input's label as "label:", so the panel
+// sets no label, keeps no hidden hotkey Button in the header, and boxes the message field
+test('peek boxes the message field; no Input labels, no n hotkey, no doubled (o)', async ($, on) => {
+  const boxed: Record<string, unknown> = { board: withWaiting, agents: agentsWaiting, streams: FIX.streams }
+  let state: Record<string, unknown> = { ...boxed, view: shop.name }
+  on('state.get', ((_: any, e: any) =>
+    e.key in state
+      ? { value: { value: { shape: SHAPES[e.key], value: state[e.key] }, version: 1 } }
+      : { value: { version: 0 } }) as any,
+  )
+  const open = () =>
+    $.ui.mount({
+      plugin: 'unigent',
+      component: 'Pane',
+      requestId: 'unigent-board',
+      surface: 'terminal',
+      props: { title: 'unigent', isFocused: true, bodyColumns: 70, placement: 'dock', scroll: { offset: 0, bodyRows: 45 }, view: {} },
+    } as any)
+
+  let ui = await open()
+  const peek = JSON.stringify(await ui.drawn())
+  expect(peek).toContain('"borderStyle":"round","borderColor":"gray","paddingX":1')
+  expect(peek).not.toContain('chat (o)')
+  expect(peek).not.toContain('"label":"›"')
+  await ui.unmount()
+
+  state = boxed
+  ui = await open()
+  const board = JSON.stringify(await ui.drawn())
+  expect(board).toContain('▲ 1')
+  expect(board).not.toContain('"hotkey":"n"')
+  expect(board).not.toContain('"label":"›"')
+  await ui.unmount()
+})

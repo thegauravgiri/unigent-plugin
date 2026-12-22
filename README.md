@@ -150,7 +150,6 @@ Hotkeys (with the panel focused):
 
 | Key | Does |
 | --- | --- |
-| `n` | jump to the first answer box |
 | `o` | chat: the expanded row's agent, or the one you are peeking at |
 | `p` | peek at the expanded row's agent |
 | `b` | back to the board (press Esc first if you are typing) |

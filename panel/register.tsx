@@ -1001,9 +1001,10 @@ async function renderBoard($: any, e: any) {
           </Text>
           <Button key={`row-${p.name}`} plain onPress={() => expand(p.name)}>
             <Text bold={unread} dimColor={quiet} color={exp ? 'cyan' : undefined}>
-              {fit(p.name + more, NAME)}
+              {fit(p.name + more, NAME).trimEnd()}
             </Text>
           </Button>
+          <Text>{' '.repeat(Math.max(0, NAME - [...fit(p.name + more, NAME).trimEnd()].length))}</Text>
           {ACT > 0 && <Text dimColor>{fit(act && !exp ? ' ' + act : '', ACT)}</Text>}
           <Text dimColor>
             {fitLeft(' ' + when, AGE + 1)}
@@ -1053,9 +1054,10 @@ async function renderBoard($: any, e: any) {
           <Text color="yellow">▲ </Text>
           <Button key={`nrow-${p.name}`} plain onPress={() => expand(p.name)}>
             <Text color="yellow" bold>
-              {fit(p.name, cols - 2 - 6)}
+              {fit(p.name, cols - 2 - 6).trimEnd()}
             </Text>
           </Button>
+          <Text>{' '.repeat(Math.max(0, cols - 2 - 6 - [...fit(p.name, cols - 2 - 6).trimEnd()].length))}</Text>
           <Text dimColor>{fitLeft(age(t), 6)}</Text>
         </Box>
         <Box flexDirection="column" marginLeft={2}>
@@ -1086,8 +1088,7 @@ async function renderBoard($: any, e: any) {
           ))}
           <Input
             key={`ans-${p.name}`}
-            label="›"
-            placeholder={opts.length ? 'pick a letter or type an answer…' : 'answer…'}
+            placeholder={opts.length ? '› pick a letter or type an answer…' : '› answer…'}
             value={drafts[dkey] ?? ''}
             onInput={(v: string) => {
               void update($, draft, d => ({ ...d, [dkey]: v }))
@@ -1116,16 +1117,7 @@ async function renderBoard($: any, e: any) {
       {switchBanner($, e, drafts, live)}
       <Box marginBottom={1}>
         <Text bold>unigent</Text>
-        {groups.needs.length > 0 ? (
-          <Button key="jump-answer" plain hotkey="n" onPress={() => {
-              const first = groups.needs[0]
-              if (first) void Promise.resolve($.ui.focus({ requestId: PANE, key: `ans-${first.name}` })).catch(() => {})
-            }}>
-            <Text color="yellow">{`  ▲ ${groups.needs.length}`}</Text>
-          </Button>
-        ) : (
-          <Text>{''}</Text>
-        )}
+        <Text color="yellow">{groups.needs.length > 0 ? `  ▲ ${groups.needs.length}` : ''}</Text>
         <Text>{' '.repeat(Math.max(1, cols - 7 - (groups.needs.length > 0 ? 4 + String(groups.needs.length).length : 0) - b.at.length))}</Text>
         <Button key="refresh" plain onPress={() => {
             void runRefresh()
@@ -1450,11 +1442,10 @@ async function renderAgent($: any, e: any, name: string) {
         {working && <Progress label={clip(activityWords(a.last) || 'working', cols - 4)} />}
         {waiting && line('ask', '▲', 'it asked you something · answer below', { color: 'yellow' })}
       </Box>
-      <Box marginTop={1} flexDirection="column">
+      <Box marginTop={1} flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
         <Input
           key={`msg-${a.id}`}
-          label="›"
-          placeholder={`message ${a.project}…`}
+          placeholder={`› message ${a.project}…`}
           value={drafts[name] ?? ''}
           onInput={(v: string) => {
             void update($, draft, d => ({ ...d, [name]: v }))
@@ -1467,7 +1458,7 @@ async function renderAgent($: any, e: any, name: string) {
           <Button key="attach-main" plain hotkey="o" onPress={() => {
               void attachAgent($, a)
             }}>
-            <Text color="cyan">chat (o)</Text>
+            <Text color="cyan">chat</Text>
           </Button>
           {working && (
             <Button
@@ -1483,7 +1474,7 @@ async function renderAgent($: any, e: any, name: string) {
               </Text>
             </Button>
           )}
-          {!narrow && <Text dimColor>back with ← then Esc</Text>}
+          {!narrow && <Text dimColor>(opens it here · come back with ← then Esc)</Text>}
         </Box>
       </Box>
     </Box>
