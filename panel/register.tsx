@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import {
+  HIGHLIGHT,
   LABEL_W,
   PREFIX,
   TABS,
@@ -1189,7 +1190,9 @@ async function renderBoard($: any, e: any) {
         const on = t.k === curTab
         const label = on ? `[${t[labels]}]` : ` ${t[labels]} `
         const at = label.toLowerCase().indexOf(t.key)
-        const look = { color: on ? 'cyan' : undefined, bold: on, dimColor: !on }
+        const look = on
+          ? { color: HIGHLIGHT.colours['cyan'], backgroundColor: HIGHLIGHT.bg, bold: true }
+          : { dimColor: true }
         return (
           <Button key={`tab-${t.k}`} plain onPress={() => setTab($, t.k)}>
             <Text key="a" {...look}>{label.slice(0, at)}</Text>
@@ -1387,20 +1390,21 @@ async function renderBoard($: any, e: any) {
   }
   const row = (item: Item, index: number) => {
     const selected = index === chosen
-    const bg = selected ? 'gray' : undefined
+    const bg = selected ? HIGHLIGHT.bg : undefined
     const dim = !selected && !!item.dim
-    // gray on the selected row's gray would vanish
-    const tint = (colour: string | undefined) => (selected && colour === 'gray' ? undefined : colour)
+    // on the highlight every text gets a colour of its own: the theme's default may not show on it
+    const tint = (colour: string | undefined) =>
+      selected ? (HIGHLIGHT.colours[colour ?? ''] ?? HIGHLIGHT.text) : colour
     // an agent's row hangs off its project by a tree line; the name column gives up the room, so the
     // other columns stay under the project's. A narrow panel starts the line further left.
     const tree = item.parent ? `${W < 60 ? ' ' : '   '}${item.last ? '└─' : '├─'} ` : ' '
     return (
       <Box key={`r-${item.id}`} width={W} backgroundColor={bg}>
         <Button key={`row-${item.id}`} plain onPress={() => openRow($, curTab, item, index)}>
-          <Text key="bar" color="cyan" backgroundColor={bg}>
+          <Text key="bar" color={tint('cyan')} backgroundColor={bg}>
             {selected ? '▌' : ' '}
           </Text>
-          <Text key="tree" color={tint('gray')} backgroundColor={bg} dimColor>
+          <Text key="tree" color={tint('gray')} backgroundColor={bg} dimColor={!selected}>
             {tree}
           </Text>
           <Text key="mark" color={tint(item.color)} backgroundColor={bg}>{`${item.mark} `}</Text>

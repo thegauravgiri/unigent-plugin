@@ -618,3 +618,65 @@ test('an expanded group at 44 columns does not wrap or push the tab row off', as
   expect(lastRow(lines)).toContain('Questions')
   await ui.unmount()
 })
+
+// ---- the highlight's colours -------------------------------------------------------------
+
+/** WCAG relative luminance; fails on anything but #rrggbb, since a theme's named colour can be light. */
+function luminance(hex: unknown): number {
+  expect(hex).toMatch(/^#[0-9a-f]{6}$/i)
+  const [r, g, b] = [1, 3, 5].map(i => {
+    const c = parseInt((hex as string).slice(i, i + 2), 16) / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+
+/** Every Text under a node, outermost only: that one styles its strings. */
+const texts = (n: any): any[] => (n?.type === 'Text' ? [n] : (n?.children ?? []).flatMap(texts))
+
+test('the highlight is dark and every colour on it reads at 4.5:1 or better', async ($, on) => {
+  let at: [string, string] = ['projects', 'docs-site']
+  on('state.get', ((_: any, e: any, next: any) => {
+    const value =
+      e.key === 'tab' ? at[0]
+      : e.key === 'nav' ? { sel: { [at[0]]: { id: at[1], index: 0 } }, open: null }
+      : e.key === 'expanded' ? ['proj:shop-api']
+      : (FULL as any)[e.key]
+    return value === undefined ? next(e) : { value: { value: { shape: SHAPES[e.key], value }, version: 1 } }
+  }) as any)
+  // waiting, failed, running, done and stopped projects, tree rows, and ledger events of every colour
+  const rows: [string, string][] = [
+    ...['docs-site', 'storefront-checkout-service-rewrite', 'shop-api', 'notes-cli', 'toy-game', SHOP].map(id => ['projects', id] as [string, string]),
+    ...['designer', 'builder', 'verifier'].map(r => ['projects', `${SHOP}/agent-${r}`] as [string, string]),
+    ...[0, 1, 3, 4, 6, 7].map(i => ['ledger', ledgerId(i)] as [string, string]),
+  ]
+  const seen = new Set<string>()
+  const check = (nodes: any[]) => {
+    expect(nodes.length).toBeGreaterThan(0)
+    for (const t of nodes) {
+      const bg = luminance(t.props.backgroundColor)
+      // dark: neither white nor light grey
+      expect(bg).toBeLessThan(0.05)
+      expect(t.props.dimColor).toBeFalsy()
+      expect((luminance(t.props.color) + 0.05) / (bg + 0.05)).toBeGreaterThanOrEqual(4.5)
+      seen.add(t.props.color)
+    }
+  }
+  for (const row of rows) {
+    at = row
+    const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(70, 30) } as any)
+    const lit: any[] = []
+    const walk = (n: any) => {
+      if (n?.type === 'Box' && n.props?.backgroundColor) lit.push(n)
+      for (const c of n?.children ?? []) walk(c)
+    }
+    walk(await ui.drawn())
+    expect(lit.length).toBe(1)
+    expect(luminance(lit[0].props.backgroundColor)).toBeLessThan(0.05)
+    check(texts(lit[0]))
+    check(texts(await ui.find({ key: `tab-${row[0]}` })))
+    await ui.unmount()
+  }
+  // the white text and all five status colours were measured
+  expect(seen.size).toBe(6)
+})

@@ -119,6 +119,17 @@ export function kindOf(p: Proj, ag: LiveAgent | undefined): Kind {
   return 'idle'
 }
 
+/**
+ * The highlight of the selected row and the open tab. Fixed colours, not the theme's names, so what is
+ * read on it is known: each has at least 4.5:1 against `bg`, also when the terminal inverts the pair for
+ * the focused button.
+ */
+export const HIGHLIGHT = {
+  bg: '#262b36',
+  text: '#ffffff',
+  colours: { green: '#5fd787', yellow: '#ffd75f', cyan: '#5fd7ff', red: '#ff8787', gray: '#b2b8c2' } as Record<string, string>,
+}
+
 export const LOOK: Record<Kind | 'stopped' | 'paused' | 'failed', { mark: string; color?: string }> = {
   needs: { mark: '▲', color: 'yellow' },
   running: { mark: '●', color: 'green' },
