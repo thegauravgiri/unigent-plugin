@@ -1,9 +1,10 @@
 # Task result
 Status: done
-Summary: The board now has one cell of space on the top, left, right and bottom; the clock and rows no longer touch the edges. The change sits on the local feature/live-board-panel work (0.3.3), merged into this branch, not on main.
-Evidence: `claude plugin test .` 24 pass, 0 fail (docked 70 cols and narrow 44 cols frames checked by eye: padding on every side, rows inside the border); `tsc -p panel` shows only pre-existing errors (missing claude-code types), none new; not pushed.
-Files changed: panel/register.tsx, .agent/tasks/20261222-1622-add-even-inner-padding-a/{brief.md,branch.txt,result.md,handoff.md}
+Summary: The board has a tab row at the bottom: Projects (default, unchanged), Agents, Registry, Ledger, Queue and Questions, switched by click or by keys p, a, g, l, u, q. Each view is capped at 12 lines, so the tab row stays in view, even in the 44-column panel.
+Evidence: `claude plugin test .` 27 pass, 0 fail (3 new: tab switch by press and empty queue; 80-row ledger at 44 cols keeps the tab row and cuts lines to width; empty views say so in one line). `env -i ... bash tests/e2e.sh` 416 passed, 0 failed. `tsc -p panel` here reports environment errors (no claude-code types, no --jsx), the same as before this change; not a clean check.
+Files changed: panel/register.tsx, panel/types/index.d.ts, panel/tests/render.test.tsx, .agent/tasks/20261222-1622-add-even-inner-padding-a/{brief-1630.md,result.md,handoff.md}
 Branch: feature/inner-panel-padding
-Open questions: The local branch is unpushed; the PR would carry its 0.3.3 commits. The × close button is drawn by the host, so the test frames cannot show it.
-Next step: Owner review; push of feature/inner-panel-padding is for the owner to ask for.
-Lesson candidate: Engine padding props (paddingX, marginX on the root) were ignored by the render test; margin on a nested box with marginLeft/marginTop worked.
+Live change: no
+Open questions: Keys p/a/g/l/u/q are plain letters, so typing in the answer box could trigger a tab switch, as the existing r and n keys do. Confirm you are fine with that.
+Next step: Owner review in the real panel; push only if the owner asks.
+Lesson candidate: Keep test state fall-through (next(e)) for keys a test does not seed, or pressed state writes fail.

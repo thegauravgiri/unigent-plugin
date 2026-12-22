@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Board, LiveAgent, Proj, Row, Sent } from './types'
+import type { Board, LiveAgent, Lists, Proj, Row, Sent } from './types'
 
 // The live board: a pane over unigent's registry, task results and running sessions. It reads the
 // owner's home and acts only through the plugin's own `unigent` command; approvals stay with
@@ -42,6 +42,12 @@ const draft = atom(
 
 const seen = atom({ plugin: 'unigent', key: 'seen' } as const, {} as Record<string, number>, {
   shape: 'seen-1',
+})
+/** which view the board's main area shows: projects (the default), agents, registry, ledger, queue, questions */
+const tab = atom({ plugin: 'unigent', key: 'tab' } as const, 'projects' as string, { shape: 'tab-1' })
+/** ledger and queue rows, as cells read from their files */
+const lists = atom({ plugin: 'unigent', key: 'lists' } as const, { ledger: [], queue: [] } as Lists, {
+  shape: 'lists-1',
 })
 /** "unigent" in two rows of half blocks */
 const BANNER = ['█ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀', '█▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █ ']
@@ -424,6 +430,26 @@ async function buildBoard($: any): Promise<Board> {
   return { projects: rows, queued, today: todayCount, at: hhmm(new Date().toISOString()), version }
 }
 
+/** The ledger's newest rows and the whole queue, as cells. The files hold counts and times only. */
+async function buildLists($: any): Promise<Lists> {
+  const out: Lists = { ledger: [], queue: [] }
+  if (!home) return out
+  const dated = async (file: string): Promise<string[][]> => {
+    try {
+      return (await $.fs.read(`${home}/${file}`))
+        .split('\n')
+        .filter((l: string) => l.startsWith('|'))
+        .map((l: string) => l.split('|').slice(1, -1).map((c: string) => c.trim()))
+        .filter((c: string[]) => /^\d{4}-\d{2}-\d{2}$/.test(c[0] ?? ''))
+    } catch {
+      return []
+    }
+  }
+  out.ledger = (await dated('ledger.md')).slice(-50).reverse()
+  out.queue = await dated('queue.md')
+  return out
+}
+
 async function findTranscript($: any, sessionId: string): Promise<string> {
   const hit = transcriptPath.get(sessionId)
   if (hit) return hit
@@ -571,6 +597,10 @@ async function refreshBoard($: any) {
   try {
     const b = await buildBoard($)
     await update($, board, () => b)
+  } catch {}
+  try {
+    const l = await buildLists($)
+    await update($, lists, () => l)
   } catch {}
 }
 
@@ -885,6 +915,8 @@ async function renderBoard($: any, e: any) {
   const live = await read($, agents)
   const drafts = await read($, draft)
   const seenAt = await read($, seen)
+  const lst = await read($, lists)
+  const curTab = (await read($, tab)) || 'projects'
   if (b.noHome) return <Text wrap="wrap">{NO_HOME}</Text>
   const isOpen = (n: string) => open.includes(n)
   const agentsOf = (project: string) => live.filter(a => a.project === project)
@@ -1122,6 +1154,80 @@ async function renderBoard($: any, e: any) {
   const needsTxt = groups.needs.length > 0 ? `  ▲ ${groups.needs.length}` : ''
   const showRest = isOpen('#idle')
 
+  // the other views: a capped list each, so the tab row below always stays in view
+  const LIST_MAX = 12
+  const room = (indent: number) => Math.max(10, cols - indent)
+  const listRows = (items: string[], empty: string) =>
+    items.length === 0 ? (
+      <Box marginLeft={2}>
+        <Text dimColor>{empty}</Text>
+      </Box>
+    ) : (
+      <Box flexDirection="column" marginLeft={2}>
+        {items.slice(0, LIST_MAX).map((t, i) => (
+          <Text key={`l-${i}`} wrap="truncate-end">
+            {clip(t, room(2))}
+          </Text>
+        ))}
+        {items.length > LIST_MAX && <Text dimColor>+{items.length - LIST_MAX} more</Text>}
+      </Box>
+    )
+  const otherView = (() => {
+    switch (curTab) {
+      case 'agents':
+        return listRows(
+          live.map(a => `${a.name}  ${a.level}  ${a.state === 'working' ? 'running' : a.state}  ${age(a.startedAt)}`),
+          'No task sessions running',
+        )
+      case 'registry':
+        return listRows(
+          b.projects.map(p => `${p.name}  ${p.status || '-'}  ${p.level || '-'}  ${p.task || ''}`),
+          'No projects registered',
+        )
+      case 'ledger':
+        return listRows(
+          lst.ledger.map(c => `${c[0] ?? ''} ${c[1] ?? ''}  ${c[3] ?? ''}  ${c[6] ?? ''}  ${c[7] ?? ''}`),
+          'The ledger has no entries yet',
+        )
+      case 'queue':
+        return listRows(
+          lst.queue.map(c => `${c[0] ?? ''}  ${c[1] ?? ''}  ${c[2] ?? ''}  ${c[3] ?? ''}  ${c[4] ?? ''}`),
+          'No queued work',
+        )
+      case 'questions':
+        return listRows(
+          groups.needs.map(p => `▲ ${p.name}: ${firstSentence(p.question || p.summary || p.task)}`),
+          'No questions waiting for you',
+        )
+      default:
+        return null
+    }
+  })()
+  // one key per view; the active view is in brackets and cyan
+  const TABS = [
+    { k: 'projects', long: 'Projects', short: 'Proj', key: 'p' },
+    { k: 'agents', long: 'Agents', short: 'Agents', key: 'a' },
+    { k: 'registry', long: 'Registry', short: 'Reg', key: 'g' },
+    { k: 'ledger', long: 'Ledger', short: 'Ledger', key: 'l' },
+    { k: 'queue', long: 'Queue', short: 'Queue', key: 'u' },
+    { k: 'questions', long: 'Questions', short: 'Qs', key: 'q' },
+  ]
+  const tabRow = (
+    <Box gap={1} marginTop={1}>
+      {TABS.map(t => {
+        const on = t.k === curTab
+        const label = narrow ? t.short : t.long
+        return (
+          <Button key={`tab-${t.k}`} plain hotkey={t.key} onPress={() => update($, tab, () => t.k)}>
+            <Text color={on ? 'cyan' : undefined} bold={on} dimColor={!on}>
+              {on ? `[${label}]` : label}
+            </Text>
+          </Button>
+        )
+      })}
+    </Box>
+  )
+
   return (
     <Box flexDirection="column">
       <Box flexDirection="column" marginLeft={1} marginTop={1} marginBottom={1}>
@@ -1148,12 +1254,12 @@ async function renderBoard($: any, e: any) {
         </Box>
       </Box>
 
-      {groups.needs.map(needsItem)}
-      {groups.running.map(p => row(p, 'running'))}
-      {groups.review.map(p => row(p, 'review'))}
-      {groups.needs.length + active === 0 && <Text dimColor>nothing needs you</Text>}
+      {curTab === 'projects' && groups.needs.map(needsItem)}
+      {curTab === 'projects' && groups.running.map(p => row(p, 'running'))}
+      {curTab === 'projects' && groups.review.map(p => row(p, 'review'))}
+      {curTab === 'projects' && groups.needs.length + active === 0 && <Text dimColor>nothing needs you</Text>}
 
-      {rest.length > 0 && (
+      {curTab === 'projects' && rest.length > 0 && (
         <Box flexDirection="column" marginTop={1}>
           <Button key="fold-idle" plain onPress={() => flag('#idle')}>
             <Text dimColor>
@@ -1180,6 +1286,8 @@ async function renderBoard($: any, e: any) {
           )}
         </Box>
       )}
+      {curTab !== 'projects' && <Box flexDirection="column" marginTop={1}>{otherView}</Box>}
+      {tabRow}
       </Box>
     </Box>
   )

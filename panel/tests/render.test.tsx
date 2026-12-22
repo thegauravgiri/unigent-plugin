@@ -16,6 +16,8 @@ const SHAPES: Record<string, string> = {
   openPanes: 'open-1',
   view: 'view-1',
   draft: 'draft-1',
+  tab: 'tab-1',
+  lists: 'lists-1',
 }
 
 // ---- a rough terminal renderer for the drawn tree ----------------------------
@@ -348,5 +350,85 @@ test('peek: you lines, older results and agent messages expand and fold', async 
     await ui.press({ key: open })
     expect(await text()).not.toContain(`${what} ends here.`)
   }
+  await ui.unmount()
+})
+
+// ---- the view tabs: one row at the bottom, switched by click or key ---------------------
+
+const ledgerRows = (n: number) =>
+  Array.from({ length: n }, (_, i) => [
+    '2026-12-22',
+    `16:${String(10 + (i % 50)).padStart(2, '0')}`,
+    `20261222-16${i}-sample-task`,
+    i % 2 ? 'shop-api' : 'docs-site',
+    'L1',
+    'sample-model',
+    'dispatched',
+    'ok',
+  ])
+
+// seeded keys are served from the test; the rest (such as the tab, once pressed) go to the engine's own state
+const mountTabs = (on: any, $: any, state: Record<string, unknown>, cols: number, bodyRows = 45) => {
+  on('state.get', ((_: any, e: any, next: any) =>
+    e.key in state ? { value: { value: { shape: SHAPES[e.key], value: state[e.key] }, version: 1 } } : next(e)) as any)
+  return $.ui.mount({
+    plugin: 'unigent',
+    component: 'Pane',
+    requestId: 'unigent-board',
+    surface: 'terminal',
+    props: { title: 'unigent', isFocused: true, bodyColumns: cols, placement: 'dock', scroll: { offset: 0, bodyRows }, view: {} },
+  } as any)
+}
+
+test('view tabs: the default is Projects; a click or the key switches the main area', async ($, on) => {
+  const state: Record<string, unknown> = {
+    board: withWaiting,
+    agents: agentsWaiting,
+    lists: { ledger: ledgerRows(3), queue: [] },
+  }
+  const ui = await mountTabs(on, $, state, 70)
+  let text = render(await ui.drawn(), 70, false).join('\n')
+  expect(text).toContain('[Projects]')
+  expect(text).toContain('shop-api')
+  expect(text).not.toContain('sample-task')
+
+  await ui.press({ key: 'tab-ledger' })
+  text = render(await ui.drawn(), 70, false).join('\n')
+  expect(text).toContain('[Ledger]')
+  expect(text).toContain('2026-12-22 16:11  shop-api  dispatched  ok')
+  expect(text).not.toContain('Time the test query again')
+  expect(text).toContain('Projects')
+
+  await ui.press({ key: 'tab-queue' })
+  text = render(await ui.drawn(), 70, false).join('\n')
+  expect(text).toContain('[Queue]')
+  expect(text).toContain('No queued work')
+
+  await ui.press({ key: 'tab-projects' })
+  text = render(await ui.drawn(), 70, false).join('\n')
+  expect(text).toContain('[Projects]')
+  expect(text).toContain('shop-api')
+  await ui.unmount()
+})
+
+test('view tabs: a long ledger in a narrow 44-column panel keeps the tab row in view and cuts lines', async ($, on) => {
+  const ui = await mountTabs(on, $, { board: FIX.board, agents: FIX.agents, lists: { ledger: ledgerRows(80), queue: [] } }, 44, 30)
+  await ui.press({ key: 'tab-ledger' })
+  const lines = render(await ui.drawn(), 44, false)
+  const text = lines.join('\n')
+  expect(text).toContain('[Ledger]')
+  expect(text).toContain('Proj')
+  expect(text).toContain('Qs')
+  expect(text).toContain('+68 more')
+  for (const l of lines) expect([...l].length).toBeLessThanOrEqual(44)
+  await ui.unmount()
+})
+
+test('view tabs: the other views say so in one line when they are empty', async ($, on) => {
+  const ui = await mountTabs(on, $, { board: { ...FIX.board, projects: [] }, agents: [], lists: { ledger: [], queue: [] } }, 70, 30)
+  await ui.press({ key: 'tab-queue' })
+  expect(render(await ui.drawn(), 70, false).join('\n')).toContain('No queued work')
+  await ui.press({ key: 'tab-questions' })
+  expect(render(await ui.drawn(), 70, false).join('\n')).toContain('No questions waiting for you')
   await ui.unmount()
 })

@@ -26,6 +26,9 @@ export type Board = {
   version?: string
 }
 
+/** Ledger and queue rows as cells (the file's columns, trimmed). Newest ledger row first. */
+export type Lists = { ledger: string[][]; queue: string[][] }
+
 /** A Claude session unigent dispatched, as `claude agents --json` lists it. */
 export type LiveAgent = {
   /** short id, e.g. 138ad7bf */
@@ -86,6 +89,9 @@ declare module 'claude-code' {
       draft: Shaped<Record<string, string>>
       /** when the owner last opened each project's chat, epoch ms (for unread dots) */
       seen: Shaped<Record<string, number>>
+      /** the board's main view: projects (default), agents, registry, ledger, queue or questions */
+      tab: Shaped<string>
+      lists: Shaped<Lists>
     }
   }
 }
