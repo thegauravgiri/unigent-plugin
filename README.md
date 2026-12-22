@@ -136,7 +136,7 @@ Docked beside the chat (a fullscreen terminal, 110 columns or more), the panel a
 
 The header is a block-letter `UNIGENT` title in rainbow colours (one line of plain letters in a narrow panel), with the running plugin version, how many projects wait for you (▲) and the time. Four tabs sit at the bottom and always stay in view: **Projects**, **Ledger** (the newest 50 rows), **Queue** and **Questions**. Each is a list with aligned columns; long text is cut with `…`, and a long list moves with the selection (`12-28 of 50` says where you are).
 
-Projects has one row per project, closed to start with. A row with open sessions is marked `▸` and says the task and who is on it (`redesign · 3 agents · 1 working`); a waiting one shows its question instead. Press Enter or `→`, or click, to list its agents: the `lead` task session, the helpers it started (`builder`, `designer`, `researcher`, `verifier` and so on) and any other Claude `session` open in the project's folder, each with its state (working, waiting, done, failed or idle) and age; working ones have a green `●`. `←`, or the same press again, closes it. A helper's state is read from the files Claude Code keeps beside its session, so one that is quiet for a long time can show as idle.
+Projects has one row per project, closed to start with. A row with open sessions is marked `▸` and says the task and who is on it (`redesign · 3 agents · 1 working`); a waiting one shows its question instead. Press Enter or `→`, or click, to list its agents: each task session under a short name of its task (`release 0.3.4`; finished ones dimmed), the helpers it started (`builder`, `designer`, `researcher`, `verifier` and so on) and any other Claude `session` open in the project's folder, each with its state (working, waiting, done, failed or idle) and age; working ones have a green `●`. `←`, or the same press again, closes it. A helper's state is read from the files Claude Code keeps beside its session, so one that is quiet for a long time can show as idle.
 
 What needs you comes first:
 
@@ -144,13 +144,15 @@ What needs you comes first:
 - **● running** rows show what the agent is doing; **✓ done** rows are results from the last 24 hours, bold until you have opened them.
 - Everything else follows, most recent first. The line above the tabs shows today's task count, how much is queued, and `cleanup`.
 
-Press Enter on an agent row, a project with no open session, or a row of another tab, or click it, to open its detail in place of the list; Esc goes back to the same row. The lead session opens the project's detail, which shows its question, summary, next step, branch and what the registry knows (last task, base, level, task id, session, path), then `chat`, `peek` and, while running, `pause` (press twice). To answer a question, press Enter to go to the answer field (or click an option's letter to fill it), type, then Enter; it goes through `unigent reply`. Text that does not fit opens with `more ▸`.
+Press Enter on an agent row, a project with no open session, or a row of another tab, or click it, to open its detail in place of the list; Esc goes back to the same row. The main task session's row opens the project's detail, which shows its question, summary, next step, branch and what the registry knows (last task, base, level, task id, session, path), then `chat`, `peek` and, while running, `pause` (press twice). To answer a question, press Enter to go to the answer field (or click an option's letter to fill it), type, then Enter; it goes through `unigent reply`. Text that does not fit opens with `more ▸`.
 
 - **chat** takes you to that agent's own session, so you talk to it directly. What happens depends on how the orchestrator runs:
   - **In a terminal:** the board asks first; `Open` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
   - **As a background session** (shown through the agent view): there is no terminal to hand over, so a banner tells you to press ← to open the agent list and pick the agent (its project name is copied); to come back press ← again and pick unigent.
   - If the handover fails, the same agent-list banner is shown (on Windows, for example). While Claude is busy replying, the `claude attach <id>` command is copied instead.
 - **peek** shows the conversation inside the panel: the last 10 events, with the task brief folded and a box to send a one-line message. Lines marked `▸` (your messages, older results, agent messages) open in place; `▾ less` folds them back.
+
+**Closing sessions.** An agent row's detail has `x: Close session`; the main task session's detail also has `f: Close finished sessions`. Both ask `Close <task>? y / n` first, and the second asks once for every session. Only unigent's own task sessions can be closed, never one that is working, waiting for input or paused (the detail says why), and "finished" means idle with a result of done or failed. Closing stops the session and keeps its conversation; worktrees and branches are left to `unigent cleanup`. From a terminal: `unigent close <project> [session] [--finished]` (no session: list them; it does not ask).
 
 Hotkeys (with the panel focused):
 
@@ -163,6 +165,7 @@ Hotkeys (with the panel focused):
 | `p` `l` `u` `q` | Projects, Ledger, Queue, Questions (the underlined letter) |
 | `o` | in a detail or peek: chat with that agent |
 | `v` | in a detail: peek at that agent |
+| `x`, `f` | in a detail: close this session, close the project's finished sessions (then `y` or `n`) |
 | `s` | in a detail: pause a running project (press twice) |
 | `c` | in a detail that needs a signed approval: copy the command |
 | `b` | back, the same as `Esc` |

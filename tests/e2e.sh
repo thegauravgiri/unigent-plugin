@@ -1013,6 +1013,44 @@ rm -f ~/uhome/approval; $U reg set app Status=idle Session=- >/dev/null
 check "live board: hooks.json loads the panel module" "grep -q '\"modules\": \[\"../panel/register.tsx\"\]' $P/hooks/hooks.json && test -f $P/panel/register.tsx"
 check "live board: no user paths in the panel" "! grep -rnE '/Users/|/home/[a-z]+/(Developer|uhome)' $P/panel --include=register.tsx --include=index.d.ts"
 
+# unigent close: stop finished task sessions by hand; nothing is ever removed
+C=$HOME/dev/closer
+mkdir -p $C && (cd $C && git init -q && echo "# closer" > CLAUDE.md && git add -A && git commit -qm init)
+$U onboard closer $C >/dev/null 2>&1
+CC=$(cd $C && cd "$(git rev-parse --git-common-dir)" && pwd -P)/unigent/tasks
+task() { mkdir -p "$CC/$1"; [ -z "$2" ] || echo "Status: $2" > "$CC/$1/result.md"; }
+T1=20260103-0001-one; T2=20260103-0002-two; T3=20260103-0003-three; T4=20260103-0004-four
+task $T1 done; task $T2 failed; task $T3 done; task $T4 "needs input"
+S1=$(sess dddd0001 blocked idle closer-$T1-L1 $C 21); S2=$(sess dddd0002 done "" closer-$T2-L1 $C)
+S3=$(sess dddd0003 working busy closer-$T3-L1 $C 23); S4=$(sess dddd0004 blocked idle closer-$T4-L1 $C 24)
+OWNS=$(sess dddd0005 done idle my-own-session $C 25)
+fresh() { rm -f ~/stub/stop.log ~/stub/rm.log; touch ~/stub/stop.log; }
+$U reg set closer Status=idle Session=dddd0003 "Task ID=$T3" Level=L1 >/dev/null
+agents "$S1" "$S2" "$S3" "$S4" "$OWNS"; fresh
+check "close: list says what may be closed and why not" "$U close closer > /tmp/cl; grep -q '^dddd0001.yes.yes' /tmp/cl && grep -q '^dddd0002.yes.yes' /tmp/cl && grep -q '^dddd0003.no.no.it is working' /tmp/cl && grep -q '^dddd0004.no.no.it is waiting for input' /tmp/cl && ! grep -q dddd0005 /tmp/cl"
+check "close: a working session is refused" "! $U close closer dddd0003 2>/tmp/cl && grep -q 'it is working' /tmp/cl && ! grep -q . ~/stub/stop.log"
+check "close: a waiting session is refused" "! $U close closer dddd0004 && ! grep -q . ~/stub/stop.log"
+check "close: an owner's session is refused" "! $U close closer dddd0005 && ! grep -q . ~/stub/stop.log"
+check "close: --finished closes only the two done, idle ones" "$U close closer --finished | grep -q 'closed 2 finished' && test \"\$(sort ~/stub/stop.log | tr '\n' ' ')\" = 'dddd0001 dddd0002 '"
+check "close: a ledger row for each close" "grep -q '| $T1 | closer | L1 | - | closed | dddd0001 |' ~/uhome/ledger.md && grep -q '| $T2 | closer | L1 | - | closed | dddd0002 |' ~/uhome/ledger.md"
+check "close: nothing is removed" "test ! -f ~/stub/rm.log"
+fresh; agents "$(sess dddd0003 done idle closer-$T3-L1 $C 23)"
+for s in paused needs-input working; do
+  $U reg set closer Status=$s >/dev/null
+  check "close: current session with registry $s is refused" "! $U close closer dddd0003 && ! $U close closer --finished | grep -q '^closed:' && ! grep -q . ~/stub/stop.log"
+done
+$U reg set closer Status=idle >/dev/null; agents "$(sess dddd0003 done waiting closer-$T3-L1 $C 23)"
+check "close: an open prompt is refused" "! $U close closer dddd0003 && ! grep -q . ~/stub/stop.log"
+# a finished session with uncommitted work: the session stops, the worktree and its file stay
+git -C $C worktree add -q -b feature/dirty $C/.claude/worktrees/dirty && echo wip > $C/.claude/worktrees/dirty/wip.txt
+T5=20260103-0005-dirty; task $T5 done; echo $C/.claude/worktrees/dirty > $CC/$T5/worktree.txt
+fresh; agents "$(sess dddd0006 done idle closer-$T5-L1 $C/.claude/worktrees/dirty 26)"
+check "close: uncommitted worktree survives, session stops" "$U close closer dddd0006 | grep -q '^closed:' && grep -qx dddd0006 ~/stub/stop.log && test -f $C/.claude/worktrees/dirty/wip.txt && git -C $C show-ref --verify --quiet refs/heads/feature/dirty && test ! -f ~/stub/rm.log"
+T6=20260103-0006-noresult; task $T6 ""; fresh; agents "$(sess dddd0007 done idle closer-$T6-L1 $C 27)"
+check "close: idle without a result: --finished keeps it, by name it closes" "$U close closer --finished | grep -q 'closed 0 finished' && ! $U close closer dddd0007 --finished && ! grep -q . ~/stub/stop.log && $U close closer dddd0007 | grep -q '^closed:'"
+check "close: unknown session and project are refused" "! $U close closer ffff9999 && ! $U close nosuch --finished"
+rm -f ~/stub/agents.json
+
 unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

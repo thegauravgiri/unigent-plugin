@@ -365,7 +365,7 @@ test('helpers and other sessions are read from disk and listed under their proje
   const lines = render(await ui.drawn(), 70)
   const at = lines.findIndex(l => l.includes('▾ shop-api'))
   expect(lines[at]).toContain('3 agents · 1 working')
-  expect(lines[at + 1]).toMatch(/lead +working/)
+  expect(lines[at + 1]).toMatch(/sample task +working/)
   expect(lines[at + 2]).toMatch(/builder +done +Build the sample page/)
   expect(lines[at + 3]).toMatch(/session +idle/)
   await ui.unmount()
