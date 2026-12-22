@@ -1391,16 +1391,23 @@ async function renderBoard($: any, e: any) {
     const dim = !selected && !!item.dim
     // gray on the selected row's gray would vanish
     const tint = (colour: string | undefined) => (selected && colour === 'gray' ? undefined : colour)
+    // an agent's row hangs off its project by a tree line; the name column gives up the room, so the
+    // other columns stay under the project's. A narrow panel starts the line further left.
+    const tree = item.parent ? `${W < 60 ? ' ' : '   '}${item.last ? '└─' : '├─'} ` : ' '
     return (
       <Box key={`r-${item.id}`} width={W} backgroundColor={bg}>
         <Button key={`row-${item.id}`} plain onPress={() => openRow($, curTab, item, index)}>
           <Text key="bar" color="cyan" backgroundColor={bg}>
             {selected ? '▌' : ' '}
           </Text>
-          <Text key="mark" color={tint(item.color)} backgroundColor={bg}>{` ${item.mark} `}</Text>
+          <Text key="tree" color={tint('gray')} backgroundColor={bg} dimColor>
+            {tree}
+          </Text>
+          <Text key="mark" color={tint(item.color)} backgroundColor={bg}>{`${item.mark} `}</Text>
           {columns.map((c, i) => {
             const cell = item.cells[c.key]
             const first = c.key === 'name' || c.key === 'project'
+            const width = i ? c.width : c.width - (tree.length - 1)
             return (
               <Text
                 key={c.key}
@@ -1409,7 +1416,7 @@ async function renderBoard($: any, e: any) {
                 bold={first && (selected || !!item.bold)}
                 dimColor={dim}
               >
-                {(i ? '  ' : '') + cellText(cell?.text ?? '', c, cell?.tail)}
+                {(i ? '  ' : '') + cellText(cell?.text ?? '', { ...c, width }, cell?.tail)}
               </Text>
             )
           })}

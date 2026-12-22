@@ -551,6 +551,12 @@ test('a press expands a project into its agents and a second press folds it', as
   expect(designer).toMatch(/✓ +designer +done/)
   expect(builder).toMatch(/● +builder +working/)
   expect(verifier).toMatch(/· +verifier +idle/)
+  // a tree under the project: ├─ for each child, └─ for the last, and the other columns stay put
+  for (const l of [lead, designer, builder]) expect(l).toMatch(/^ {4,}├─ [●✓·] /)
+  expect(verifier).toMatch(/^ {4,}└─ · /)
+  const head = lines[at]!
+  expect(lead!.indexOf('working')).toBe(head.indexOf('running'))
+  for (const l of [lead!, designer!, builder!, verifier!]) expect(cells(l)).toBe(cells(head))
   await ui.press({ key: 'row-shop-api' })
   const folded = (await drawn(ui, 70, 30)).join('\n')
   expect(folded).toContain('▸ shop-api')
@@ -606,7 +612,8 @@ test('an expanded group at 44 columns does not wrap or push the tab row off', as
   const lines = await drawn(ui, 44, 14)
   console.log(printFrame('projects expanded (44 cols)', 44, 14, lines))
   expect(lines.length).toBe(14)
-  expect(lines.join('\n')).toContain('builder')
+  expect(lines.join('\n')).toContain('├─ ● builder')
+  expect(lines.join('\n')).toContain('└─ · verifier')
   expect(lines.join('\n')).toContain('4 agents')
   expect(lastRow(lines)).toContain('Questions')
   await ui.unmount()

@@ -238,6 +238,8 @@ export type Item = {
   open?: boolean
   /** on an agent's row: the project row it sits under */
   parent?: string
+  /** on an agent's row: it closes its project's tree */
+  last?: boolean
   /** the agent row that stands for the project: its detail is the project's */
   main?: boolean
   helper?: Helper
@@ -340,7 +342,7 @@ function sessionsOf(agents: LiveAgent[], project: string): LiveAgent[] {
 
 /** The rows under an open project: one for each session and each helper. */
 function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | undefined): Item[] {
-  const row = (id: string, indent: string, role: string, st: ReturnType<typeof agentState>, doing: string, since: number): Item => ({
+  const row = (id: string, role: string, st: ReturnType<typeof agentState>, doing: string, since: number): Item => ({
     id: `${p.name}/${id}`,
     mark: st.mark,
     color: st.color,
@@ -349,26 +351,27 @@ function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | u
     project: p,
     kind: k,
     cells: {
-      name: { text: indent + role },
+      name: { text: role },
       state: { text: st.word, color: st.color },
       count: { text: '' },
       note: { text: flat(doing) },
       age: { text: age(since) },
     },
   })
-  return sessions.flatMap(a => {
+  const rows = sessions.flatMap(a => {
     const working = a.state === 'working'
     const doing = working ? activityWords(a.last) || 'working' : withoutState(firstSentence(prose(a.last)))
     const since = working ? a.turnAt || a.startedAt : a.lastAt || a.startedAt
     return [
-      { ...row(a.sessionId, '  ', a.role, agentState(a), doing, since), agent: a, main: a === main },
+      { ...row(a.sessionId, a.role, agentState(a), doing, since), agent: a, main: a === main },
       ...a.helpers.map(h => ({
-        ...row(`${a.sessionId}/${h.id}`, '   ', h.role, helperState(h), h.what, h.state === 'working' ? h.startedAt : h.lastAt),
+        ...row(`${a.sessionId}/${h.id}`, h.role, helperState(h), h.what, h.state === 'working' ? h.startedAt : h.lastAt),
         agent: a,
         helper: h,
       })),
     ]
   })
+  return rows.map((r, i) => ({ ...r, last: i === rows.length - 1 }))
 }
 
 /** `open` holds `proj:<name>` for every project whose agents show. */
