@@ -54,10 +54,34 @@ mark_finished() {
   case "$(reg get "$PROJECT" Status)" in working|needs-input) reg set "$PROJECT" Status=idle ;; esac
 }
 
+# A lead waiting on a subagent writes nothing to its own transcript, so it looks idle. Subagents write to
+# <session>/subagents/**/*.jsonl next to it: one written lately means work is going on. The window is longer than
+# the longest tool call (10 minutes), during which a transcript does not change either.
+SUB_MIN=${UNIGENT_WATCHDOG_SUBAGENT_MIN:-15}
+subagents_working() {
+  local full; full=$(full_session_id "$SID"); [ -n "$full" ] || return 1
+  [ -n "$(find "$HOME"/.claude/projects/*/"$full"/subagents -name '*.jsonl' -mmin -"$SUB_MIN" 2>/dev/null | head -1)" ]
+}
+# Before a stop: keep the result this turn wrote, or write an interim one (hook.py), so the work is not silent.
+stop_session() { # stop_session <why, for the ledger>
+  local note
+  note=$(pyx -I "$CODE/scripts/hooks/hook.py" interim "$PROJECT" "$SID" "$STARTED" "$1" 2>/dev/null || true)
+  claude stop "$SID" >/dev/null 2>&1 || true
+  ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" watchdog-stop "$1; ${note:-no result written}"
+}
+
+WAITED=0
 while :; do
   superseded && exit 0
   case "$(raw_state "$SID")" in
-    working) [ "$(date +%s)" -ge "$DEADLINE" ] && break; sleep "$INTERVAL" ;;
+    working)
+      if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+        subagents_working || break
+        if [ $WAITED = 0 ]; then
+          WAITED=1; ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" watchdog-wait "over ${MIN}m, not stopped: subagents still working"
+        fi
+      fi
+      sleep "$INTERVAL" ;;
     blocked) if finished_quietly; then mark_finished; exit 0; fi; sleep "$INTERVAL" ;;
     *) exit 0 ;;   # finished, stopped or gone
   esac
@@ -68,15 +92,13 @@ superseded && exit 0
 # 10 minutes it is idle, not over budget: stop it quietly (nothing is lost) without an alarm.
 FULL=$(full_session_id "$SID"); T=$(ls "$HOME"/.claude/projects/*/"$FULL".jsonl 2>/dev/null | head -1)
 if [ -n "$T" ] && [ "$(pyx -c 'import os,sys,time;print(int(time.time()-os.path.getmtime(sys.argv[1])))' "$T")" -gt 600 ]; then
-  claude stop "$SID" >/dev/null 2>&1 || true
-  ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" watchdog-stop "idle after its last turn"
+  stop_session "idle after its last turn (over ${MIN}m, transcript unchanged for 10m, no subagent working)"
   exit 0
 fi
 
 case "$(raw_state "$SID")" in
   working)
-    claude stop "$SID" >/dev/null 2>&1 || true
-    ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "$(reg get "$PROJECT" Level)" "-" watchdog-stop "over ${MIN}m"
+    stop_session "over ${MIN}m"
     if [ "$(reg get "$PROJECT" Session)" = "$SID" ]; then reg set "$PROJECT" Status=stopped; fi
     pyx -I "$CODE/scripts/notify.py" "unigent watchdog" "$PROJECT stopped after ${MIN} min budget"
     ;;

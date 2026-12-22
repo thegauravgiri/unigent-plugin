@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # status.sh — refresh the registry from `claude agents --json --all` and the task folders, then print it.
 # The orchestrator runs this instead of polling sessions or reading transcripts in its own context.
-# It also runs cleanup.sh --auto, so finished, merged work is tidied up without anyone asking.
+# It also starts housekeeping.sh (cleanup.sh --auto), so finished, merged work is tidied up without anyone asking.
+# Slow network work never holds it up: fetches and build lookups have time limits, and what was skipped is printed.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
@@ -34,7 +35,8 @@ for s in json.load(sys.stdin):
   if [ "$STATUS" = paused ] && [ "$NEW" != working ]; then NEW=paused; fi
   pyx -I "$CODE/scripts/hooks/hook.py" sync "$NAME"
   RESULT="$(task_home "$PATH_" "$TASK")/result.md"
-  if [ "$TASK" != "-" ] && [ -f "$RESULT" ] && [ "$NEW" != working ] && [ "$NEW" != paused ]; then
+  # An interim result the watchdog wrote is not the session's own: the status stays what it is (stopped).
+  if [ "$TASK" != "-" ] && [ -f "$RESULT" ] && ! interim_result "$RESULT" && [ "$NEW" != working ] && [ "$NEW" != paused ]; then
     RS=$(sed -n 's/^Status:[[:space:]]*//p' "$RESULT" | head -1 | tr '[:upper:]' '[:lower:]')
     case "$RS" in
       done*) NEW=idle ;;
@@ -49,7 +51,7 @@ for s in json.load(sys.stdin):
   if [ "$STATUS" = working ] && [ "$NEW" != working ]; then
     if autoresume_pending "$NAME"; then
       NEW=$STATUS
-    elif [ "$TASK" != "-" ] && { [ ! -f "$RESULT" ] || ! grep -qiE '^Status:[[:space:]]*(done|blocked|needs)' "$RESULT"; } \
+    elif [ "$TASK" != "-" ] && { [ ! -f "$RESULT" ] || interim_result "$RESULT" || ! grep -qiE '^Status:[[:space:]]*(done|blocked|needs)' "$RESULT"; } \
          && [ "$STATE" = done -o "$STATE" = failed ] && pyx -I "$CODE/scripts/autoresume.py" enabled && ! pyx -I "$CODE/scripts/autoresume.py" gaveup "$TASK"; then
       TR=$(ls "$HOME"/.claude/projects/*/"$(printf '%s' "$AGENTS" | pyx -I -c '
 import json, sys
@@ -69,11 +71,34 @@ for s in json.load(sys.stdin):
   fi
 done
 
-# Merged branches are noticed before cleanup deletes them: merged.txt, ledger row, after-merge hook.
-pyx -I "$CODE/scripts/livechg.py" scan 2>/dev/null || true
-# Housekeeping: merged leftovers go now; finished sessions after 24h idle (cleanup.sh --auto). Never unmerged work.
-CLEAN=$("$CODE/scripts/cleanup.sh" --auto 2>/dev/null || true)
-if [ -n "$CLEAN" ]; then printf '%s\n' "$CLEAN" | sed 's/^/cleanup: /'; fi
+# Housekeeping: merged branches are noticed (merged.txt, ledger row, after-merge hook), merged leftovers go, and
+# finished sessions after 24h idle (cleanup.sh --auto; never unmerged work). Cleanup fetches every project and the
+# hook is the owner's own, so both run detached: status waits briefly and otherwise says what is still running.
+HK="$UNIGENT/.unigent/housekeeping"; mkdir -p "$HK"
+WAIT=${UNIGENT_STATUS_WAIT:-5}
+start_job() { # start_job <job>: prints the pid of the running one, starting it if there is none
+  local pid; pid=$(cat "$HK/$1.pid" 2>/dev/null || true)
+  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+    nohup bash "$CODE/scripts/housekeeping.sh" "$1" >/dev/null 2>&1 &
+    pid=$!; echo "$pid" > "$HK/$1.pid"
+  fi
+  echo "$pid"
+}
+show_job() { # show_job <job> <pid> <what>: wait until the shared deadline, then print what it finished
+  local f
+  while kill -0 "$2" 2>/dev/null && [ "$(date +%s)" -lt "$END" ]; do sleep 0.2; done
+  for f in "$HK/$1".done.*; do
+    [ -f "$f" ] || continue
+    cat "$f"; rm -f "$f"
+  done
+  if kill -0 "$2" 2>/dev/null; then
+    echo "skipped: $3 still running after ${WAIT}s; it continues in the background and a later status shows what it did"
+  fi
+}
+MERGED=$(start_job merged); CLEANING=$(start_job cleanup)
+END=$(( $(date +%s) + WAIT ))
+show_job merged "$MERGED" "the merge check (and after-merge hook) is"
+show_job cleanup "$CLEANING" "cleanup is"
 pyx -I "$CODE/scripts/usage.py" 2>/dev/null || true
 echo "usage-mode: $(cat "$UNIGENT/usage-mode" 2>/dev/null || echo unset)   running: $(task_sessions | awk -F'\t' '$2 == "working"' | grep -c . || true)"
 tr -d '\r' < "$UNIGENT/registry.md" | sed -n '/^| Project |/,/^$/p' | awk -F'|' '{printf "%-14s %-12s %-9s %-6s %s\n", $2, $4, $5, $9, $6}'

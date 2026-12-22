@@ -84,6 +84,9 @@ unsafe() {
   done
 }
 
+# launching <repo> <task-id>: dispatch is still setting that task up (a marker younger than an hour).
+launching() { [ -n "$(find "$(task_home "$1" "$2")" -maxdepth 1 -name launching -mmin -60 2>/dev/null)" ]; }
+
 # sessions <project-path> <mode> <project-name>: "<id> <sessionId> <name>" for background sessions started in the project.
 #   mode finished: done/stopped/failed only; mode any: every listed session
 sessions() {
@@ -100,6 +103,20 @@ for s in json.load(sys.stdin):
         print(s["id"], s.get("sessionId", "-"), s.get("name", ""))' "$1" "$2" "$3"
 }
 
+# The fetches run side by side, each with a time limit: one unreachable remote must not hold up the rest. After a
+# timeout the merged check uses the last fetched copy, which can only keep more than needed.
+FETCH_LIMIT=${UNIGENT_FETCH_TIMEOUT:-10}
+FETCH_DIR=$(mktemp -d); trap 'rm -rf "$FETCH_DIR"' EXIT
+while IFS=$'\t' read -r NAME P _ _ _ _; do
+  [ -z "$ONLY" ] || [ "$ONLY" = "$NAME" ] || continue
+  git -C "$P" remote get-url origin >/dev/null 2>&1 || continue
+  BASE=$(base_branch "$NAME" "$P"); [ -n "$BASE" ] || continue
+  ( GIT_TERMINAL_PROMPT=0 pyx -I "$CODE/scripts/limit.py" "$FETCH_LIMIT" git -C "$P" fetch -q origin "$BASE" >/dev/null 2>&1
+    [ $? != 124 ] || echo "$NAME: skipped: fetch of origin/$BASE took over ${FETCH_LIMIT}s; merged work is judged by the last fetched copy" > "$FETCH_DIR/$NAME" ) &
+done < <(reg list)
+wait
+cat "$FETCH_DIR"/* 2>/dev/null || true
+
 # A merged branch is noticed (and the after-merge hook run) before step 3 deletes it.
 if [ $DRY = 0 ]; then pyx -I "$CODE/scripts/livechg.py" scan 2>/dev/null | sed 's/^/merged: /' || true; fi
 
@@ -110,7 +127,6 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
   if [ $IS_GIT = 1 ]; then
     BASE=$(base_branch "$NAME" "$P")
     if [ -n "$BASE" ]; then
-      git -C "$P" remote get-url origin >/dev/null 2>&1 && GIT_TERMINAL_PROMPT=0 git -C "$P" fetch -q origin "$BASE" >/dev/null 2>&1
       BASEREF=$(base_ref "$P" "$BASE")
       if [ -z "$BASEREF" ]; then BASEREF=HEAD; BASE=$(git -C "$P" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD); fi
     fi
@@ -155,6 +171,10 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
       recorded "$P" "$BR" || continue       # no task recorded this branch: not ours
       ours "$P" "$BR" "$MARK" || continue   # existed before onboarding: not ours
       if merged "$P" "$WT"; then
+        # A dispatch running meanwhile: its new worktree has no commits yet, so it looks merged. The marker is
+        # checked first and the sessions again after it, because dispatch removes it only after the launch.
+        launching "$P" "$(basename "$WT")" && continue
+        [ -z "$(sessions "$P" any "$NAME")" ] || continue
         if [ $DRY = 1 ]; then say "$NAME: would remove worktree $(basename "$WT") and branch $BR (merged into $BASEREF)"; continue; fi
         git -C "$P" worktree remove --force "$WT" && git -C "$P" branch -D "$BR" >/dev/null && say "$NAME: removed worktree $(basename "$WT") and branch $BR (merged into $BASEREF)"
       else

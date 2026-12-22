@@ -19,13 +19,15 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "hooks"))
 from paths import home  # noqa: E402
+import limit  # noqa: E402
 
 HOOK_TIMEOUT = 60
-CLI_TIMEOUT = 15
+CLI_TIMEOUT = float(os.environ.get("UNIGENT_BUILD_TIMEOUT") or 4)   # the lookups run side by side, so this is the total
 
 
 def git(path, *args):
@@ -144,7 +146,12 @@ def scan(root):
                 continue
             sha = merge_commit(path, tip, ref)
             # marker first, so a failing hook cannot make the hook run again on every status
-            write(os.path.join(task, "merged.txt"), f"{sha} {datetime.date.today()} {ref}")
+            # Created exclusively: status and cleanup may scan at the same time, and only one may run the hook.
+            try:
+                with open(os.path.join(task, "merged.txt"), "x", encoding="utf-8", newline="\n") as f:
+                    f.write(f"{sha} {datetime.date.today()} {ref}\n")
+            except FileExistsError:
+                continue
             ledger(root, tid, name, "merged", sha[:8])
             res = run_hook(root, path, tid, name, branch, task)
             if res is not None:
@@ -188,12 +195,14 @@ def host_kind(path):
 
 
 def cli(path, args):
+    """(stdout or None, timed out)."""
     try:
-        r = subprocess.run(args, cwd=path, capture_output=True, text=True, timeout=CLI_TIMEOUT,
-                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1"))
-        return r.stdout if r.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+        code, out = limit.run(args, CLI_TIMEOUT, cwd=path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True,
+                              env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1"))
+    except OSError:
+        return None, False
+    return (out if code == 0 else None), code is None
 
 
 def build_for(path, sha):
@@ -203,14 +212,16 @@ def build_for(path, sha):
             "gitlab": ["glab", "api", f"projects/:fullpath/pipelines?sha={sha}"]}
     if kind not in cmds:
         return "unknown (no build status for this host)"
-    out = cli(path, cmds[kind])
+    out, slow = cli(path, cmds[kind])
+    if slow:
+        return f"skipped ({cmds[kind][0]} took over {CLI_TIMEOUT:g}s)"
     if out is None:
         return f"unknown ({cmds[kind][0]} not available or not signed in)"
     return build_state(kind, out, sha)
 
 
 def listing(root):
-    n = 0
+    found = []
     for name, path, _ in projects(root):
         td = tasks_dir(path)
         if not td or not os.path.isdir(td):
@@ -220,10 +231,14 @@ def listing(root):
             m = read1(os.path.join(task, "merged.txt")).split()
             if not m or os.path.exists(os.path.join(task, "confirmed.txt")) or not is_live(task):
                 continue
-            if n == 0:
-                print("live changes: merged, not confirmed (check the app as handoff.md says, then `unigent confirm <task>`)")
-            n += 1
-            print(f"  {name} {tid} merged {m[1] if len(m) > 1 else '?'} {m[0][:8]}  build: {build_for(path, m[0])}  how to check: {task}/handoff.md")
+            found.append((name, path, tid, task, m))
+    if not found:
+        return
+    with ThreadPoolExecutor(max_workers=min(len(found), 16)) as pool:
+        builds = list(pool.map(lambda f: build_for(f[1], f[4][0]), found))
+    print("live changes: merged, not confirmed (check the app as handoff.md says, then `unigent confirm <task>`)")
+    for (name, _, tid, task, m), build in zip(found, builds):
+        print(f"  {name} {tid} merged {m[1] if len(m) > 1 else '?'} {m[0][:8]}  build: {build}  how to check: {task}/handoff.md")
 
 
 def confirm(root, ident, note):

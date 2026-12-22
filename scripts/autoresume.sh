@@ -42,7 +42,7 @@ due() {
   case "$(state_of "$SID")" in working|blocked) echo "session is working"; return 1 ;; esac
   pyx -I "$CODE/scripts/hooks/hook.py" sync "$PROJECT" 2>/dev/null || true
   local h; h=$(pyx -I "$CODE/scripts/hooks/hook.py" home "$PROJECT" 2>/dev/null || true)
-  if [ -f "$h/result.md" ] && sed -n 's/^Status:[[:space:]]*//p' "$h/result.md" | head -1 | grep -qiE '^(done|blocked|needs)'; then echo "result written"; return 1; fi
+  if [ -f "$h/result.md" ] && ! interim_result "$h/result.md" && sed -n 's/^Status:[[:space:]]*//p' "$h/result.md" | head -1 | grep -qiE '^(done|blocked|needs)'; then echo "result written"; return 1; fi
   return 0
 }
 # The budget (wall clock since the task or its last follow-up started) and the usage mode end retries for good.
