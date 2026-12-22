@@ -295,7 +295,7 @@ test('pause asks twice, and the signed approval copy shows only when asked for',
 
 test('opening a finished project marks it read', async ($, on) => {
   const ui = await mount($, on, { board: FULL.board, agents: FULL.agents, lists: FULL.lists }, 70, 30)
-  const bold = async () => JSON.stringify((await ui.find({ key: 'row-notes-cli' }))!).includes('"bold":true,"dimColor":false},"children":["  notes-cli')
+  const bold = async () => JSON.stringify((await ui.find({ key: 'row-notes-cli' }))!).includes('"bold":true,"dimColor":false},"children":["notes-cli')
   expect(await bold()).toBe(true)
   await ui.press({ key: 'row-notes-cli' })
   await ui.press({ key: 'back-list' })

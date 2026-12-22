@@ -1,6 +1,8 @@
 // Where the panel finds the home and the binary, and what it does without a home. All paths are invented.
 import { expect, mock, test } from 'claude-code/testing'
 
+import { render } from './draw'
+
 const PANE_PROPS = {
   title: 'unigent',
   isFocused: true,
@@ -94,6 +96,7 @@ test('home from ~/.config/unigent/home, binary from the plugin', async ($, on) =
   expect(said.text).toBe('unigent board opened.')
   const ui = await mount($, 'terminal')
   expect(JSON.stringify(await ui.drawn())).toContain('Count all rows')
+  await ui.press({ key: 'row-shop-api' })
   await ui.input({ key: 'ans-shop-api', text: 'A' })
   const reply = ran.find(r => r.argv.includes('reply'))!
   expect(reply.argv[0]).toBe('bash')
@@ -252,7 +255,7 @@ test('claude attach refused otherwise: nothing thrown, the switch banner says ho
   await ui.unmount()
 })
 
-test('only one row is expanded at a time', async ($, on) => {
+test('one detail shows at a time, in place of the list', async ($, on) => {
   const row = (name: string) => `| ${name} | /work/${name} | idle | - | search | - | 20260101-0900-sample-task | L1 |\n`
   machine(on, {
     '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
@@ -265,9 +268,10 @@ test('only one row is expanded at a time', async ($, on) => {
   })
   await $.command.run({ command: 'unigent', args: '' } as any)
   const ui = await mount($, 'terminal')
-  await ui.press({ key: 'fold-idle' })
   await ui.press({ key: 'row-shop-api' })
   expect(await drawnText(ui)).toContain('Sample shop summary.')
+  expect(await ui.find({ key: 'row-docs-site' })).toBeUndefined()
+  await ui.press({ key: 'back-list' })
   await ui.press({ key: 'row-docs-site' })
   expect(await drawnText(ui)).toContain('Sample docs summary.')
   expect(await drawnText(ui)).not.toContain('Sample shop summary.')
@@ -281,8 +285,31 @@ test('the header is the block-letter title with the running plugin version', asy
   })
   await $.command.run({ command: 'unigent', args: '' } as any)
   const ui = await mount($, 'terminal')
-  const drawn = await drawnText(ui)
+  const drawn = render(await ui.drawn(), 70).join('\n')
   expect(drawn).toContain('█ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀')
   expect(drawn).toContain('v9.8.7')
+  await ui.unmount()
+})
+
+// dispatch.sh writes a queue row's date and time in one cell, the ledger's in two
+test('real queue.md and ledger.md rows show in their tabs', async ($, on) => {
+  machine(on, {
+    '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
+    '/home/sample/uhome/registry.md': '| Project | Path |\n|---|---|\n',
+    '/home/sample/uhome/queue.md':
+      '# Queue\n\n| Date | Project | Level | Brief | Reason |\n| --- | --- | --- | --- | --- |\n' +
+      '| 2026-01-02 09:12 | docs-site | L1 | briefs/links.md | daily cap |\n',
+    '/home/sample/uhome/ledger.md':
+      '# Ledger\n\n| Date | Time | Task ID | Project | Level | Model | Event | Outcome |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n' +
+      '| 2026-01-02 | 09:10 | 20260102-0910-links | docs-site | L1 | sample-model | refused | daily cap |\n',
+  })
+  await $.command.run({ command: 'unigent', args: '' } as any)
+  const ui = await mount($, 'terminal')
+  const rows = async () => render(await ui.drawn(), 70).filter(l => l.includes('docs-site'))
+  await ui.press({ key: 'tab-queue' })
+  expect(await rows()).toHaveLength(1)
+  expect((await rows())[0]).toMatch(/01-02 09:12 +docs-site +L1 +daily cap/)
+  await ui.press({ key: 'tab-ledger' })
+  expect((await rows())[0]).toMatch(/✕ 01-02 09:10 +docs-site +refused +daily cap/)
   await ui.unmount()
 })

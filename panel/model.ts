@@ -135,11 +135,16 @@ export function lookOf(p: Proj, k: Kind) {
   return LOOK[k]
 }
 
-/** Pad or clip to exactly n columns. */
+/** Cut to n cells, mid-word if need be: in a column a word's first half says more than a gap. */
+export function cutCell(s: string, n: number): string {
+  const c = [...s]
+  return c.length <= n ? s : c.slice(0, Math.max(0, n - 1)).join('').replace(/[\s.,;:–-]+$/, '') + '…'
+}
+
+/** Pad or cut to exactly n columns. */
 export function fit(s: string, n: number): string {
   if (n <= 0) return ''
-  const c = [...s]
-  if (c.length > n) s = clip(s, n)
+  s = cutCell(s, n)
   return s + ' '.repeat(Math.max(0, n - [...s].length))
 }
 
@@ -171,7 +176,6 @@ export function dropTables(s: string): string {
 export function prose(s: string): string {
   return basenames(flat(dropTables(s))).replace(/\s*\[(?:\s*--?[\w=-]+\s*)+\]/g, '')
 }
-
 
 // ---- the six views -----------------------------------------------------------------
 
@@ -238,6 +242,9 @@ export function questionOf(p: Proj): string {
   return p.question || (p.status === 'failed' ? `failed: ${firstSentence(p.summary || p.task)}` : p.summary)
 }
 
+/** The state column says "failed" or "done" already, so a note beside it does not repeat the word. */
+const withoutState = (s: string) => s.replace(/^(failed|done|needs input):\s*/i, '')
+
 /** The word and look of a project's row. */
 export function stateOf(p: Proj, k: Kind): { word: string; mark: string; color?: string } {
   const look = lookOf(p, k)
@@ -287,6 +294,15 @@ function localDay(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+/** A ledger or queue file's rows as cells. The ledger keeps date and time in two cells, the queue in one. */
+export function datedRows(text: string): string[][] {
+  return text
+    .split('\n')
+    .filter(l => l.startsWith('|'))
+    .map(l => l.split('|').slice(1, -1).map(c => c.trim()))
+    .filter(c => /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(c[0] ?? ''))
+}
+
 /** Ids for file rows that can repeat. Counted from the oldest, so new rows on top change none. */
 function rowIds(newestFirst: string[][]): string[] {
   const count = new Map<string, number>()
@@ -313,7 +329,7 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>): 
   if (tab === 'agents') {
     return agents.map(a => {
       const st = agentState(a)
-      const doing = a.state === 'working' ? activityWords(a.last) || 'working' : firstSentence(prose(a.last))
+      const doing = a.state === 'working' ? activityWords(a.last) || 'working' : withoutState(firstSentence(prose(a.last)))
       const since = a.state === 'working' ? a.turnAt || a.startedAt : a.lastAt || a.startedAt
       return {
         id: a.name,
@@ -398,7 +414,7 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>): 
         kind: 'needs' as Kind,
         cells: {
           project: { text: p.name },
-          question: { text: firstSentence(prose(questionOf(p))) },
+          question: { text: withoutState(firstSentence(prose(questionOf(p)))) },
           age: { text: age(p.resultAt || taskStart(p.taskId)) },
         },
       }
@@ -412,7 +428,7 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>): 
       const doing = ag?.state === 'working' ? activityWords(ag.last) : ''
       const note =
         k === 'needs'
-          ? firstSentence(prose(questionOf(p)))
+          ? withoutState(firstSentence(prose(questionOf(p))))
           : k === 'running'
             ? doing && !/^(done|needs input|failed)\b/i.test(doing)
               ? doing
@@ -510,7 +526,7 @@ export function columnsOf(tab: string, W: number): Col[] {
       )
   }
   // very narrow: the glyph says the state, its word goes
-  if (W < 34) cols = cols.filter(c => !['state', 'status', 'event'].includes(c.key))
+  if (W < 34) cols = cols.filter(c => !['state', 'status', 'event'].includes(c.key) && !(tab === 'questions' && c.key === 'age'))
   const taken = PREFIX + cols.reduce((n, c) => n + c.width, 0) + 2 * (cols.length - 1)
   return cols.map(c => (c.width ? c : { ...c, width: Math.max(4, W - taken) }))
 }

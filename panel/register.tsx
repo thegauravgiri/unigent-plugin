@@ -11,6 +11,8 @@ import {
   block,
   clip,
   columnsOf,
+  cutCell,
+  datedRows,
   detailOf,
   firstSentence,
   fit,
@@ -135,6 +137,7 @@ const NAME_RE = /^(.+?)-(\d{8}-\d{4}-.+)-(L[0-3])$/
 
 // ---- text helpers ------------------------------------------------------------------
 
+/** Plain words for the errors a send can hit; raw text stays available. */
 function friendly(why: string): string {
   if (/ENOENT|No such file|not found/i.test(why) && /unigent/i.test(why)) return "not sent: the panel can't run unigent"
   if (/no session|not running|gone|no one by that name|nobody/i.test(why))
@@ -375,11 +378,7 @@ async function buildLists($: any): Promise<Lists> {
   if (!home) return out
   const dated = async (file: string): Promise<string[][]> => {
     try {
-      return (await $.fs.read(`${home}/${file}`))
-        .split('\n')
-        .filter((l: string) => l.startsWith('|'))
-        .map((l: string) => l.split('|').slice(1, -1).map((c: string) => c.trim()))
-        .filter((c: string[]) => /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(c[0] ?? ''))
+      return datedRows(String(await $.fs.read(`${home}/${file}`)))
     } catch {
       return []
     }
@@ -1230,7 +1229,7 @@ async function renderBoard($: any, e: any) {
 
   const cellText = (text: string, c: Col) => {
     if (!c.right) return fit(text, c.width)
-    return fitLeft(clip(text, c.width), c.width)
+    return fitLeft(cutCell(text, c.width), c.width)
   }
   const row = (item: Item, index: number) => {
     const selected = index === chosen
@@ -1272,7 +1271,7 @@ async function renderBoard($: any, e: any) {
     const wide = W >= 60
     const tail = position ? ` ${position}` : ''
     if (curTab !== 'projects') {
-      const end = position ? ' ──' : ''
+      const end = wide && position ? ' ──' : ''
       return (
         <Box>
           {dashes(W - tail.length - end.length)}
