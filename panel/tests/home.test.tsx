@@ -14,6 +14,9 @@ const PANE_PROPS = {
 const mount = ($: any, surface: string) =>
   $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface, props: PANE_PROPS })
 
+/** the dock width each `ui.open` asked for */
+const widths: unknown[] = []
+
 function machine(
   on: any,
   files: Record<string, string>,
@@ -52,6 +55,7 @@ function machine(
   })
   on('ui.open', (_: any, e: any) => {
     opened.push(e.id)
+    widths.push(e.columns)
     return { value: { isPlaced: true } }
   })
   if (!agentsOn.attach) on('ui.toast', () => ({ value: undefined }))
@@ -312,4 +316,11 @@ test('real queue.md and ledger.md rows show in their tabs', async ($, on) => {
   await ui.press({ key: 'tab-ledger' })
   expect((await rows())[0]).toMatch(/✕ 01-02 09:10 +docs-site +refused +daily cap/)
   await ui.unmount()
+})
+
+test('every open of the panel asks for the wide dock', async ($, on) => {
+  machine(on, {})
+  widths.length = 0
+  await $.command.run({ command: 'unigent', args: '' } as any)
+  expect(widths).toEqual([100])
 })

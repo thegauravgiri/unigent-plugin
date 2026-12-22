@@ -132,6 +132,8 @@ A panel beside the chat that shows what every project is doing. It comes with th
 - In any other session, including an agent session, it only offers `/unigent` and `/agent <project>` (one project's running agent), and reads nothing until you use one.
 - Without a home folder it says `unigent home not set up: run /unigent:setup`.
 
+Docked beside the chat (a fullscreen terminal, 110 columns or more), the panel asks for 100 columns. Claude Code gives a panel at most 45% of the terminal, so a wider terminal is what makes it wider. A width you dragged it to is kept and wins over the request.
+
 The header is a block-letter `UNIGENT` title in rainbow colours (one line of plain letters in a narrow panel), with the running plugin version, how many projects wait for you (▲) and the time. Six tabs sit at the bottom and always stay in view: **Projects**, **Agents**, **Registry**, **Ledger** (the newest 50 rows), **Queue** and **Questions**. Each is a list with aligned columns; long text is cut with `…`, and a long list moves with the selection (`12-28 of 50` says where you are).
 
 In Projects, what needs you comes first:

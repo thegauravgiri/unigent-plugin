@@ -38,6 +38,9 @@ import type { Board, LiveAgent, Lists, Nav, Proj, Row, Sent } from './types'
 // ---- constants & state ---------------------------------------------------------
 
 const PANE = 'unigent-board'
+// the dock width asked for, in body columns; the host caps it at 45% of the terminal, and a width the
+// owner dragged wins. Every open sets it anew, so every open passes it.
+const PANE_COLUMNS = 100
 const AGENT_PREFIX = 'ag-'
 const NO_HOME = 'unigent home not set up: run /unigent:setup'
 
@@ -606,14 +609,14 @@ async function openAgent($: any, a: LiveAgent) {
   lastSeen.delete(a.name)
   await update($, seen, m => ({ ...m, [a.project]: Date.now() }))
   await update($, view, () => a.name)
-  await $.ui.open({ id: PANE, title: `unigent · ${a.project}`, focus: true })
+  await $.ui.open({ id: PANE, columns: PANE_COLUMNS, title: `unigent · ${a.project}`, focus: true })
   void refreshStreams($)
 }
 
 export async function backToBoard($: any) {
   ring = ''
   await update($, view, () => '')
-  await $.ui.open({ id: PANE, title: 'unigent', focus: true })
+  await $.ui.open({ id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true })
 }
 
 // ---- talking to agents ------------------------------------------------------------------
@@ -880,7 +883,7 @@ async function takeKey($: any, e: any): Promise<boolean> {
     if (key !== 'escape') return false
     ring = ''
     await update($, view, () => '')
-    void Promise.resolve($.ui.open({ id: PANE, title: 'unigent', focus: true })).catch(() => {})
+    void Promise.resolve($.ui.open({ id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true })).catch(() => {})
     return true
   }
   const s = await snapshot($)
@@ -1738,7 +1741,7 @@ export const register: Register = on => {
     // only offers /unigent and /agent and starts polling when the owner opens it there
     if (await isOrchestrator($)) {
       await startPolling($)
-      void $.ui.open({ id: PANE, title: 'unigent' })
+      void $.ui.open({ id: PANE, columns: PANE_COLUMNS, title: 'unigent' })
     }
     return next(e)
   })
@@ -1748,7 +1751,7 @@ export const register: Register = on => {
     await update($, view, () => '')
     await refreshBoard($)
     void refreshAgents($)
-    await $.ui.open({ id: PANE, title: 'unigent', focus: true })
+    await $.ui.open({ id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true })
     return { text: home ? 'unigent board opened.' : NO_HOME }
   })
 
