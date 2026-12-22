@@ -1,6 +1,6 @@
 // The panel's pure half: text helpers, the rows of each view and the column and height arithmetic.
 // Nothing here touches the engine, so the drawing and the key hooks can share one answer.
-import type { Board, LiveAgent, Lists, Proj } from './types'
+import type { Board, Helper, LiveAgent, Lists, Proj } from './types'
 
 export const REVIEW_WINDOW_MS = 24 * 3600 * 1000
 
@@ -178,24 +178,23 @@ export function prose(s: string): string {
   return basenames(flat(dropTables(s))).replace(/\s*\[(?:\s*--?[\w=-]+\s*)+\]/g, '')
 }
 
-// ---- the six views -----------------------------------------------------------------
+// ---- the four views -----------------------------------------------------------------
 
-export type TabId = 'projects' | 'agents' | 'registry' | 'ledger' | 'queue' | 'questions'
+export type TabId = 'projects' | 'ledger' | 'queue' | 'questions'
 
-/** `tiny` is for panels too narrow for `short`. Every label holds its key's letter, to underline it. */
-export const TABS: { k: TabId; key: string; long: string; short: string; tiny: string; empty: string }[] = [
-  { k: 'projects', key: 'p', long: 'Projects', short: 'Proj', tiny: 'Pr', empty: 'No projects registered yet.' },
-  { k: 'agents', key: 'a', long: 'Agents', short: 'Agents', tiny: 'Ag', empty: 'No task sessions running.' },
-  { k: 'registry', key: 'g', long: 'Registry', short: 'Reg', tiny: 'Rg', empty: 'The registry is empty.' },
-  { k: 'ledger', key: 'l', long: 'Ledger', short: 'Ledger', tiny: 'Le', empty: 'Nothing in the ledger yet.' },
-  { k: 'queue', key: 'u', long: 'Queue', short: 'Queue', tiny: 'Qu', empty: 'Nothing is queued.' },
-  { k: 'questions', key: 'q', long: 'Questions', short: 'Qs', tiny: 'Qs', empty: 'No questions waiting for you.' },
+/** Every label holds its key's letter, to underline it. */
+export const TABS: { k: TabId; key: string; long: string; short: string; empty: string }[] = [
+  { k: 'projects', key: 'p', long: 'Projects', short: 'Proj', empty: 'No projects registered yet.' },
+  { k: 'ledger', key: 'l', long: 'Ledger', short: 'Ledger', empty: 'Nothing in the ledger yet.' },
+  { k: 'queue', key: 'u', long: 'Queue', short: 'Queue', empty: 'Nothing is queued.' },
+  { k: 'questions', key: 'q', long: 'Questions', short: 'Qs', empty: 'No questions waiting for you.' },
 ]
 
 export type Data = { board: Board; agents: LiveAgent[]; lists: Lists }
 
+/** The task session that speaks for a project; other open sessions never change its state. */
 export function mainAgent(agents: LiveAgent[], project: string): LiveAgent | undefined {
-  const list = agents.filter(a => a.project === project)
+  const list = agents.filter(a => a.project === project && a.role === 'lead')
   return list.find(a => a.state === 'working') ?? list.find(a => a.isCurrent) ?? list[0]
 }
 
@@ -225,7 +224,8 @@ export function grouped(data: Data): Record<Kind, Proj[]> {
   return groups
 }
 
-export type Cell = { text: string; color?: string }
+/** `tail` is never cut: the text before it gives way. */
+export type Cell = { text: string; color?: string; tail?: string }
 export type Item = {
   id: string
   mark: string
@@ -233,6 +233,14 @@ export type Item = {
   dim?: boolean
   bold?: boolean
   cells: Record<string, Cell>
+  /** on a project's row: it has agents, and whether they show */
+  expandable?: boolean
+  open?: boolean
+  /** on an agent's row: the project row it sits under */
+  parent?: string
+  /** the agent row that stands for the project: its detail is the project's */
+  main?: boolean
+  helper?: Helper
   project?: Proj
   agent?: LiveAgent
   row?: string[]
@@ -260,21 +268,17 @@ export function stateOf(p: Proj, k: Kind): { word: string; mark: string; color?:
 }
 
 export function agentState(a: LiveAgent): { word: string; mark: string; color?: string } {
-  if (a.state === 'working') return { word: 'running', ...LOOK.running }
+  if (a.state === 'working') return { word: 'working', ...LOOK.running }
   if (isWaiting(a)) return { word: 'waiting', ...LOOK.needs }
   if (a.resultStatus.startsWith('done')) return { word: 'done', ...LOOK.review }
   if (a.resultStatus.startsWith('fail')) return { word: 'failed', ...LOOK.failed }
   return { word: 'idle', ...LOOK.idle }
 }
 
-const REGISTRY_LOOK: Record<string, { mark: string; color?: string }> = {
-  working: LOOK.running,
-  'needs-input': LOOK.needs,
-  done: LOOK.review,
-  failed: LOOK.failed,
-  stopped: LOOK.stopped,
-  paused: LOOK.paused,
-  dormant: LOOK.other,
+export function helperState(h: Helper): { word: string; mark: string; color?: string } {
+  if (h.state === 'working') return { word: 'working', ...LOOK.running }
+  if (h.state === 'done') return { word: 'done', ...LOOK.review }
+  return { word: 'idle', ...LOOK.idle }
 }
 
 const MOVED = ['dispatched', 'reused', 'replied', 'followup', 'followup-ready', 'auto-resume']
@@ -325,46 +329,51 @@ function whenCells(day: string, time: string): Record<string, Cell> {
   }
 }
 
-export function itemsOf(tab: string, data: Data, seen: Record<string, number>): Item[] {
-  const { board, agents, lists } = data
-  if (tab === 'agents') {
-    return agents.map(a => {
-      const st = agentState(a)
-      const doing = a.state === 'working' ? activityWords(a.last) || 'working' : withoutState(firstSentence(prose(a.last)))
-      const since = a.state === 'working' ? a.turnAt || a.startedAt : a.lastAt || a.startedAt
-      return {
-        id: a.name,
-        mark: st.mark,
-        color: st.color,
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+
+/** A project's sessions, the one that speaks for it first; each is followed by its helpers. */
+function sessionsOf(agents: LiveAgent[], project: string): LiveAgent[] {
+  const main = mainAgent(agents, project)
+  const rank = (a: LiveAgent) => (a === main ? 0 : a.role === 'lead' ? 1 : 2)
+  return agents.filter(a => a.project === project).sort((a, b) => rank(a) - rank(b))
+}
+
+/** The rows under an open project: one for each session and each helper. */
+function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | undefined): Item[] {
+  const row = (id: string, indent: string, role: string, st: ReturnType<typeof agentState>, doing: string, since: number): Item => ({
+    id: `${p.name}/${id}`,
+    mark: st.mark,
+    color: st.color,
+    bold: st.word === 'working',
+    parent: p.name,
+    project: p,
+    kind: k,
+    cells: {
+      name: { text: indent + role },
+      state: { text: st.word, color: st.color },
+      count: { text: '' },
+      note: { text: flat(doing) },
+      age: { text: age(since) },
+    },
+  })
+  return sessions.flatMap(a => {
+    const working = a.state === 'working'
+    const doing = working ? activityWords(a.last) || 'working' : withoutState(firstSentence(prose(a.last)))
+    const since = working ? a.turnAt || a.startedAt : a.lastAt || a.startedAt
+    return [
+      { ...row(a.sessionId, '  ', a.role, agentState(a), doing, since), agent: a, main: a === main },
+      ...a.helpers.map(h => ({
+        ...row(`${a.sessionId}/${h.id}`, '   ', h.role, helperState(h), h.what, h.state === 'working' ? h.startedAt : h.lastAt),
         agent: a,
-        cells: {
-          project: { text: a.project },
-          state: { text: st.word, color: st.color },
-          lv: { text: a.level },
-          doing: { text: flat(doing) },
-          age: { text: age(since) },
-        },
-      }
-    })
-  }
-  if (tab === 'registry') {
-    return board.projects.map(p => {
-      const look = REGISTRY_LOOK[p.status] ?? LOOK.idle
-      return {
-        id: p.name,
-        mark: look.mark,
-        color: look.color,
-        dim: ['idle', 'stopped', 'dormant'].includes(p.status),
-        project: p,
-        cells: {
-          project: { text: p.name },
-          status: { text: p.status || '-', color: look.color },
-          lv: { text: p.level === '-' ? '' : p.level },
-          last: { text: p.task === '-' ? '' : flat(p.task) },
-        },
-      }
-    })
-  }
+        helper: h,
+      })),
+    ]
+  })
+}
+
+/** `open` holds `proj:<name>` for every project whose agents show. */
+export function itemsOf(tab: string, data: Data, seen: Record<string, number>, open: string[] = []): Item[] {
+  const { agents, lists } = data
   if (tab === 'ledger') {
     const ids = rowIds(lists.ledger)
     return lists.ledger.map((c, i) => {
@@ -422,37 +431,44 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>): 
     })
   }
   return (['needs', 'running', 'review', 'idle', 'other'] as Kind[]).flatMap(k =>
-    g[k].map(p => {
+    g[k].flatMap(p => {
       const ag = mainAgent(agents, p.name)
       const st = stateOf(p, k)
+      const sessions = sessionsOf(agents, p.name)
+      const count = sessions.reduce((n, a) => n + 1 + a.helpers.length, 0)
+      const working = sessions.reduce(
+        (n, a) => n + (a.state === 'working' ? 1 : 0) + a.helpers.filter(h => h.state === 'working').length,
+        0,
+      )
       const turnAt = ag?.turnAt || ag?.startedAt || taskStart(p.taskId)
-      const doing = ag?.state === 'working' ? activityWords(ag.last) : ''
-      const note =
-        k === 'needs'
-          ? withoutState(firstSentence(prose(questionOf(p))))
-          : k === 'running'
-            ? doing && !/^(done|needs input|failed)\b/i.test(doing)
-              ? doing
-              : 'working'
-            : k === 'review'
-              ? firstSentence(prose(p.nextStep)) || firstSentence(prose(p.summary || p.task))
-              : ''
-      return {
+      const task = p.task === '-' ? '' : flat(p.task)
+      // a waiting row shows its question; otherwise the task and who is on it
+      let note: Cell = { text: '' }
+      if (k === 'needs') note = { text: flat(withoutState(firstSentence(prose(questionOf(p))))) }
+      else if (count)
+        note = { text: task, tail: `${task ? ' · ' : ''}${plural(count, 'agent')}${working ? ` · ${working} working` : ''}` }
+      else if (k === 'running') note = { text: task || 'working' }
+      else if (k === 'review') note = { text: flat(firstSentence(prose(p.nextStep)) || firstSentence(prose(p.summary || p.task))) }
+      const isOpen = count > 0 && open.includes(`proj:${p.name}`)
+      const head: Item = {
         id: p.name,
         mark: st.mark,
         color: st.color,
-        dim: ['idle', 'stopped', 'dormant'].includes(st.word),
+        dim: ['idle', 'stopped', 'dormant'].includes(st.word) && !working,
         bold: k === 'review' && p.resultAt > (seen[p.name] ?? 0),
         project: p,
         kind: k,
+        expandable: count > 0,
+        open: isOpen,
         cells: {
-          name: { text: p.name },
+          name: { text: `${count ? (isOpen ? '▾ ' : '▸ ') : '  '}${p.name}` },
           state: { text: st.word, color: st.color },
-          lv: { text: p.level === '-' ? '' : p.level },
-          note: { text: flat(note) },
+          count: { text: count ? plural(count, 'agent') : '' },
+          note,
           age: { text: k === 'running' ? age(turnAt) : age(p.resultAt || taskStart(p.taskId)) },
         },
       }
+      return isOpen ? [head, ...childrenOf(p, k, sessions, ag)] : [head]
     }),
   )
 }
@@ -486,24 +502,9 @@ export function columnsOf(tab: string, W: number, longest = 0): Col[] {
   const lv = col('lv', 'LV', 2)
   const ageCol = col('age', 'AGE', 4, true)
   const state = col('state', 'STATE', 7)
-  const status = col('status', 'STATUS', 11)
   const when = col(band === 0 ? 'whenShort' : 'when', 'WHEN', pick(5, 11, 11))
   let cols: Col[]
   switch (tab) {
-    case 'agents':
-      cols = pick(
-        [project(0), state, lv, ageCol],
-        [project(grow(18, 20)), state, lv, col('doing', 'DOING'), ageCol],
-        [project(grow(22, 38)), state, lv, col('doing', 'DOING'), ageCol],
-      )
-      break
-    case 'registry':
-      cols = pick(
-        [project(0), status, lv],
-        [project(grow(18, 20)), status, lv, col('last', 'LAST TASK')],
-        [project(grow(22, 38)), status, lv, col('last', 'LAST TASK')],
-      )
-      break
     case 'ledger':
       cols = pick(
         [when, project(0), col('event', 'EVENT', 13)],
@@ -528,9 +529,9 @@ export function columnsOf(tab: string, W: number, longest = 0): Col[] {
       break
     default:
       cols = pick(
-        [col('name', 'PROJECT'), state, ageCol],
+        [col('name', 'PROJECT'), state, col('count', 'AGENTS', 8), ageCol],
         [col('name', 'PROJECT', grow(18, 20)), state, col('note', 'NOTE'), ageCol],
-        [col('name', 'PROJECT', grow(22, 38)), state, lv, col('note', 'NOTE'), ageCol],
+        [col('name', 'PROJECT', grow(22, 38)), state, col('note', 'NOTE'), ageCol],
       )
   }
   // very narrow: the glyph says the state, its word goes
@@ -608,15 +609,36 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
     parts.filter(p => (p.t === 'field' ? p.value !== '' && p.value !== '-' : p.t !== 'prose' || p.text !== ''))
   const reach = (ag: LiveAgent | undefined): Detail['actions'] => (ag ? ['chat', 'peek'] : [])
 
-  if (tab === 'agents') {
+  // a helper, or a session that does not speak for its project
+  if (item.helper) {
+    const h = item.helper
     const a = item.agent!
-    const st = agentState(a)
-    const working = a.state === 'working'
+    const st = helperState(h)
     return {
       title: a.project,
-      status: { text: `${st.mark} ${st.word} · ${a.level}`, color: st.color },
+      status: { text: `${st.mark} ${h.role} · ${st.word}`, color: st.color },
       agent: a,
-      actions: working ? ['chat', 'peek', 'pause'] : ['chat', 'peek'],
+      actions: ['chat', 'peek'],
+      parts: present([
+        prosePart('TASK GIVEN', prose(h.what), 3),
+        field('STARTED', stamp(h.startedAt)),
+        field('LAST WRITE', stamp(h.lastAt)),
+        field('STARTED BY', a.role),
+      ]),
+    }
+  }
+  if (item.parent && item.agent && !item.main) {
+    const a = item.agent
+    const st = agentState(a)
+    const working = a.state === 'working'
+    // with no task session there is no lead row to open the project from, so its facts show here; no
+    // answer field, which would reply to the registry's session and not to this one
+    const own = item.project && !mainAgent(data.agents, a.project) ? item.project : undefined
+    return {
+      title: a.project,
+      status: { text: `${st.mark} ${a.role} · ${st.word}`, color: st.color },
+      agent: a,
+      actions: working && a.role === 'lead' ? ['chat', 'peek', 'pause'] : ['chat', 'peek'],
       parts: present([
         prosePart('GOAL', prose(a.goal), 3),
         prosePart(working ? 'DOING NOW' : 'LAST SAID', working ? activityWords(a.last) : prose(a.last), 3),
@@ -624,24 +646,14 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
         prosePart('NEXT STEP', paragraphs(a.resultNext), 2),
         field('TASK', a.taskId),
         field('STARTED', stamp(a.startedAt)),
-      ]),
-    }
-  }
-  if (tab === 'registry') {
-    const p = item.project!
-    const ag = mainAgent(data.agents, p.name)
-    return {
-      title: p.name,
-      status: { text: `${item.mark} ${p.status || '-'}`, color: item.color },
-      project: p,
-      agent: ag,
-      actions: reach(ag),
-      parts: present([
-        field('PATH', p.path),
-        field('LEVEL', p.level),
-        field('LAST TASK', flat(p.task)),
-        field('TASK ID', p.taskId),
-        field('SESSION', p.session),
+        ...(own
+          ? [
+              prosePart('PROJECT SUMMARY', paragraphs(own.summary), 1),
+              prosePart('PROJECT NEXT STEP', paragraphs(own.nextStep), 2),
+              field('BRANCH', own.branch),
+              ...registryFields(own),
+            ]
+          : []),
       ]),
     }
   }
@@ -690,7 +702,7 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
   if (running && tab === 'projects') actions.push('pause')
   return {
     title: p.name,
-    status: { text: [`${st.mark} ${st.word}`, when].join(' ').trim() + (p.level && p.level !== '-' ? ` · ${p.level}` : ''), color: st.color },
+    status: { text: [`${st.mark} ${st.word}`, when].join(' ').trim(), color: st.color },
     project: p,
     agent: ag,
     actions,
@@ -701,13 +713,27 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       // whole paths: the owner decides from this text
       prosePart('QUESTION', verbatim(question), 3),
       ...(asking ? [{ t: 'ask' } as Part] : []),
-      prosePart('NOW', running ? item.cells['note']?.text ?? '' : '', 2),
+      prosePart('NOW', running ? activityWords(ag?.state === 'working' ? ag.last : '') || 'working' : '', 2),
       prosePart('SUMMARY', question && p.summary === question ? '' : paragraphs(p.summary) || (asking || running ? '' : 'no result yet'), 1),
       prosePart('NEXT STEP', paragraphs(p.nextStep), 2),
       field('BRANCH', p.branch),
       field('TURN', running && budget ? `${age(turnAt)} of ${budget}m` : ''),
+      ...registryFields(p),
     ]),
   }
+}
+
+/** What the registry knows about a project: last in a detail, so a short pane gives these up first. */
+function registryFields(p: Proj): Part[] {
+  const field = (label: string, value: string): Part => ({ t: 'field', label, value })
+  return [
+    field('LAST TASK', flat(p.task)),
+    field('BASE', p.base),
+    field('LEVEL', p.level),
+    field('TASK ID', p.taskId),
+    field('SESSION', p.session),
+    field('PATH', p.path),
+  ]
 }
 
 const BUDGET_MIN: Record<string, number> = { L0: 10, L1: 30, L2: 45, L3: 90 }

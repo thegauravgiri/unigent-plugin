@@ -134,15 +134,17 @@ A panel beside the chat that shows what every project is doing. It comes with th
 
 Docked beside the chat (a fullscreen terminal, 110 columns or more), the panel asks for 100 columns. Claude Code gives a panel at most 45% of the terminal, so a wider terminal is what makes it wider. A width you dragged it to is kept and wins over the request.
 
-The header is a block-letter `UNIGENT` title in rainbow colours (one line of plain letters in a narrow panel), with the running plugin version, how many projects wait for you (▲) and the time. Six tabs sit at the bottom and always stay in view: **Projects**, **Agents**, **Registry**, **Ledger** (the newest 50 rows), **Queue** and **Questions**. Each is a list with aligned columns; long text is cut with `…`, and a long list moves with the selection (`12-28 of 50` says where you are).
+The header is a block-letter `UNIGENT` title in rainbow colours (one line of plain letters in a narrow panel), with the running plugin version, how many projects wait for you (▲) and the time. Four tabs sit at the bottom and always stay in view: **Projects**, **Ledger** (the newest 50 rows), **Queue** and **Questions**. Each is a list with aligned columns; long text is cut with `…`, and a long list moves with the selection (`12-28 of 50` says where you are).
 
-In Projects, what needs you comes first:
+Projects has one row per project, closed to start with. A row with open sessions is marked `▸` and says the task and who is on it (`redesign · 3 agents · 1 working`); a waiting one shows its question instead. Press Enter or `→`, or click, to list its agents: the `lead` task session, the helpers it started (`builder`, `designer`, `researcher`, `verifier` and so on) and any other Claude `session` open in the project's folder, each with its state (working, waiting, done, failed or idle) and age; working ones have a green `●`. `←`, or the same press again, closes it. A helper's state is read from the files Claude Code keeps beside its session, so one that is quiet for a long time can show as idle.
+
+What needs you comes first:
 
 - **▲ waiting** and **✕ failed** rows have a question or a failure for you.
 - **● running** rows show what the agent is doing; **✓ done** rows are results from the last 24 hours, bold until you have opened them.
 - Everything else follows, most recent first. The line above the tabs shows today's task count, how much is queued, and `cleanup`.
 
-Press Enter on a row, or click it, to open its detail in place of the list; Esc goes back to the same row. A project's detail shows its question, summary, next step and branch, then `chat`, `peek` and, while running, `pause` (press twice). To answer a question, press Enter to go to the answer field (or click an option's letter to fill it), type, then Enter; it goes through `unigent reply`. Text that does not fit opens with `more ▸`.
+Press Enter on an agent row, a project with no open session, or a row of another tab, or click it, to open its detail in place of the list; Esc goes back to the same row. The lead session opens the project's detail, which shows its question, summary, next step, branch and what the registry knows (last task, base, level, task id, session, path), then `chat`, `peek` and, while running, `pause` (press twice). To answer a question, press Enter to go to the answer field (or click an option's letter to fill it), type, then Enter; it goes through `unigent reply`. Text that does not fit opens with `more ▸`.
 
 - **chat** takes you to that agent's own session, so you talk to it directly. What happens depends on how the orchestrator runs:
   - **In a terminal:** the board asks first; `Open` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
@@ -155,9 +157,10 @@ Hotkeys (with the panel focused):
 | Key | Does |
 | --- | --- |
 | `↑` `↓` or `k` `j` | move the selection (also `PgUp`, `PgDn`, `Home`, `End` and the wheel) |
-| `Enter` | open the selected row; in a detail with a question, go to the answer field |
+| `Enter` | open the selected row, or show and hide a project's agents; in a detail with a question, go to the answer field |
+| `→` `←` | show or hide a project's agents |
 | `Esc` | back: from a detail to the list, from peek to where you opened it |
-| `p` `a` `g` `l` `u` `q` | Projects, Agents, Registry, Ledger, Queue, Questions (the underlined letter) |
+| `p` `l` `u` `q` | Projects, Ledger, Queue, Questions (the underlined letter) |
 | `o` | in a detail or peek: chat with that agent |
 | `v` | in a detail: peek at that agent |
 | `s` | in a detail: pause a running project (press twice) |

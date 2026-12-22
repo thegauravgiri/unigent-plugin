@@ -15,6 +15,7 @@ const proj = (name: string, more: Record<string, unknown>) => ({
   resultStatus: '',
   resultAt: 0,
   branch: '',
+  base: '',
   ...more,
 })
 
@@ -23,6 +24,8 @@ const agent = (project: string, id: string, more: Record<string, unknown>) => ({
   sessionId: `${id}-0000-4000-8000-000000000000`,
   name: `${project}-20260101-0900-sample-task-L1`,
   project,
+  role: 'lead',
+  helpers: [] as unknown[],
   taskId: '20260101-0900-sample-task',
   level: 'L1',
   state: 'blocked',
@@ -89,6 +92,15 @@ export const FIX = {
 
 // ---- a fuller board, for the frames -------------------------------------------------
 
+const helper = (role: string, what: string, state: string, min: number) => ({
+  id: `agent-${role}`,
+  role,
+  what,
+  state,
+  startedAt: ago(min),
+  lastAt: ago(state === 'working' ? 0 : min - 1),
+})
+
 const LONG = 'storefront-checkout-service-rewrite'
 const done = (summary: string, nextStep: string, min: number) => ({
   taskId: '20260101-0900-sample-task',
@@ -145,6 +157,7 @@ export const FULL = {
         task: 'search speed',
         ...done('Added an index to the sample search.', 'Review the branch and push it.', 180),
         branch: 'feature/faster-search',
+        base: 'dev',
       }),
       proj('notes-cli', {
         level: 'L1',
@@ -168,6 +181,11 @@ export const FULL = {
       regStatus: 'working',
       startedAt: ago(4),
       last: 'Bash · Time the sample search query again with the new index',
+      helpers: [
+        helper('designer', 'Draft two layouts for the sample results', 'done', 50),
+        helper('builder', 'Add the index and its sample test', 'working', 3),
+        helper('verifier', 'Check the sample search against the brief', 'idle', 12),
+      ],
     }),
     agent('docs-site', 'bbbb2222', {
       level: 'L2',

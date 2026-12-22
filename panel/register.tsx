@@ -29,7 +29,7 @@ import {
   wrapLines,
 } from './model'
 import type { Col, Data, Item, Kind, TabId } from './model'
-import type { Board, LiveAgent, Lists, Nav, Proj, Row, Sent } from './types'
+import type { Board, Helper, LiveAgent, Lists, Nav, Proj, Row, Sent } from './types'
 
 // The live board: a pane over unigent's registry, task results and running sessions. It reads the
 // owner's home and acts only through the plugin's own `unigent` command; approvals stay with
@@ -47,13 +47,13 @@ const NO_HOME = 'unigent home not set up: run /unigent:setup'
 const board = atom(
   { plugin: 'unigent', key: 'board' } as const,
   { projects: [], queued: 0, today: 0, at: '' } as Board,
-  { shape: 'board-5' },
+  { shape: 'board-6' },
 )
 const expanded = atom({ plugin: 'unigent', key: 'expanded' } as const, [] as string[], {
   shape: 'expanded-1',
 })
 const agents = atom({ plugin: 'unigent', key: 'agents' } as const, [] as LiveAgent[], {
-  shape: 'agents-4',
+  shape: 'agents-5',
 })
 const streams = atom(
   { plugin: 'unigent', key: 'streams' } as const,
@@ -73,7 +73,7 @@ const draft = atom(
 const seen = atom({ plugin: 'unigent', key: 'seen' } as const, {} as Record<string, number>, {
   shape: 'seen-1',
 })
-/** which view the board's main area shows: projects (the default), agents, registry, ledger, queue, questions */
+/** which view the board's main area shows: projects (the default), ledger, queue, questions */
 const tab = atom({ plugin: 'unigent', key: 'tab' } as const, 'projects' as string, { shape: 'tab-1' })
 /** ledger and queue rows, as cells read from their files */
 const lists = atom({ plugin: 'unigent', key: 'lists' } as const, { ledger: [], queue: [] } as Lists, {
@@ -358,6 +358,7 @@ async function buildBoard($: any): Promise<Board> {
       resultStatus: '',
       resultAt: 0,
       branch: '',
+      base: c[12] === '-' ? '' : (c[12] ?? ''),
     })
   }
   for (const p of rows) Object.assign(p, await readResult($, p.path, p.taskId))
@@ -436,6 +437,71 @@ async function goalOf($: any, projPath: string, taskId: string): Promise<string>
   return g
 }
 
+/** when each helper's transcript began, and what its meta file said at its last change */
+const helperStart = new Map<string, number>()
+const helperMeta = new Map<string, { at: number; meta: any }>()
+const HELPER_QUIET_MS = 600000
+
+/** The subagents a session started: Claude Code keeps a meta file and a transcript for each beside the
+ * session's own transcript. Only read, and nothing is listed that has no such file. */
+async function helpersOf($: any, sessionId: string, leadWorking: boolean): Promise<Helper[]> {
+  const transcript = await findTranscript($, sessionId)
+  if (!transcript) return []
+  const dir = `${transcript.replace(/\.jsonl$/, '')}/subagents`
+  let names: string[] = []
+  try {
+    if (!(await $.fs.exists(dir))) return []
+    names = (await $.fs.list(dir)).map((f: any) => String(f.name)).filter((n: string) => n.endsWith('.meta.json'))
+  } catch {
+    return []
+  }
+  const out: Helper[] = []
+  for (const name of names) {
+    const id = name.replace(/\.meta\.json$/, '')
+    const log = `${dir}/${id}.jsonl`
+    try {
+      const at = (await $.fs.stat(`${dir}/${name}`)).mtimeMs
+      let cached = helperMeta.get(log)
+      if (!cached || cached.at !== at) {
+        cached = { at, meta: JSON.parse(await $.fs.read(`${dir}/${name}`)) }
+        helperMeta.set(log, cached)
+      }
+      const { meta } = cached
+      let lastAt = at
+      let startedAt = helperStart.get(log) ?? 0
+      try {
+        const info = await $.fs.stat(log)
+        lastAt = info.mtimeMs
+        if (!startedAt) {
+          const head: string = await $.fs.read(log, { offset: 0, length: Math.min(info.size, 65536) })
+          startedAt = Date.parse(/"timestamp":"([^"]+)"/.exec(head)?.[1] ?? '') || 0
+          if (startedAt) helperStart.set(log, startedAt)
+        }
+      } catch {}
+      const quiet = Date.now() - lastAt
+      const working = quiet < QUIET_MS || (leadWorking && quiet < HELPER_QUIET_MS)
+      out.push({
+        id,
+        role: String(meta.agentType ?? 'helper').replace(/^.*:/, '').replace(/^general-purpose$/, 'general'),
+        what: flat(String(meta.description ?? '')),
+        state: meta.finished === true ? 'done' : working ? 'working' : 'idle',
+        startedAt: startedAt || lastAt,
+        lastAt,
+      })
+    } catch {}
+  }
+  return out.sort((a, b) => a.startedAt - b.startedAt)
+}
+
+/** The project whose folder holds `cwd`, the deepest one when folders nest. */
+function projectAt(projects: Proj[], cwd: string): Proj | undefined {
+  const norm = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '')
+  const at = norm(cwd)
+  return projects
+    .filter(p => p.path && (at === norm(p.path) || at.startsWith(`${norm(p.path)}/`)))
+    .sort((a, b) => b.path.length - a.path.length)[0]
+}
+
 async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
   const r = await $.process.run(['claude', 'agents', '--json'], { timeoutMs: 25000 })
   let items: any[] = []
@@ -451,20 +517,22 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
       selfBackground = e.kind === 'background'
       continue
     }
-    if (!e?.name) continue
-    const m = NAME_RE.exec(String(e.name))
-    if (!m) continue // not a unigent task session (the orchestrator itself, a manual one)
-    const project = m[1] ?? ''
-    const taskId = m[2] ?? ''
-    const level = m[3] ?? ''
-    const proj = projects.find(p => p.name === project)
+    if (!e?.sessionId) continue
+    const m = NAME_RE.exec(String(e.name ?? ''))
+    // any other open session counts when it runs in a project's folder (never the home: that is the orchestrator)
+    const proj = m ? projects.find(p => p.name === m[1]) : projectAt(projects, String(e.cwd ?? ''))
+    if (!m && (!proj || String(e.cwd) === home)) continue
+    const project = m?.[1] ?? proj!.name
+    const taskId = m?.[2] ?? ''
+    const level = m?.[3] ?? ''
     const shortId = String(e.id ?? String(e.sessionId).slice(0, 8))
-    const goal = proj ? await goalOf($, proj.path, taskId) : ''
+    const goal = proj && taskId ? await goalOf($, proj.path, taskId) : ''
     const rows = await tailRows($, String(e.sessionId), 40, 120000)
     const res = [...rows].reverse().find(x => x.kind === 'text' && /^(#\s*Task result|Status:)/im.test(x.text.slice(0, 80)))
     // `claude agents` can keep saying working after a resumed turn has ended: when the
     // last thing written is the task result and the transcript has been quiet, it's idle.
     let state = String(e.state ?? '')
+    if (!m) state = e.state === 'working' || e.status === 'busy' ? 'working' : 'idle'
     const lastText = [...rows].reverse().find(x => x.kind === 'text' || x.kind === 'tool')
     const quiet = Date.now() - (writtenAt.get(String(e.sessionId)) ?? Date.now()) > QUIET_MS
     if (state === 'working' && quiet && lastText?.kind === 'text' && /^(#\s*Task result|Status:)/im.test(lastText.text.slice(0, 80)))
@@ -472,16 +540,18 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
     const a: LiveAgent = {
       id: shortId,
       sessionId: String(e.sessionId),
-      name: String(e.name),
+      name: String(e.name || `session ${shortId}`),
       project,
+      role: m ? 'lead' : 'session',
+      helpers: await helpersOf($, String(e.sessionId), state === 'working'),
       taskId,
       level,
       state,
       startedAt: Number(e.startedAt) || 0,
       goal,
       last: state === 'working' ? doingOf(rows) : activityOf(rows),
-      isCurrent: !!proj && proj.session === shortId,
-      regStatus: proj?.status ?? '',
+      isCurrent: !!m && !!proj && proj.session === shortId,
+      regStatus: m ? (proj?.status ?? '') : '',
       lastAt: writtenAt.get(String(e.sessionId)) ?? 0,
       resultStatus: res ? block(res.text, 'Status').toLowerCase() : '',
       resultSummary: res ? tidy(block(res.text, 'Summary')).slice(0, 700) : '',
@@ -489,6 +559,8 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
       resultTs: res?.ts ?? '',
       turnAt: clockToday([...rows].reverse().find(x => x.kind === 'you')?.ts ?? ''),
     }
+    // two other sessions can share a name, and both are open
+    if (!m && byName.has(a.name)) a.name = `${a.name} ${shortId}`
     const prev = byName.get(a.name)
     if (!prev || a.startedAt > prev.startedAt) byName.set(a.name, a)
   }
@@ -522,6 +594,8 @@ async function readAgents($: any) {
     const list = await listAgents($, b.projects)
     for (const a of list) {
       known.set(a.name, a)
+      // only task sessions tell the owner anything: their own other sessions need no notice
+      if (a.role !== 'lead') continue
       const before = prevState.get(a.name)
       if (before === 'working' && a.state !== 'working') {
         const msg = isWaiting(a) ? `▲ ${a.project} is waiting for you` : `✓ ${a.project}'s agent finished its turn`
@@ -531,7 +605,7 @@ async function readAgents($: any) {
       prevState.set(a.name, a.state)
     }
     await update($, agents, () => list)
-    const w = list.filter(a => a.state === 'working').length
+    const w = list.filter(a => a.role === 'lead' && a.state === 'working').length
     const q = list.filter(isWaiting).length
     $.ui.status(w + q > 0 ? `● ${w} running${q ? ` · ▲ ${q} waiting for you` : ''}` : undefined)
   } catch {}
@@ -795,7 +869,7 @@ function bannerRows(drafts: Record<string, string>, live: LiveAgent[], cols: num
 // ---- the board's state, shared by the drawing and the keys ---------------------------------
 
 async function snapshot($: any) {
-  const [b, live, drafts, seenAt, lst, saved, at] = await Promise.all([
+  const [b, live, drafts, seenAt, lst, saved, at, flags] = await Promise.all([
     read($, board),
     read($, agents),
     read($, draft),
@@ -803,10 +877,12 @@ async function snapshot($: any) {
     read($, lists),
     read($, tab),
     read($, nav),
+    read($, expanded),
   ])
-  const curTab = (saved || 'projects') as TabId
+  // a tab saved by an earlier version may be gone
+  const curTab: TabId = TABS.find(t => t.k === saved)?.k ?? 'projects'
   const data: Data = { board: b, agents: live, lists: lst }
-  const items = itemsOf(curTab, data, seenAt)
+  const items = itemsOf(curTab, data, seenAt, flags)
   const chosen = indexOf(items, at.sel[curTab])
   // a detail whose row has gone falls back to the list
   const opened = at.open?.tab === curTab ? items.find(x => x.id === at.open!.id) : undefined
@@ -826,14 +902,31 @@ async function disarm($: any) {
     await update($, expanded, l => l.filter(k => !k.startsWith('pause?:')))
 }
 
+/** Opening a finished project, its detail or its agents, is reading its result. */
+async function markRead($: any, item: Item) {
+  if (item.kind !== 'review' || !item.project) return
+  const name = item.project.name
+  await update($, seen, m => ({ ...m, [name]: Date.now() }))
+}
+
+/** Show or hide a project's agents; the selection lands on the project's row. */
+async function fold($: any, curTab: TabId, project: string, show: boolean) {
+  const flag = `proj:${project}`
+  await update($, expanded, l => (show ? [...l.filter(x => x !== flag), flag] : l.filter(x => x !== flag)))
+  const s = await snapshot($)
+  const i = s.items.findIndex(x => x.id === project)
+  if (i < 0) return
+  await choose($, curTab, s.items[i]!, i, false)
+  takeRing($, `row-${project}`)
+  if (show) await markRead($, s.items[i]!)
+}
+
+/** A press or Enter: a project with agents folds them in or out, any other row opens its detail. */
 async function openRow($: any, curTab: TabId, item: Item, index: number) {
+  if (item.expandable) return fold($, curTab, item.id, !item.open)
   ring = ''
   await choose($, curTab, item, index, true)
-  // opening a finished project's detail is reading its result
-  if (item.kind === 'review' && item.project) {
-    const name = item.project.name
-    await update($, seen, m => ({ ...m, [name]: Date.now() }))
-  }
+  await markRead($, item)
 }
 
 async function closeDetail($: any) {
@@ -870,7 +963,7 @@ async function moveTo($: any, curTab: TabId, items: Item[], from: number, to: nu
 
 // ---- keys --------------------------------------------------------------------------------
 
-const KEYS = ['up', 'down', 'j', 'k', 'pageup', 'pagedown', 'home', 'end', 'return', 'escape', 'b', ...TABS.map(t => t.key)]
+const KEYS = ['up', 'down', 'left', 'right', 'j', 'k', 'pageup', 'pagedown', 'home', 'end', 'return', 'escape', 'b', ...TABS.map(t => t.key)]
 
 /** Whether the panel does something with this key. The engine waits, so it only reads and writes state. */
 async function takeKey($: any, e: any): Promise<boolean> {
@@ -909,6 +1002,18 @@ async function takeKey($: any, e: any): Promise<boolean> {
     return true
   }
   if (s.chosen < 0) return false
+  if (key === 'right' || key === 'left') {
+    const item = s.items[s.chosen]!
+    if (key === 'right') {
+      if (!item.expandable || item.open) return false
+      await fold($, s.curTab, item.id, true)
+      return true
+    }
+    const project = item.parent ?? (item.open ? item.id : '')
+    if (!project) return false
+    await fold($, s.curTab, project, false)
+    return true
+  }
   if (key === 'return') {
     // on any other button (the clock, cleanup, another tab) Enter presses that button
     if (ring && !ring.startsWith('row-') && ring !== `tab-${s.curTab}`) return false
@@ -1077,7 +1182,7 @@ async function renderBoard($: any, e: any) {
   )
 
   // ---- tabs, always the last row
-  const labels = cols >= 60 ? 'long' : cols >= 38 ? 'short' : 'tiny'
+  const labels = cols >= 40 ? 'long' : 'short'
   const tabRow = (
     <Box gap={labels === 'long' ? 1 : 0}>
       {TABS.map(t => {
@@ -1272,7 +1377,11 @@ async function renderBoard($: any, e: any) {
   tops.set(curTab, top)
   const shown = items.slice(top, top + rows)
 
-  const cellText = (text: string, c: Col) => {
+  const cellText = (text: string, c: Col, tail = '') => {
+    if (tail) {
+      const room = c.width - [...tail].length
+      return fit(room >= 6 || !text ? cutCell(text, Math.max(0, room)) + tail : tail.replace(/^ · /, ''), c.width)
+    }
     if (!c.right) return fit(text, c.width)
     return fitLeft(cutCell(text, c.width), c.width)
   }
@@ -1300,7 +1409,7 @@ async function renderBoard($: any, e: any) {
                 bold={first && (selected || !!item.bold)}
                 dimColor={dim}
               >
-                {(i ? '  ' : '') + cellText(cell?.text ?? '', c)}
+                {(i ? '  ' : '') + cellText(cell?.text ?? '', c, cell?.tail)}
               </Text>
             )
           })}
@@ -1761,7 +1870,7 @@ export const register: Register = on => {
     await startPolling($)
     await refreshBoard($)
     await refreshAgents($)
-    const list = await read($, agents)
+    const list = (await read($, agents)).filter(x => x.role === 'lead')
     const a =
       (arg ? (list.find(x => x.project === arg) ?? list.find(x => x.name.includes(arg))) : undefined) ??
       (arg ? undefined : (list.find(x => x.state === 'working') ?? list[0]))

@@ -16,6 +16,8 @@ const mount = ($: any, surface: string) =>
 
 /** the dock width each `ui.open` asked for */
 const widths: unknown[] = []
+/** files that `fs.stat` answers for, as written a minute ago; none unless a test names them */
+const stats: Record<string, number> = {}
 
 function machine(
   on: any,
@@ -42,7 +44,7 @@ function machine(
   })
   on('fs.exists', (_: any, e: any) => ({ value: e.path in files }))
   on('fs.stat', (_: any, e: any) =>
-    dirs ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } } : { deny: `ENOENT ${e.path}` },
+    e.path in stats ? { value: { kind: 'file', size: stats[e.path], mtimeMs: Date.now() - 60000, isLink: false } } : dirs ? { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } } : { deny: `ENOENT ${e.path}` },
   )
   on('process.run', (_: any, e: any) => {
     ran.push({ argv: [...e.argv], cwd: e.init?.cwd ?? e.cwd })
@@ -199,7 +201,9 @@ test('chat asks first; Open now hands the terminal over', async ($, on) => {
   expect(attached).toEqual([{ argv: ['claude', 'attach', AGENT.id], terminal: true, cwd: '/home/sample/uhome' }])
   await ui.press({ key: 'back' })
   expect(await ui.find({ key: 'chat-shop-api' })).toBeUndefined()
+  // the project has a session, so its row opens the agents and the session's row the detail
   await ui.press({ key: 'row-shop-api' })
+  await ui.press({ key: 'row-shop-api/aaaa1111-0000' })
   for (const key of ['chat-shop-api', 'peek-shop-api']) expect((await ui.find({ key }))?.type).toBe('Button')
   await ui.press({ key: 'chat-shop-api' })
   expect(await ui.find({ key: 'open-now' })).toBeDefined()
@@ -323,4 +327,46 @@ test('every open of the panel asks for the wide dock', async ($, on) => {
   widths.length = 0
   await $.command.run({ command: 'unigent', args: '' } as any)
   expect(widths).toEqual([100])
+})
+
+test('helpers and other sessions are read from disk and listed under their project', async ($, on) => {
+  const session = '11111111-0000-4000-8000-000000000000'
+  const dir = `/home/sample/.claude/projects/-work-shop-api/${session}`
+  const rows = [
+    { sessionId: session, id: '11111111', name: 'shop-api-20260101-0900-sample-task-L3', state: 'working', kind: 'background' },
+    { sessionId: '22222222-0000-4000-8000-000000000000', cwd: '/work/shop-api/sub', status: 'idle', kind: 'interactive' },
+    { sessionId: '33333333-0000-4000-8000-000000000000', cwd: '/work/elsewhere', status: 'busy', kind: 'interactive' },
+  ]
+  const files: Record<string, string> = {
+    '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
+    '/home/sample/uhome/registry.md':
+      '| Project | Path | Status | Session | Task | Updated | Task ID | Level | Group | Tool | Paused | Base |\n' +
+      '|---|---|---|---|---|---|---|---|---|---|---|---|\n' +
+      '| shop-api | /work/shop-api | working | 11111111 | redesign | - | 20260101-0900-sample-task | L3 | - | - | - | dev |\n',
+    [`${dir}.jsonl`]: '',
+    [`${dir}/subagents/agent-aa.meta.json`]: JSON.stringify({ agentType: 'unigent:builder', description: 'Build the sample page', finished: true }),
+    [`${dir}/subagents/agent-aa.jsonl`]: '{"timestamp":"2026-01-01T09:00:00Z"}\n',
+  }
+  on('fs.list', (_: any, e: any) => ({
+    value: e.path.endsWith('/projects')
+      ? [{ name: '-work-shop-api', kind: 'dir' }]
+      : e.path === `${dir}/subagents`
+        ? [{ name: 'agent-aa.meta.json', kind: 'file' }, { name: 'agent-aa.jsonl', kind: 'file' }]
+        : [],
+  }))
+  for (const [path, text] of Object.entries(files)) if (path.startsWith(dir)) stats[path] = text.length
+  files[`${dir}/subagents`] = ''
+  machine(on, files, { HOME: '/home/sample' }, [], false, { agents: JSON.stringify(rows) })
+  await $.command.run({ command: 'unigent', args: '' } as any)
+  // /agent waits for the sessions to be read
+  await $.command.run({ command: 'agent', args: 'nothing-by-this-name' } as any)
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'row-shop-api' })
+  const lines = render(await ui.drawn(), 70)
+  const at = lines.findIndex(l => l.includes('▾ shop-api'))
+  expect(lines[at]).toContain('3 agents · 1 working')
+  expect(lines[at + 1]).toMatch(/lead +working/)
+  expect(lines[at + 2]).toMatch(/builder +done +Build the sample page/)
+  expect(lines[at + 3]).toMatch(/session +idle/)
+  await ui.unmount()
 })

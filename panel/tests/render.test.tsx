@@ -10,9 +10,9 @@ import { FIX, FULL } from './fixtures'
 declare const console: { log: (s: string) => void }
 
 const SHAPES: Record<string, string> = {
-  board: 'board-5',
+  board: 'board-6',
   expanded: 'expanded-1',
-  agents: 'agents-4',
+  agents: 'agents-5',
   streams: 'streams-2',
   sent: 'sent-2',
   view: 'view-1',
@@ -62,13 +62,14 @@ const lastRow = (lines: string[]) => [...lines].reverse().find(l => l.trim() !==
 
 // ---- frames ------------------------------------------------------------------------------
 
-const TAB_IDS = ['projects', 'agents', 'registry', 'ledger', 'queue', 'questions']
+const TAB_IDS = ['projects', 'ledger', 'queue', 'questions']
+const SHOP = `shop-api/${FULL.agents[0]!.sessionId}`
 const open = (tab: string, id: string) => ({ sel: { [tab]: { id, index: 0 } }, open: { tab, id } })
 const ledgerId = (i: number) => `${FULL.lists.ledger[i]!.join('|')}#1`
 const queueId = (i: number) => `${FULL.lists.queue[i]!.join('|')}#1`
 
 for (const cols of [44, 70, 100]) {
-  test(`frames: the six tabs at ${cols} columns`, async ($, on) => {
+  test(`frames: the four tabs at ${cols} columns`, async ($, on) => {
     const state: Record<string, unknown> = { ...FULL }
     for (const tab of TAB_IDS) state[`tab:${tab}`] = tab
     let current = 'projects'
@@ -82,7 +83,7 @@ for (const cols of [44, 70, 100]) {
       const lines = await drawn(ui, cols, 30)
       console.log(printFrame(`${tab} (${cols} cols)`, cols, 30, lines))
       expect(lines.length).toBe(30)
-      expect(lastRow(lines)).toContain(cols >= 62 ? 'Questions' : 'Qs')
+      expect(lastRow(lines)).toContain(cols >= 42 ? 'Questions' : 'Qs')
       await ui.unmount()
     }
   })
@@ -92,9 +93,8 @@ const DETAILS: [string, number, number, string, Record<string, unknown>, string[
   ['detail · project with a question', 44, 32, 'projects', open('projects', 'docs-site'), ['QUESTION', 'optb', 'Enter to type', 'o: chat', 'v: peek']],
   ['detail · project with a question', 70, 32, 'projects', open('projects', 'docs-site'), ['QUESTION', 'click a letter', 'o: chat', 'v: peek']],
   ['detail · running project', 70, 30, 'projects', open('projects', 'shop-api'), ['NOW', 'TURN', 's: pause', 'feature/faster-search']],
+  ['detail · registry fields', 70, 40, 'projects', open('projects', 'shop-api'), ['LAST TASK', 'BASE', 'dev', 'LEVEL', 'PATH', '/work/shop-api', 'SESSION', 'aaaa1111']],
   ['detail · finished project', 70, 30, 'projects', open('projects', 'notes-cli'), ['SUMMARY', 'NEXT STEP', 'feature/export']],
-  ['detail · agent', 70, 30, 'agents', open('agents', FULL.agents[0]!.name), ['GOAL', 'DOING NOW', 'TASK', 'STARTED', 's: pause']],
-  ['detail · registry row', 70, 30, 'registry', open('registry', 'shop-api'), ['PATH', '/work/shop-api', 'SESSION', 'aaaa1111']],
   ['detail · ledger row', 70, 30, 'ledger', open('ledger', ledgerId(3)), ['DATE', 'sample-model', 'OUTCOME', 'raise the cap']],
   ['detail · queue row', 70, 30, 'queue', open('queue', queueId(1)), ['QUEUED', 'BRIEF', 'checkout-retries.md', 'REASON']],
   ['detail · question from the Questions tab', 70, 32, 'questions', open('questions', 'docs-site'), ['QUESTION', 'click a letter']],
@@ -113,7 +113,7 @@ for (const [what, cols, rows, tab, nav, shows] of DETAILS) {
     expect(text).toContain('← ')
     expect(text).not.toContain('b: ')
     expect(text).toContain('esc back')
-    expect(lastRow(lines)).toContain(cols >= 62 ? 'Questions' : 'Qs')
+    expect(lastRow(lines)).toContain(cols >= 42 ? 'Questions' : 'Qs')
     await ui.unmount()
   })
 }
@@ -129,8 +129,6 @@ test('frames: an empty view', async ($, on) => {
 
 const EMPTY_LINES: [string, string][] = [
   ['projects', 'No projects registered yet.'],
-  ['agents', 'No task sessions running.'],
-  ['registry', 'The registry is empty.'],
   ['ledger', 'Nothing in the ledger yet.'],
   ['queue', 'Nothing is queued.'],
   ['questions', 'No questions waiting for you.'],
@@ -208,7 +206,7 @@ test('80 ledger rows at 44 columns: the tab row stays the last content row', asy
   expect(lines.length).toBe(30)
   expect(lines.at(-1)!.trim()).toBe('')
   expect(lines.at(-2)).toContain('[Ledger]')
-  expect(lines.at(-2)).toContain('Qs')
+  expect(lines.at(-2)).toContain('Questions')
   expect(lines.join('\n')).toContain('1-22 of 80')
   await ui.unmount()
 })
@@ -218,12 +216,13 @@ test('no view is taller than the pane; short panes give up the blank rows first'
     ...TAB_IDS.map(t => [t, { sel: {}, open: null }] as [string, unknown]),
     ['projects', open('projects', 'docs-site')],
     ['projects', open('projects', 'notes-cli')],
-    ['agents', open('agents', FULL.agents[2]!.name)],
+    ['projects', open('projects', `${SHOP}/agent-builder`)],
     ['queue', open('queue', queueId(2))],
   ]
   let at = views[0]!
   on('state.get', ((_: any, e: any, next: any) => {
-    const value = e.key === 'tab' ? at[0] : e.key === 'nav' ? at[1] : (FULL as any)[e.key]
+    // shop-api's agents are open throughout, so the expanded group is measured too
+    const value = e.key === 'tab' ? at[0] : e.key === 'nav' ? at[1] : e.key === 'expanded' ? ['proj:shop-api'] : (FULL as any)[e.key]
     return value === undefined ? next(e) : { value: { value: { shape: SHAPES[e.key], value }, version: 1 } }
   }) as any)
   for (const view of views) {
@@ -234,7 +233,7 @@ test('no view is taller than the pane; short panes give up the blank rows first'
         await ui.redraw(props(cols, rows) as any)
         const lines = await drawn(ui, cols, rows)
         expect(lines.length).toBe(rows)
-        expect(lastRow(lines)).toContain('Qs'.slice(0, cols >= 62 ? 0 : 2))
+        expect(lastRow(lines)).toContain(cols >= 42 ? 'Questions' : 'Qs')
       }
     }
     await ui.redraw(props(70, 15) as any)
@@ -330,7 +329,7 @@ test('a long question is cut with more, and opens in full', async ($, on) => {
 })
 
 test('picking an option fills the answer field', async ($, on) => {
-  const ui = await mount($, on, { board: FULL.board, agents: FULL.agents, lists: FULL.lists }, 70, 32)
+  const ui = await mount($, on, { board: FULL.board, lists: FULL.lists }, 70, 32)
   await ui.press({ key: 'row-docs-site' })
   await ui.press({ key: 'optb-docs-site-B' })
   expect((await ui.find({ key: 'ans-docs-site' }))?.props.value).toBe('B')
@@ -346,24 +345,25 @@ test('pause asks twice, and the signed approval copy shows only when asked for',
   }
   const ui = await mount($, on, { board: approve, agents: FULL.agents, lists: FULL.lists }, 70, 32)
   await ui.press({ key: 'row-shop-api' })
+  await ui.press({ key: `row-${SHOP}` })
   expect(await ui.find({ key: 'approve-shop-api' })).toBeUndefined()
   await ui.press({ key: 'pause-shop-api' })
   expect((await drawn(ui, 70, 32)).join('\n')).toContain('s: pause now?')
   await ui.press({ key: 'back-list' })
   await ui.press({ key: 'row-docs-site' })
+  await ui.press({ key: `row-docs-site/${FULL.agents[1]!.sessionId}` })
   expect((await drawn(ui, 70, 32)).join('\n')).toContain('c: copy approval command')
   await ui.unmount()
 })
 
 test('opening a finished project marks it read', async ($, on) => {
   const ui = await mount($, on, { board: FULL.board, agents: FULL.agents, lists: FULL.lists }, 70, 30)
-  const bold = async () => JSON.stringify((await ui.find({ key: 'row-notes-cli' }))!).includes('"bold":true,"dimColor":false},"children":["notes-cli')
+  const bold = async () => JSON.stringify((await ui.find({ key: 'row-notes-cli' }))!).includes('"bold":true,"dimColor":false},"children":["▾ notes-cli') ||
+    JSON.stringify((await ui.find({ key: 'row-notes-cli' }))!).includes('"bold":true,"dimColor":false},"children":["▸ notes-cli')
   expect(await bold()).toBe(true)
+  // showing its agents is reading it; then move the selection away
   await ui.press({ key: 'row-notes-cli' })
-  await ui.press({ key: 'back-list' })
-  // still the selected row, so bold: move the selection away through a detail of another row
   await ui.press({ key: 'row-shop-api' })
-  await ui.press({ key: 'back-list' })
   expect(await bold()).toBe(false)
   await ui.unmount()
 })
@@ -474,7 +474,7 @@ test('peek: you lines, older results and agent messages expand and fold', async 
 // ---- the view tabs: one row at the bottom ------------------------------------------------
 
 test('view tabs: the default is Projects; a click switches the main area', async ($, on) => {
-  const ui = await mount($, on, { board: FULL.board, agents: FULL.agents, lists: FULL.lists }, 70, 30)
+  const ui = await mount($, on, { board: FULL.board, lists: FULL.lists }, 70, 30)
   let text = (await drawn(ui, 70, 30)).join('\n')
   expect(text).toContain('[Projects]')
   expect(text).toContain('PROJECT')
@@ -490,6 +490,7 @@ test('view tabs: the default is Projects; a click switches the main area', async
   // a click on a tab closes an open detail
   await ui.press({ key: 'tab-projects' })
   await ui.press({ key: 'row-shop-api' })
+  expect((await drawn(ui, 70, 30)).join('\n')).toContain('esc back')
   await ui.press({ key: 'tab-queue' })
   text = (await drawn(ui, 70, 30)).join('\n')
   expect(text).toContain('[Queue]')
@@ -509,3 +510,104 @@ for (const cols of [70, 44]) {
     await ui.unmount()
   })
 }
+
+// ---- agents inside Projects --------------------------------------------------------------
+
+const seededAll = { board: FULL.board, agents: FULL.agents, lists: FULL.lists }
+
+test('the tabs are Projects, Ledger, Queue and Questions only', async ($, on) => {
+  const ui = await mount($, on, seededAll, 70, 30)
+  for (const k of TAB_IDS) expect(await ui.find({ key: `tab-${k}` })).toBeDefined()
+  for (const k of ['agents', 'registry']) expect(await ui.find({ key: `tab-${k}` })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a tab saved by an earlier version falls back to Projects', async ($, on) => {
+  const ui = await mount($, on, { ...seededAll, tab: 'registry' }, 70, 30)
+  expect((await drawn(ui, 70, 30)).join('\n')).toContain('[Projects]')
+  await ui.unmount()
+})
+
+test('projects are collapsed by default and say what runs, not the level', async ($, on) => {
+  const ui = await mount($, on, seededAll, 70, 30)
+  const lines = await drawn(ui, 70, 30)
+  console.log(printFrame('projects collapsed (70 cols)', 70, 30, lines))
+  const shop = lines.find(l => l.includes('shop-api'))!
+  expect(shop).toContain('▸ shop-api')
+  expect(shop).toContain('4 agents · 2 working')
+  expect(lines.join('\n')).not.toMatch(/\bL[0-3]\b/)
+  expect(lines.join('\n')).not.toContain('builder')
+  await ui.unmount()
+})
+
+test('a press expands a project into its agents and a second press folds it', async ($, on) => {
+  const ui = await mount($, on, seededAll, 70, 30)
+  await ui.press({ key: 'row-shop-api' })
+  const lines = await drawn(ui, 70, 30)
+  console.log(printFrame('projects expanded (70 cols)', 70, 30, lines))
+  const at = lines.findIndex(l => l.includes('▾ shop-api'))
+  const [lead, designer, builder, verifier] = lines.slice(at + 1, at + 5)
+  expect(lead).toMatch(/● +lead +working/)
+  expect(designer).toMatch(/✓ +designer +done/)
+  expect(builder).toMatch(/● +builder +working/)
+  expect(verifier).toMatch(/· +verifier +idle/)
+  await ui.press({ key: 'row-shop-api' })
+  const folded = (await drawn(ui, 70, 30)).join('\n')
+  expect(folded).toContain('▸ shop-api')
+  expect(folded).not.toContain('builder')
+  await ui.unmount()
+})
+
+test('an agent row opens its detail: the lead has the project view, a helper its own', async ($, on) => {
+  const ui = await mount($, on, seededAll, 70, 40)
+  await ui.press({ key: 'row-shop-api' })
+  await ui.press({ key: `row-${SHOP}` })
+  let text = (await drawn(ui, 70, 40)).join('\n')
+  for (const want of ['← shop-api', 'NOW', 'BRANCH', 'BASE', 'o: chat', 'v: peek', 's: pause']) expect(text).toContain(want)
+  await ui.press({ key: 'back-list' })
+  await ui.press({ key: `row-${SHOP}/agent-builder` })
+  text = (await drawn(ui, 70, 40)).join('\n')
+  for (const want of ['builder · working', 'TASK GIVEN', 'Add the index and its sample test', 'o: chat', 'v: peek']) expect(text).toContain(want)
+  await ui.press({ key: 'back-list' })
+  expect((await drawn(ui, 70, 40)).join('\n')).toContain('builder')
+  await ui.unmount()
+})
+
+test('one session is one child row; another open session never changes the project state', async ($, on) => {
+  const other = { ...FULL.agents[2]!, sessionId: 'eeee5555', name: 'session eeee5555', project: 'mobile-app', role: 'session', state: 'working' }
+  const ui = await mount($, on, { ...seededAll, agents: [...FULL.agents, other] }, 70, 30)
+  await ui.press({ key: 'row-mobile-app' })
+  const lines = await drawn(ui, 70, 30)
+  const at = lines.findIndex(l => l.includes('▾ mobile-app'))
+  expect(lines[at]).toMatch(/▾ mobile-app +done .*1 agent · 1 working/)
+  expect(lines[at + 1]).toMatch(/● +session +working/)
+  // no task session here, so the session's detail carries the project's facts
+  await ui.press({ key: 'row-mobile-app/eeee5555' })
+  const text = (await drawn(ui, 70, 30)).join('\n')
+  for (const want of ['session · working', 'PROJECT SUMMARY', 'Added a dark theme.']) expect(text).toContain(want)
+  expect(await ui.find({ key: 'ans-mobile-app' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a project with no sessions does not expand: its row opens the detail', async ($, on) => {
+  const ui = await mount($, on, seededAll, 70, 30)
+  expect((await drawn(ui, 70, 30)).find(l => l.includes('toy-game'))).not.toContain('▸')
+  await ui.press({ key: 'row-toy-game' })
+  const text = (await drawn(ui, 70, 30)).join('\n')
+  expect(text).toContain('← toy-game')
+  expect(text).toContain('esc back')
+  await ui.unmount()
+})
+
+test('an expanded group at 44 columns does not wrap or push the tab row off', async ($, on) => {
+  const ui = await mount($, on, seededAll, 44, 14)
+  await ui.press({ key: 'row-docs-site' })
+  await ui.press({ key: 'row-shop-api' })
+  const lines = await drawn(ui, 44, 14)
+  console.log(printFrame('projects expanded (44 cols)', 44, 14, lines))
+  expect(lines.length).toBe(14)
+  expect(lines.join('\n')).toContain('builder')
+  expect(lines.join('\n')).toContain('4 agents')
+  expect(lastRow(lines)).toContain('Questions')
+  await ui.unmount()
+})

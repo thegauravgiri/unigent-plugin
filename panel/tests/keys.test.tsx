@@ -8,9 +8,10 @@ import { cells, render } from './draw'
 import { FULL } from './fixtures'
 
 const SHAPES: Record<string, string> = {
-  board: 'board-5',
-  agents: 'agents-4',
+  board: 'board-6',
+  agents: 'agents-5',
   lists: 'lists-1',
+  expanded: 'expanded-1',
   view: 'view-1',
   draft: 'draft-1',
 }
@@ -97,6 +98,9 @@ async function panel($: any, on: any, state: Record<string, unknown>, cols = 70,
 }
 
 const seeded = { board: FULL.board, agents: FULL.agents, lists: FULL.lists }
+/** without live sessions a project's row opens its detail at once */
+const quiet = { board: FULL.board, agents: [], lists: FULL.lists }
+const SHOP = `shop-api/${FULL.agents[0]!.sessionId}`
 
 test('keys: down, up, j and k move the selection and stop at both ends', async ($, on) => {
   const p = await panel($, on, seeded)
@@ -124,17 +128,15 @@ test('keys: down, up, j and k move the selection and stop at both ends', async (
 })
 
 test('keys: Enter opens the selected row and Esc returns to the same selection, on every tab', async ($, on) => {
-  const p = await panel($, on, seeded)
+  const p = await panel($, on, quiet)
   for (const [letter, shows] of [
-    ['p', 'failed'],
-    ['a', 'GOAL'],
-    ['g', 'PATH'],
+    ['p', 'QUESTION'],
     ['l', 'MODEL'],
     ['u', 'BRIEF'],
     ['q', 'failed'],
   ] as const) {
     if (letter !== 'p') expect(await p.key(letter)).toBe(true)
-    await p.key('down')
+    if (letter !== 'p') await p.key('down')
     const row = await p.selected()
     expect(await p.key('return')).toBe(true)
     const detail = await p.text()
@@ -149,15 +151,18 @@ test('keys: Enter opens the selected row and Esc returns to the same selection, 
   await p.ui.unmount()
 })
 
-test('keys: p a g l u q switch the tabs, also out of a detail, and each tab keeps its selection', async ($, on) => {
+test('keys: p l u q switch the tabs, also out of a detail, and each tab keeps its selection', async ($, on) => {
   const p = await panel($, on, seeded)
   await p.key('j')
-  for (const [letter, label] of [['a', '[Agents]'], ['g', '[Registry]'], ['l', '[Ledger]'], ['u', '[Queue]'], ['q', '[Questions]'], ['p', '[Projects]']] as const) {
+  for (const [letter, label] of [['l', '[Ledger]'], ['u', '[Queue]'], ['q', '[Questions]'], ['p', '[Projects]']] as const) {
     expect(await p.key(letter)).toBe(true)
     expect(await p.text()).toContain(label)
   }
   expect(await p.selected()).toContain('storefront')
+  // the removed tabs' letters are the engine's again
+  for (const gone of ['a', 'g']) expect(await p.key(gone)).toBe(false)
   await p.key('return')
+  expect(await p.text()).toContain('esc back')
   expect(await p.key('l')).toBe(true)
   expect(await p.text()).toContain('OUTCOME')
   expect(await p.text()).not.toContain('esc back')
@@ -165,14 +170,14 @@ test('keys: p a g l u q switch the tabs, also out of a detail, and each tab keep
 })
 
 test('keys: while the answer field has the focus every letter and Enter are text; Esc still goes back', async ($, on) => {
-  const p = await panel($, on, seeded)
+  const p = await panel($, on, quiet)
   await p.key('return')
   expect(await p.text()).toContain('click a letter')
   await p.focus('ans-docs-site')
-  for (const key of ['p', 'a', 'g', 'l', 'u', 'q', 'j', 'k', 'up', 'down', 'return']) expect(await p.key(key)).toBe(false)
+  for (const key of ['p', 'l', 'u', 'q', 'j', 'left', 'right', 'k', 'up', 'down', 'return']) expect(await p.key(key)).toBe(false)
   expect(await p.text()).toContain('esc back')
   // off the field the letters switch tabs again
-  await p.focus('chat-docs-site')
+  await p.focus('back-list')
   expect(await p.key('l')).toBe(true)
   await p.key('p')
   await p.key('return')
@@ -199,6 +204,7 @@ test('keys: Enter on another button presses that button, not the row', async ($,
   }
   await p.focus(undefined)
   expect(await p.key('return')).toBe(true)
+  expect(await p.text()).toContain('▾ docs-site')
   await p.ui.unmount()
 })
 
@@ -220,7 +226,7 @@ test('keys: moving on takes the ring along, so Enter never presses a button that
 })
 
 test('keys: in a question Enter goes to the answer field, and b goes back', async ($, on) => {
-  const p = await panel($, on, seeded)
+  const p = await panel($, on, quiet)
   await p.key('return')
   expect(await p.key('return')).toBe(true)
   expect(p.focused).toEqual(['ans-docs-site'])
@@ -238,7 +244,7 @@ test('keys: in a question Enter goes to the answer field, and b goes back', asyn
 // the kit's presses run in the plugin's own copy of the module, so the two closers are called directly, on
 // the copy whose hooks this file drives
 test('closing a banner or the peek view leaves no old button for Enter to press', async ($, on) => {
-  const p = await panel($, on, seeded)
+  const p = await panel($, on, quiet)
   for (const [button, close] of [
     ['open-cancel', () => dismiss(p.own, '#open')],
     ['switch-ok', () => dismiss(p.own, '#switch')],
@@ -257,19 +263,21 @@ test('closing a banner or the peek view leaves no old button for Enter to press'
 })
 
 test('leaving a detail withdraws "pause now?"', async ($, on) => {
-  const p = await panel($, on, seeded)
-  for (const leave of ['escape', 'l']) {
+  const p = await panel($, on, { ...seeded, expanded: ['proj:shop-api'] })
+  const toLead = async () => {
     await p.key('p')
     await p.key('home')
-    await p.key('down')
-    await p.key('down')
+    for (let i = 0; i < 3; i++) await p.key('down')
+    expect(await p.selected()).toContain('lead')
     await p.key('return')
+  }
+  for (const leave of ['escape', 'l']) {
+    await toLead()
     expect(await p.text()).toContain('s: pause')
     await p.ui.press({ key: 'pause-shop-api' })
     expect(await p.text()).toContain('pause now?')
     await p.key(leave)
-    await p.key('p')
-    await p.key('return')
+    await toLead()
     expect(await p.text()).toContain('s: pause')
     expect(await p.text()).not.toContain('pause now?')
     await p.key('escape')
@@ -278,7 +286,7 @@ test('leaving a detail withdraws "pause now?"', async ($, on) => {
 })
 
 test('keys: the peek view gives up only Esc, back to the detail it was opened from', async ($, on) => {
-  const p = await panel($, on, { ...seeded, view: '' })
+  const p = await panel($, on, { ...quiet, view: '' })
   await p.key('return')
   p.seed('view', FULL.agents[1]!.name)
   for (const key of ['p', 'j', 'return']) expect(await p.key(key)).toBe(false)
@@ -303,6 +311,7 @@ test('wheel: moves the selection in a list and scrolls as usual in a detail', as
   const p = await panel($, on, seeded)
   expect(await p.wheel(2)).toBe(true)
   expect(await p.selected()).toContain('shop-api')
+  await p.key('l')
   await p.key('return')
   expect(await p.wheel(1)).toBe(false)
   await p.ui.unmount()
@@ -315,7 +324,7 @@ test('80 ledger rows at 44 columns: every row can be reached and the tab row nev
     const lines = await p.lines()
     expect(lines.length).toBe(30)
     expect(lines.at(-2)).toContain('[Ledger]')
-    expect(lines.at(-2)).toContain('Qs')
+    expect(lines.at(-2)).toContain('Questions')
     expect(lines.at(-3)).toContain(position)
   }
   await check('1-22 of 80')
@@ -360,5 +369,44 @@ test('keys: an empty tab takes no movement and no Enter', async ($, on) => {
   await p.key('u')
   for (const key of ['down', 'j', 'return', 'end']) expect(await p.key(key)).toBe(false)
   expect(await p.text()).toContain('Nothing is queued.')
+  await p.ui.unmount()
+})
+
+test('keys: right expands a project, left folds it from the project or from a child', async ($, on) => {
+  const p = await panel($, on, seeded)
+  await p.key('down')
+  await p.key('down')
+  expect(await p.selected()).toContain('▸ shop-api')
+  expect(await p.key('left')).toBe(false)
+  expect(await p.key('right')).toBe(true)
+  expect(await p.selected()).toContain('▾ shop-api')
+  expect(await p.key('right')).toBe(false)
+  await p.key('down')
+  await p.key('down')
+  await p.key('down')
+  expect(await p.selected()).toContain('builder')
+  expect(await p.key('left')).toBe(true)
+  expect(await p.selected()).toContain('▸ shop-api')
+  expect(await p.text()).not.toContain('builder')
+  await p.key('right')
+  expect(await p.key('left')).toBe(true)
+  expect(await p.selected()).toContain('▸ shop-api')
+  await p.ui.unmount()
+})
+
+test('keys: Enter expands, Enter on a child opens its detail, Esc returns to that child', async ($, on) => {
+  const p = await panel($, on, seeded)
+  await p.key('down')
+  await p.key('down')
+  expect(await p.key('return')).toBe(true)
+  await p.key('down')
+  await p.key('down')
+  const row = await p.selected()
+  expect(row).toContain('designer')
+  expect(await p.key('return')).toBe(true)
+  expect(await p.text()).toContain('TASK GIVEN')
+  expect(await p.key('left')).toBe(false)
+  expect(await p.key('escape')).toBe(true)
+  expect(await p.selected()).toBe(row)
   await p.ui.unmount()
 })

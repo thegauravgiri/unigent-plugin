@@ -14,6 +14,8 @@ export type Proj = {
   /** when result.md was last written, epoch ms; 0 when there is none */
   resultAt: number
   branch: string
+  /** the registry's Base column: the branch task branches are cut from */
+  base: string
 }
 export type Board = {
   projects: Proj[]
@@ -35,7 +37,20 @@ export type Nav = {
 /** Ledger and queue rows as cells (the file's columns, trimmed). Newest ledger row first. */
 export type Lists = { ledger: string[][]; queue: string[][] }
 
-/** A Claude session unigent dispatched, as `claude agents --json` lists it. */
+/** A subagent a session started, from the files Claude Code keeps beside that session's transcript. */
+export type Helper = {
+  id: string
+  /** builder, designer, researcher, verifier or another agent type */
+  role: string
+  /** the task it was given, in the few words its lead wrote */
+  what: string
+  state: 'working' | 'done' | 'idle'
+  startedAt: number
+  /** when its transcript was last written, epoch ms */
+  lastAt: number
+}
+
+/** An open Claude session of a project, as `claude agents --json` lists it. */
 export type LiveAgent = {
   /** short id, e.g. 138ad7bf */
   id: string
@@ -44,6 +59,9 @@ export type LiveAgent = {
   /** session name, e.g. shop-api-20260101-0900-fix-the-slow-search-L1 */
   name: string
   project: string
+  /** lead: a session unigent dispatched; session: any other open session in the project's folder */
+  role: 'lead' | 'session'
+  helpers: Helper[]
   taskId: string
   level: string
   /** working | blocked | ... */
@@ -95,7 +113,7 @@ declare module 'claude-code' {
       draft: Shaped<Record<string, string>>
       /** when the owner last opened each project's chat, epoch ms (for unread dots) */
       seen: Shaped<Record<string, number>>
-      /** the board's main view: projects (default), agents, registry, ledger, queue or questions */
+      /** the board's main view: projects (default), ledger, queue or questions */
       tab: Shaped<string>
       lists: Shaped<Lists>
       nav: Shaped<Nav>
