@@ -12,6 +12,9 @@
                      The Stop hook does the same for a turn that ends without a task result.
   hook.py sync <project>   collect a task's files into its task home (used by status.sh).
   hook.py home <project>   print the latest task's home folder.
+  hook.py interim <project> <session> <since> <why>
+                     before the watchdog stops a session: keep the result.md written since <since> (epoch), else
+                     write an interim one (Status: blocked) from the task folder and git; print which it did.
 
 Only sessions whose working folder is a registered project (or unigent itself, for archive) are touched.
 A hook must never break a session, so every path exits 0.
@@ -198,6 +201,60 @@ def log_turn(data):
     usage.record(ROOT, row["Task ID"], "finished")   # last, so a failure here costs nothing else
 
 
+def interim(row, sid, since, why):
+    """What the owner finds after a watchdog stop: the session's own result, or what can be seen from outside.
+    Only file names, the branch and counts: nothing is read from the conversation."""
+    tid = row.get("Task ID", "-")
+    if tid in ("-", "") or row["Session"] != sid:
+        return ""
+    sync_task(row)
+    home = task_home(row["Path"], tid)
+    result = os.path.join(home, "result.md")
+    if os.path.isfile(result) and os.path.getmtime(result) >= since:
+        with open(result, encoding="utf-8", errors="replace") as f:
+            if is_result(f.read()):
+                return "result.md kept"
+    os.makedirs(home, exist_ok=True)
+    if os.path.isfile(result):  # an earlier turn's: still wanted, but it does not describe this one
+        os.replace(result, os.path.join(home, "result-previous.md"))
+
+    def first(name):
+        try:
+            with open(os.path.join(home, name), encoding="utf-8", errors="replace") as f:
+                return f.readline().strip()
+        except OSError:
+            return ""
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", wt] + list(args), capture_output=True, text=True)
+        return r.stdout.rstrip() if r.returncode == 0 else ""
+
+    wt = first("worktree.txt")
+    wt = wt if os.path.isdir(wt) else row["Path"]
+    branch = first("branch.txt") or git("rev-parse", "--abbrev-ref", "HEAD")
+    changed = [line[3:] for line in git("status", "--porcelain").splitlines()]
+    base = row.get("Base", "-")
+    base = "origin/" + base if base not in ("-", "") else "origin/HEAD"
+    ahead = git("rev-list", "--count", base + "..HEAD")
+    found = [n for n in TASK_FILES if n != "result.md" and os.path.isfile(os.path.join(home, n))]
+    more = f" and {len(changed) - 15} more" if len(changed) > 15 else ""
+    lines = [
+        "# Task result",
+        "Status: blocked",
+        "Interim: written by the watchdog, not by the session",
+        f"Summary: The watchdog stopped session {sid} ({why}) before it wrote a result.",
+        f"Evidence: task files: {', '.join(found) or 'none'}; commits ahead of {base}: {ahead or 'unknown'}; "
+        f"uncommitted files: {len(changed)}",
+        f"Files changed: {', '.join(changed[:15]) + more if changed else 'none uncommitted'}",
+        f"Branch: {branch if branch and branch != 'HEAD' else 'none'}",
+        f"Open questions: none",
+        f"Next step: reply to resume it (the conversation is kept), or look at {wt}",
+    ]
+    with open(result, "w", encoding="utf-8", newline="\n") as f:
+        f.write(scrub("\n".join(lines) + "\n"))
+    return "interim result.md written"
+
+
 def failed_turn(data, row):
     """The turn ended on a transient API/network error, not on a result or a question, and auto-resume is on.
     Never for a paused session, and not while a helper still runs (the lead continues by itself then)."""
@@ -268,6 +325,11 @@ def waiting(data):
 
 def main():
     try:
+        if sys.argv[1] == "interim":
+            r = reg.find(reg.load()[3], sys.argv[2])
+            if r:
+                print(interim(r, sys.argv[3], float(sys.argv[4]), sys.argv[5]))
+            return
         if sys.argv[1] in ("sync", "home"):
             r = reg.find(reg.load()[3], sys.argv[2])
             if r and sys.argv[1] == "sync":

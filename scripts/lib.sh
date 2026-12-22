@@ -337,6 +337,10 @@ else:
   echo "$age"
 }
 
+# interim_result <result.md>: success when the watchdog wrote it for a session it stopped. It tells the owner
+# what was found; it does not mean the session finished, so status and auto-resume look past it.
+interim_result() { grep -q '^Interim: written by the watchdog' "$1" 2>/dev/null; }
+
 # autoresume_pending <project>: success while an auto-resume worker (scripts/autoresume.sh) is waiting to retry.
 autoresume_pending() {
   local f="$UNIGENT/.unigent/autoresume/$1.pid"

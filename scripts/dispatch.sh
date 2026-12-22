@@ -459,6 +459,8 @@ if [ -n "$REUSE_OLD" ]; then claude stop "$REUSE_OLD" >/dev/null 2>&1 || true; f
 drop_worktree() { # undo our own worktree when the launch fails: it holds no commits yet
   [ -z "$WT_NEW" ] || { git -C "$WT_TOP" worktree remove --force "$WT_PATH" >/dev/null 2>&1; git -C "$WT_TOP" branch -D "$WT_BRANCH" >/dev/null 2>&1; } || true
 }
+# Until the session is listed, cleanup (which status runs in the background) must leave the new worktree alone.
+: > "$TASK_DIR/launching"; trap 'rm -f "$TASK_DIR/launching"' EXIT
 if [ $RESUME = 0 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
   if git -C "$WT_TOP" show-ref --verify --quiet "refs/heads/$WT_BRANCH"; then
     git -C "$WT_TOP" worktree add -q "$WT_PATH" "$WT_BRANCH" 2>&1 || { rm -rf "$TASK_DIR"; die "could not create the worktree $WT_PATH"; }

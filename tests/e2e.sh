@@ -9,6 +9,7 @@ set -u
 # Never run against a real home: fail before anything is written (see tests/home-guard.sh).
 bash "$(dirname "$0")/home-guard.sh" || { echo "e2e: refusing to run" >&2; exit 2; }
 export UNIGENT_NOTIFY=off   # tests never send real desktop notifications
+export UNIGENT_STATUS_WAIT=60   # status waits for its background jobs, so checks see their output; the timing checks set their own
 P=${UNIGENT_PLUGIN:-$(cd "$(dirname "$0")/.." && pwd)}; U="$P/bin/unigent"; pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
@@ -1008,6 +1009,53 @@ check "approval: guard allows verify and normal commands" "! (echo '{\"tool_inpu
 check "approval: task-session guard denies it too" "echo '{\"tool_input\":{\"command\":\"unigent approve app yes\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "approval: orchestrator hook and rules are in place" "grep -q -- '--approve-only' $P/hooks/hooks.json && grep -q 'Never run .unigent approve. yourself' $P/templates/orchestrator.md"
 rm -f ~/uhome/approval; $U reg set app Status=idle Session=- >/dev/null
+
+# ---- reliability: a slow remote, CI or hook never holds up status; the watchdog and subagents ----
+SL=~/dev/slowp; mkdir -p $SL $HOME/slowbin
+( cd $SL && git init -q && echo "# s" > CLAUDE.md && git add -A && git commit -qm init && git remote add origin git@github.com:o/slowp.git && git update-ref refs/remotes/origin/main HEAD )
+$U onboard slowp $SL >/dev/null
+printf '#!/usr/bin/env bash\nsleep 60\n' > $HOME/slowbin/ssh; printf '#!/usr/bin/env bash\nsleep 60; echo "[]"\n' > $HOME/slowbin/gh; chmod +x $HOME/slowbin/*
+LT=$SL/.git/unigent/tasks/20260101-0000-live; mkdir -p $LT; echo "Live change: yes" > $LT/brief.md; echo "abc12345 2026-01-01 origin/main" > $LT/merged.txt
+timed() { local s=$(date +%s); env PATH=$HOME/slowbin:$PATH GIT_SSH_COMMAND=$HOME/slowbin/ssh "$@" > /tmp/slow 2>&1; echo $(( $(date +%s) - s )) > /tmp/slow.s; }
+timed env UNIGENT_FETCH_TIMEOUT=2 UNIGENT_BUILD_TIMEOUT=2 UNIGENT_STATUS_WAIT=30 $U status
+check "negative: a slow fetch is cut off and reported"  "test \$(cat /tmp/slow.s) -le 20 && grep -q 'cleanup: slowp: skipped: fetch of origin/main took over 2s' /tmp/slow"
+check "negative: a slow CI lookup is skipped and said"  "grep -q 'build: skipped (gh took over 2s)' /tmp/slow"
+mkdir -p ~/uhome/hooks; printf '#!/usr/bin/env bash\nsleep 8\n' > ~/uhome/hooks/after-merge.slow; chmod +x ~/uhome/hooks/after-merge.slow
+[ ! -f ~/uhome/hooks/after-merge ] || mv ~/uhome/hooks/after-merge /tmp/after-merge.keep; mv ~/uhome/hooks/after-merge.slow ~/uhome/hooks/after-merge
+HT=$SL/.git/unigent/tasks/20260101-0001-hook; mkdir -p $HT; printf 'Status: done\n' > $HT/result.md; echo feature/hooked > $HT/branch.txt; git -C $SL branch feature/hooked
+timed env UNIGENT_FETCH_TIMEOUT=1 UNIGENT_BUILD_TIMEOUT=1 UNIGENT_STATUS_WAIT=1 $U status
+check "negative: status does not wait for slow cleanup" "test \$(cat /tmp/slow.s) -le 7 && grep -q 'still running after 1s' /tmp/slow && grep -q slowp /tmp/slow"
+sleep 12; timed env UNIGENT_FETCH_TIMEOUT=1 UNIGENT_BUILD_TIMEOUT=1 UNIGENT_STATUS_WAIT=30 $U status
+check "the next status shows what the background run did" "grep -q 'slowp: task 20260101-0001-hook merged.*after-merge hook ok' /tmp/slow"
+rm -f ~/uhome/hooks/after-merge; [ ! -f /tmp/after-merge.keep ] || mv /tmp/after-merge.keep ~/uhome/hooks/after-merge
+LWT=$SL/.claude/worktrees/20260101-0002-new; git -C $SL worktree add -q -b worktree-20260101-0002-new $LWT 2>/dev/null
+mkdir -p $SL/.git/unigent/tasks/20260101-0002-new; : > $SL/.git/unigent/tasks/20260101-0002-new/launching
+check "negative: cleanup leaves a worktree being dispatched" "env GIT_SSH_COMMAND=false $U cleanup slowp && test -d $LWT"
+rm $SL/.git/unigent/tasks/20260101-0002-new/launching
+check "the same worktree goes once dispatch is done"    "env GIT_SSH_COMMAND=false $U cleanup slowp && ! test -d $LWT"
+
+# watchdog, budget 0 so the deadline has passed. The lead's transcript is old, as while it waits on a subagent.
+WID=wdsub001; WFULL=wdsub001-full; WTASK=20260101-0000-wdsub; TR=$HOME/.claude/projects/wd; mkdir -p $TR/$WFULL/subagents
+echo '{}' > $TR/$WFULL.jsonl; touch -t 202601010000 $TR/$WFULL.jsonl; echo '{}' > $TR/$WFULL/subagents/agent-a.jsonl
+$U reg set app Status=working Session=$WID "Task ID=$WTASK" Level=L3 >/dev/null; WH=$($U home app); mkdir -p $WH
+printf '[{"id":"%s","sessionId":"%s","kind":"background","state":"working","status":"busy","pid":4242,"name":"app-%s-L3","cwd":"%s"}]' $WID $WFULL $WTASK $HOME/dev/app > ~/stub/agents.json
+: > ~/stub/stop.log
+UNIGENT_WATCHDOG_INTERVAL=1 nohup bash $P/scripts/watchdog.sh app $WID 0 >/dev/null 2>&1 & WD=$!
+check "negative: a lead with a live subagent is not stopped" "sleep 4; kill -0 $WD && ! grep -qx $WID ~/stub/stop.log && grep -q '| $WTASK | app | L3 | - | watchdog-wait |' ~/uhome/ledger.md"
+touch -t 202601010000 $TR/$WFULL/subagents/agent-a.jsonl
+check "idle with no subagent working: stopped"          "sleep 4; ! kill -0 $WD 2>/dev/null && grep -qx $WID ~/stub/stop.log && grep -q '| $WTASK | app | L3 | - | watchdog-stop | idle after its last turn.*interim result.md written |' ~/uhome/ledger.md"
+check "a stopped session leaves a blocked result.md"    "grep -q '^Status: blocked' $WH/result.md && grep -q '^Interim: written by the watchdog' $WH/result.md && grep -q '^Summary: .*$WID' $WH/result.md && grep -q '^Branch:' $WH/result.md"
+sed -i.bak 's/"state":"working","status":"busy","pid":4242/"state":"stopped"/' ~/stub/agents.json
+check "negative: an interim result does not count as the session's" "$U reg set app Status=stopped >/dev/null; $U status >/dev/null && test \"\$($U reg get app Status)\" = stopped"
+rm -f $TR/$WFULL.jsonl; printf 'Status: done\nSummary: old turn\n' > $WH/result.md; touch -t 202601010000 $WH/result.md
+sed -i.bak 's/"state":"stopped"/"state":"working","status":"busy","pid":4242/' ~/stub/agents.json; $U reg set app Status=working >/dev/null
+UNIGENT_WATCHDOG_INTERVAL=1 bash $P/scripts/watchdog.sh app $WID 0 >/dev/null 2>&1
+check "over budget: interim result, earlier one kept aside" "grep -q '^Status: blocked' $WH/result.md && grep -q 'old turn' $WH/result-previous.md && test \"\$($U reg get app Status)\" = stopped && grep -q 'watchdog-stop | over 0m; interim result.md written |' ~/uhome/ledger.md"
+: > ~/stub/stop.log; $U reg set app Status=working >/dev/null
+printf 'Status: needs input\nSummary: mine\n' > $WH/result.md; touch -t 203001010000 $WH/result.md   # written during this watch
+UNIGENT_WATCHDOG_INTERVAL=1 bash $P/scripts/watchdog.sh app $WID 0 >/dev/null 2>&1
+check "negative: the session's own result is kept"      "grep -q '^Summary: mine' $WH/result.md && grep -q 'result.md kept' ~/uhome/ledger.md"
+rm -f ~/stub/agents.json; $U reg set app Status=idle Session=- "Task ID=-" >/dev/null
 
 # Live board (the mod in panel/): what can be checked without Claude Code; `claude plugin test .` does the rest
 check "live board: hooks.json loads the panel module" "grep -q '\"modules\": \[\"../panel/register.tsx\"\]' $P/hooks/hooks.json && test -f $P/panel/register.tsx"
