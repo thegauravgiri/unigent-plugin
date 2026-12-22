@@ -53,6 +53,8 @@ export type LiveAgent = {
   resultNext: string
   /** local HH:MM of that result; '' when none */
   resultTs: string
+  /** when the current turn began (the owner's or unigent's last message), epoch ms */
+  turnAt?: number
 }
 
 /** One line of an agent's live stream. */

@@ -179,21 +179,21 @@ async function attachSetup($: any, on: any, attach: () => any, self?: 'backgroun
 const OK = () => ({ value: { exitCode: 0, stdout: '', stderr: '' } })
 const drawnText = async (ui: any) => JSON.stringify(await ui.drawn())
 
-test('open ⤢ asks first; Open now hands the terminal over', async ($, on) => {
+test('chat asks first; Open now hands the terminal over', async ($, on) => {
   const { attached } = await attachSetup($, on, OK, 'interactive')
   const ui = await mount($, 'terminal')
-  const main: any = await ui.find({ key: 'attach-main' })
-  expect(main?.type).toBe('Button')
-  expect(main?.props?.variant).toBe('primary')
+  expect((await ui.find({ key: 'attach-main' }))?.type).toBe('Button')
   await ui.press({ key: 'attach-main' })
   expect(attached).toEqual([])
-  expect(await drawnText(ui)).toContain('press ← (agent list), then Esc')
+  expect(await drawnText(ui)).toContain('Back to unigent: ← then Esc')
   await ui.press({ key: 'open-now' })
   expect(attached).toEqual([{ argv: ['claude', 'attach', AGENT.id], terminal: true, cwd: '/home/sample/uhome' }])
   await ui.press({ key: 'back' })
-  const row: any = await ui.find({ key: 'att-shop-api' })
-  expect(row?.type).toBe('Button')
-  expect(JSON.stringify(row)).toContain('open ⤢')
+  expect(await ui.find({ key: 'chat-shop-api' })).toBeUndefined()
+  await ui.press({ key: 'row-shop-api' })
+  for (const key of ['chat-shop-api', 'peek-shop-api']) expect((await ui.find({ key }))?.type).toBe('Button')
+  await ui.press({ key: 'chat-shop-api' })
+  expect(await ui.find({ key: 'open-now' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -217,13 +217,13 @@ test('open-now resolves although claude attach never returns', async ($, on) => 
   await ui.unmount()
 })
 
-test('background orchestrator: open ⤢ shows the switch banner and hands over nothing', async ($, on) => {
+test('background orchestrator: chat shows the switch banner and hands over nothing', async ($, on) => {
   const { attached, copied } = await attachSetup($, on, OK, 'background')
   const ui = await mount($, 'terminal')
   await ui.press({ key: 'attach-main' })
   expect(await ui.find({ key: 'switch-ok' })).toBeDefined()
   expect(await ui.find({ key: 'open-now' })).toBeUndefined()
-  expect(await drawnText(ui)).toContain('open the agent list')
+  expect(await drawnText(ui)).toContain('Switch the main window to')
   expect(copied).toEqual(['shop-api'])
   expect(attached).toEqual([])
   await ui.unmount()
@@ -247,5 +247,27 @@ test('claude attach refused otherwise: nothing thrown, the switch banner says ho
   await ui.press({ key: 'open-now' })
   expect(await ui.find({ key: 'switch-ok' })).toBeDefined()
   expect(toasts.at(-1)).toContain('agent list')
+  await ui.unmount()
+})
+
+test('only one row is expanded at a time', async ($, on) => {
+  const row = (name: string) => `| ${name} | /work/${name} | idle | - | search | - | 20260101-0900-sample-task | L1 |\n`
+  machine(on, {
+    '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
+    '/home/sample/uhome/registry.md':
+      '| Project | Path | Status | Session | Task | Updated | Task ID | Level |\n|---|---|---|---|---|---|---|---|\n' +
+      row('shop-api') +
+      row('docs-site'),
+    '/work/shop-api/.git/unigent/tasks/20260101-0900-sample-task/result.md': 'Status: done\nSummary: Sample shop summary.\n',
+    '/work/docs-site/.git/unigent/tasks/20260101-0900-sample-task/result.md': 'Status: done\nSummary: Sample docs summary.\n',
+  })
+  await $.command.run({ command: 'unigent', args: '' } as any)
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'fold-idle' })
+  await ui.press({ key: 'row-shop-api' })
+  expect(await drawnText(ui)).toContain('Sample shop summary.')
+  await ui.press({ key: 'row-docs-site' })
+  expect(await drawnText(ui)).toContain('Sample docs summary.')
+  expect(await drawnText(ui)).not.toContain('Sample shop summary.')
   await ui.unmount()
 })

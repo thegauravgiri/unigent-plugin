@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- **Live board: minimal redesign.** One line per project (glyph, name, activity, age), no section headers, borders, levels or hotkey numbers. Click a row to expand it (one at a time): summary, next step, branch, then `chat`, `peek` and, while running, `pause`. Questions are capped with `more ▸`, options are listed one per line, idle projects fold into `N idle ▸`, and the chat view shows the last 10 events with the brief folded. Hotkeys are now `n`, `o`, `p` and `b`.
+
 ## 0.3.2
 
 - **Live board: the plugin's panel is now the only copy.** `open ⤢` first shows how to come back (← then Esc) and hands over the terminal on `Open now`. When the orchestrator itself runs as a background session there is no terminal to hand over, so it shows how to switch through the agent list instead (also shown if the handover fails). Buttons answer at once and do their work in the background. Agent and other sessions only register `/unigent` and `/agent` and start polling on first use. Upgrading from a local copy: see README "Live board".

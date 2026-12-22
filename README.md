@@ -132,28 +132,30 @@ A panel beside the chat that shows what every project is doing. It comes with th
 - In any other session, including an agent session, it only offers `/unigent` and `/agent <project>` (one project's running agent), and reads nothing until you use one.
 - Without a home folder it says `unigent home not set up: run /unigent:setup`.
 
-Sections:
+The board has one line per project: a mark, the name, what it is doing or what comes next, and its age.
 
-- **▲ cards** at the top: projects waiting for you (a question or a failure). Pick an offered option or type an answer and press Enter; it goes through `unigent reply`.
-- **RUNNING**: sessions working now, with run time against the level's budget, what they are doing, and `pause` (press twice).
-- **TO REVIEW**: results done in the last 24 hours, with the next step. A `•` marks one you have not opened.
-- **IDLE** and **OTHER**: folded until opened.
-- **open ⤢** (rows and ▲ cards) takes you to that agent's own session, so you talk to it directly. What happens depends on how the orchestrator runs:
-  - **In a terminal:** a banner says how to come back; `Open now` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
+- **▲ items** at the top are waiting for you (a question or a failure). Long questions open with `more ▸`. Press an option letter or type an answer, then Enter; it goes through `unigent reply`.
+- **●** rows are running; **✓** rows are results from the last 24 hours, bold until you have opened them.
+- **N idle ▸** folds everything else, most recent first, with today's task count and `cleanup` at the bottom.
+
+Click a row to expand it (one at a time): the summary, `Next:`, the branch, then `chat`, `peek` and, while running, `pause` (press twice).
+
+- **chat** takes you to that agent's own session, so you talk to it directly. What happens depends on how the orchestrator runs:
+  - **In a terminal:** the board asks first; `Open` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
   - **As a background session** (shown through the agent view): there is no terminal to hand over, so a banner tells you to press ← to open the agent list and pick the agent (its project name is copied); to come back press ← again and pick unigent.
   - If the handover fails, the same agent-list banner is shown (on Windows, for example). While Claude is busy replying, the `claude attach <id>` command is copied instead.
-- **watch ▸** (rows) shows the conversation inside the panel, with `⤢ Open in main chat` and a one-line quick message for a follow-up. A line under the conversation says what you last sent and when it was delivered.
+- **peek** shows the conversation inside the panel: the last 10 events, with the task brief folded and a box to send a one-line message.
 
 Hotkeys (with the panel focused):
 
 | Key | Does |
 | --- | --- |
-| `1`-`9` | open ⤢ an active project's agent, in the order shown |
-| `o` | in a panel chat view: open that agent in the main chat |
 | `n` | jump to the first answer box |
-| `r` | refresh now (it also refreshes every few seconds) |
-| `i` / `o` | unfold IDLE / OTHER |
-| `b` | back to the board from a chat (press Esc first if you are typing) |
+| `o` | chat: the expanded row's agent, or the one you are peeking at |
+| `p` | peek at the expanded row's agent |
+| `b` | back to the board (press Esc first if you are typing) |
+
+The time at the top right refreshes the board when pressed; it also refreshes every few seconds.
 
 The panel does not approve anything. With signed approval on, a high-risk step still needs `unigent approve`, run by you in your own terminal or with `!`; the panel only offers to copy that command. An answer typed in the panel is a relayed reply, not an approval.
 
