@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end checks for the unigent plugin with a stub `claude` CLI: setup, discover, onboard, dispatch
-# (caps, trust, dormant, L3, usage guard), hooks, git guard, replies, push and cleanup.
+# (caps, trust, dormant, L3, usage guard), hooks, git guard, replies, push, pr, preferences and cleanup.
 # It writes to $HOME (git config, ~/.claude.json, a test home), so run it in a container or a throwaway HOME:
 #   docker run --rm -v "$PWD":/plugin:ro -e UNIGENT_TEST_ALLOW_HOME=1 debian:stable-slim bash -c \
 #     'apt-get update -qq && apt-get install -y -qq git python3 npm >/dev/null && bash /plugin/tests/e2e.sh'
@@ -1200,6 +1200,81 @@ T6=20260103-0006-noresult; task $T6 ""; fresh; agents "$(sess dddd0007 done idle
 check "close: idle without a result: --finished keeps it, by name it closes" "$U close closer --finished | grep -q 'closed 0 finished' && ! $U close closer dddd0007 --finished && ! grep -q . ~/stub/stop.log && $U close closer dddd0007 | grep -q '^closed:'"
 check "close: unknown session and project are refused" "! $U close closer ffff9999 && ! $U close nosuch --finished"
 rm -f ~/stub/agents.json
+
+# ---- personal preferences: <home>/prefs.md and the git-host account push and pr use. Placeholder accounts only ----
+AD=$HOME/acct; mkdir -p $AD; : > $AD/calls
+cat > $AD/gh <<'S'
+#!/usr/bin/env bash
+D=$HOME/acct; echo "gh $*" >> $D/calls
+case "$1 $2" in
+  "config get") cat $D/gh.active 2>/dev/null ;;
+  "auth switch") u=""; while [ $# -gt 0 ]; do [ "$1" = --user ] && u=$2; shift; done
+    if grep -qx "$u" $D/gh.logged; then echo "$u" > $D/gh.active; else echo "no accounts matched that criteria" >&2; exit 1; fi ;;
+  "pr list") echo '[]' ;;
+  "pr create") echo "https://h.example/o/r/new" ;;
+esac
+S
+cat > $AD/glab <<'S'
+#!/usr/bin/env bash
+echo "glab $*" >> $HOME/acct/calls; echo '{"username":"personal-account"}'
+S
+cat > $AD/az <<'S'
+#!/usr/bin/env bash
+echo "az $*" >> $HOME/acct/calls; echo personal-account
+S
+chmod +x $AD/gh $AD/glab $AD/az
+printf 'personal-account\nwork-account\n' > $AD/gh.logged
+acct() { env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN -u AZURE_DEVOPS_EXT_PAT PATH=$AD:$PATH "$@"; }
+AB=feature/acct
+( cd $PRA && git checkout -q -b $AB origin/dev && echo a > acct.txt && git add -A && git commit -qm "account demo" && git checkout -q main )
+reset_acct() { prurl "${1:-git@github.com:acme/app.git}"; echo personal-account > $AD/gh.active; : > $AD/calls
+  git -C $PRB update-ref -d refs/heads/$AB; git -C $PRA update-ref -d refs/remotes/origin/$AB; }
+pushed() { git -C $PRB show-ref --verify --quiet refs/heads/$AB; }
+apush() { acct $U push prp $AB "$@" > /tmp/ac 2>&1; }
+apr() { acct $U pr prp $AB "$@" > /tmp/ac 2>&1; }
+PF=~/uhome/prefs.md; rm -f $PF
+check "prefs: the plugin ships no preferences file"         "test ! -e $P/templates/home/prefs.md && test ! -e $PF && $U prefs | grep -q 'no preferences set'"
+check "prefs: none -> push as before, no account call"      "reset_acct; apush && pushed && ! grep -q . $AD/calls && ! grep -q '^account:' /tmp/ac"
+check "prefs: none -> pr as before, no account switch"      "reset_acct; apr && pushed && ! grep -qE 'auth|config' $AD/calls && ! grep -q '^account:' /tmp/ac"
+check "prefs: set, show, replace, unset"                    "$U prefs set gh-account owner=acme personal-account && $U prefs set gh-account owner=acme work-account && $U prefs | grep -qx 'gh-account owner=acme: work-account' && test \$(grep -c '^gh-account' $PF) = 1 && $U prefs unset gh-account owner=acme && ! grep -q '^gh-account' $PF && ! $U prefs unset gh-account owner=acme"
+FAKE=ghp_$(printf 'x%.0s' $(seq 1 36))   # credential-shaped, not a credential
+check "prefs: refuses unknown keys, projects and tokens"    "! $U prefs set git-user owner=acme work-account && ! $U prefs set gh-account project=nosuch work-account && ! $U prefs set gh-account owner=acme $FAKE && ! grep -qE '^gh-account|ghp_' $PF"
+$U prefs set gh-account owner=ACME work-account >/dev/null
+check "prefs: push by remote owner switches gh and says so" "reset_acct; apush && pushed && grep -q 'auth switch --hostname github.com --user work-account' $AD/calls && grep -q '^account: gh account work-account on github.com (preference owner=ACME); switched from personal-account' /tmp/ac && grep -q 'SSH key' /tmp/ac"
+check "prefs: already active -> no switch"                  "reset_acct; echo work-account > $AD/gh.active; apush && pushed && ! grep -q 'auth switch' $AD/calls && grep -qx 'account: gh account work-account (preference owner=ACME)' /tmp/ac"
+check "prefs: dry run reports the account, changes nothing" "reset_acct; apush --dry-run && grep -q 'would use gh account work-account' /tmp/ac && ! grep -q . $AD/calls && ! pushed && apr --dry-run && grep -q 'would use gh account work-account' /tmp/ac && ! grep -q . $AD/calls"
+check "prefs: another owner is left alone"                  "reset_acct git@github.com:other/app.git; apush && pushed && ! grep -q . $AD/calls"
+check "prefs: pr switches before it opens the request"      "reset_acct; apr && pushed && grep -q '^account: gh account work-account' /tmp/ac && test \$(grep -n 'auth switch' $AD/calls | cut -d: -f1) -lt \$(grep -n 'pr create' $AD/calls | cut -d: -f1)"
+$U reg set prp Group=team >/dev/null; $U prefs set gh-account group=team personal-account >/dev/null
+check "prefs: the group beats the owner"                    "reset_acct; apush && grep -q 'personal-account (preference group=team)' /tmp/ac"
+$U prefs set gh-account project=prp work-account >/dev/null
+check "prefs: the project beats the group"                  "reset_acct; apush && grep -q 'work-account on github.com (preference project=prp)' /tmp/ac"
+cat > $PRA/.git/hooks/pre-push <<'S'
+#!/bin/sh
+echo "$GIT_CONFIG_PARAMETERS" > "$HOME/acct/gitcfg"
+S
+chmod +x $PRA/.git/hooks/pre-push
+check "prefs: an https push signs in through gh"            "reset_acct https://github.com/acme/app.git; apush && pushed && grep -q 'gh auth git-credential' $AD/gitcfg && ! grep -q 'SSH key' /tmp/ac"
+rm -f $PRA/.git/hooks/pre-push
+$U prefs set gh-account project=prp ghost-account >/dev/null
+check "negative: account not logged in -> push stops, nothing sent" "reset_acct; ! apush && grep -q 'cannot switch gh to ghost-account' /tmp/ac && grep -q 'nothing was pushed' /tmp/ac && ! pushed"
+check "negative: account not logged in -> pr stops, nothing sent"   "reset_acct; ! apr && grep -q 'cannot switch gh to ghost-account' /tmp/ac && ! pushed && ! grep -q 'pr create' $AD/calls"
+$U prefs set gh-account project=prp work-account >/dev/null
+check "negative: GH_TOKEN would override the account"       "reset_acct; ! env PATH=$AD:\$PATH GH_TOKEN=YOUR_API_KEY $U push prp $AB > /tmp/ac 2>&1 && grep -q 'GH_TOKEN is set' /tmp/ac && ! grep -q YOUR_API_KEY /tmp/ac && ! pushed"
+check "negative: a token in the remote URL stops, unprinted" "reset_acct https://x-access-token:YOUR_API_KEY@github.com/acme/app.git; ! apush && grep -q 'carries its own credentials' /tmp/ac && ! grep -q YOUR_API_KEY /tmp/ac && ! pushed"
+check "negative: unknown host with a preference stops"      "reset_acct git@github-work:acme/app.git; ! apush && grep -q 'does not know the host' /tmp/ac && ! pushed"
+cp $PF /tmp/prefs.ok; echo 'gh-account: work-account' >> $PF
+check "negative: an unreadable account line stops the push" "reset_acct; ! apush && grep -q 'cannot understand this line' /tmp/ac && ! pushed"
+cp /tmp/prefs.ok $PF
+$U prefs set glab-account project=prp work-account >/dev/null; $U prefs set az-account project=prp work-account >/dev/null
+check "negative: glab on another account says how to sign in" "reset_acct git@gitlab.acme.invalid:grp/app.git; ! apush && grep -q 'glab auth login --hostname gitlab.acme.invalid' /tmp/ac && ! pushed"
+check "negative: az on another account says how to sign in"   "reset_acct git@ssh.dev.azure.com:v3/org/proj/repo; ! apush && grep -q 'Run: az login (as work-account)' /tmp/ac && ! pushed"
+$U prefs set az-account project=prp personal-account >/dev/null
+check "prefs: az on the right account pushes"               "reset_acct git@ssh.dev.azure.com:v3/org/proj/repo; apush && pushed && grep -q '^account: az account personal-account' /tmp/ac"
+owner_of() { python3 -I -c 'import sys;sys.path.insert(0,sys.argv[1]);import prefs;print(prefs.remote_owner(sys.argv[2]))' $P/scripts "$1"; }
+check "prefs: owner of each Azure remote URL form"          "for u in git@ssh.dev.azure.com:v3/org/p/r https://dev.azure.com/org/p/_git/r https://org.visualstudio.com/p/_git/r; do test \"\$(owner_of \$u)\" = org || exit 1; done"
+check "prefs: orchestrator rules and help name the command" "grep -q 'unigent prefs set' $P/templates/orchestrator.md && $U help | grep -q 'unigent prefs'"
+rm -f $PF; $U reg set prp Group=- >/dev/null
 
 unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"

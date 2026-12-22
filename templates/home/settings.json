@@ -16,6 +16,7 @@
       "Bash(unigent onboard:*)",
       "Bash(unigent cleanup:*)",
       "Bash(unigent reg:*)",
+      "Bash(unigent prefs:*)",
       "Bash(unigent home:*)",
       "Bash(unigent sync:*)",
       "Bash(unigent template:*)",

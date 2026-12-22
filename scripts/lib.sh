@@ -391,3 +391,71 @@ autoresume_pending() {
   local f="$UNIGENT/.unigent/autoresume/$1.pid"
   [ -f "$f" ] && kill -0 "$(cat "$f" 2>/dev/null)" 2>/dev/null
 }
+
+# use_account <project> <repo> <remote> <dry-run 0|1>: the owner's account preference (<home>/prefs.md, set with
+# `unigent prefs`) for push and pr. Silent when there is none. Otherwise it makes sure that account is the active
+# one (gh: switches to it; glab, az: checks only) and dies when it cannot, so nothing goes out under another one.
+# Sets GIT_AUTH, the git options for this remote's fetch and push.
+use_account() {
+  GIT_AUTH=()
+  [ -f "$UNIGENT/prefs.md" ] || return 0
+  local project=$1 dry=$4 fetch push url info kind host cli hit="" want why group user who before="" out v
+  fetch=$(git -C "$2" remote get-url "$3"); push=$(git -C "$2" remote get-url --push "$3")
+  url=$push; info=$(pyx -I "$CODE/scripts/pr.py" host "$push" x x)
+  if ! printf '%s\n' "$info" | grep -q '^host=..'; then url=$fetch; info=$(pyx -I "$CODE/scripts/pr.py" host "$fetch" x x); fi
+  kind=$(printf '%s\n' "$info" | sed -n 's/^kind=//p'); host=$(printf '%s\n' "$info" | sed -n 's/^host=//p')
+  group=$(reg get "$project" Group)
+  case $kind in github) cli=gh ;; azure) cli=az ;; gitlab) cli=glab ;; *) cli="" ;; esac
+  if [ -z "$cli" ]; then
+    [ ${#host} -ge 2 ] || return 0   # a local path: there is no account to choose
+    for cli in gh glab az; do
+      hit=$(pyx -I "$CODE/scripts/prefs.py" match "$cli" "$project" "$group" "$fetch" "$push") || exit 1
+      [ -z "$hit" ] || die "$project has an account preference ($cli ${hit%%$'\t'*}), but unigent does not know the host '$host', so it cannot check the account. Nothing was pushed. Push it yourself, or remove the preference (unigent prefs)."
+    done
+    return 0
+  fi
+  hit=$(pyx -I "$CODE/scripts/prefs.py" match "$cli" "$project" "$group" "$fetch" "$push") || exit 1
+  [ -n "$hit" ] || return 0
+  IFS=$'\t' read -r want why <<< "$hit"
+  if [ "$dry" = 1 ]; then echo "account: would use $cli account $want (preference $why)"; return 0; fi
+  command -v "$cli" >/dev/null 2>&1 || die "the preference $why asks for $cli account $want, but $cli is not installed, so the account cannot be checked. Nothing was pushed."
+  # a user or password written into the remote URL beats any CLI account
+  user=$(printf '%s' "$url" | sed -nE 's#^https?://([^/@]*)@.*#\1#p')
+  case $user in
+    *:*) die "the remote URL of $project carries its own credentials, so $cli account $want would not be used. Remove them from the URL. Nothing was pushed." ;;
+    ?*) [ "$cli" != gh ] || [ "$(lower "$user")" = "$(lower "$want")" ] || die "the remote URL of $project names another user than $want. Remove the user from the URL. Nothing was pushed." ;;
+  esac
+  case $cli in
+    gh)
+      case $host in github.com|*.ghe.com) set -- GH_TOKEN GITHUB_TOKEN ;; *) set -- GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN ;; esac
+      for v in "$@"; do
+        [ -z "${!v:-}" ] || die "$v is set and overrides gh's accounts, so $want cannot be selected. Unset it and retry. Nothing was pushed."
+      done
+      before=$(gh config get -h "$host" user 2>/dev/null | tr -d '\r' || true)
+      if [ "$(lower "$before")" != "$(lower "$want")" ]; then
+        out=$(gh auth switch --hostname "$host" --user "$want" 2>&1) || die "cannot switch gh to $want on $host (preference $why): $(printf '%s' "$out" | head -1)
+unigent: nothing was pushed. Log that account in (gh auth login --hostname $host), then retry."
+      fi
+      who=$(gh config get -h "$host" user 2>/dev/null | tr -d '\r' || true)
+      [ "$(lower "$who")" = "$(lower "$want")" ] || die "gh's active account on $host is '${who:-unknown}', not $want. Nothing was pushed." ;;
+    glab)
+      who=$(glab api --hostname "$host" user 2>/dev/null | pyx -I -c 'import json,sys; print(json.load(sys.stdin).get("username",""))' 2>/dev/null | tr -d '\r' || true)
+      [ "$(lower "$who")" = "$(lower "$want")" ] || die "glab is signed in to $host as '${who:-nobody}', but the preference $why asks for $want. Run: glab auth login --hostname $host (as $want), then retry. Nothing was pushed." ;;
+    az)
+      [ -z "${AZURE_DEVOPS_EXT_PAT:-}" ] || die "AZURE_DEVOPS_EXT_PAT is set and overrides the az sign-in, so $want cannot be checked. Unset it and retry. Nothing was pushed."
+      who=$(az account show --query user.name -o tsv 2>/dev/null | tr -d '\r' || true)
+      [ "$(lower "$who")" = "$(lower "$want")" ] || die "az is signed in as '${who:-nobody}', but the preference $why asks for $want. Run: az login (as $want), then retry. Nothing was pushed." ;;
+  esac
+  if [ -n "$before" ] && [ "$(lower "$before")" != "$(lower "$want")" ]; then
+    echo "account: $cli account $want on $host (preference $why); switched from $before, and it stays active"
+  else
+    echo "account: $cli account $want (preference $why)"
+  fi
+  case $url in
+    http://*|https://*)
+      if [ "$cli" = gh ]; then GIT_AUTH=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
+      else echo "note: git itself signs in with its own stored credentials over HTTPS; $cli does not control which"; fi ;;
+    *) [ ${#host} -lt 2 ] || echo "note: git reaches $host over SSH, so the push uses your SSH key, not the $cli account; check that the key belongs to $want" ;;
+  esac
+}
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }

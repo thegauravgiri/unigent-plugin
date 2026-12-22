@@ -11,6 +11,7 @@ cmd=${1:-help}; [ $# -gt 0 ] && shift
 case "$cmd" in
   status|dispatch|pause|close|release|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage|autoresume|typecheck)
     exec bash "$S/$cmd.sh" "$@" ;;
+  prefs)      exec $UNIGENT_PY -I "$S/prefs.py" "$@" ;;
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
   reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;
   project)    exec $UNIGENT_PY -I "$S/projcfg.py" "$@" ;;
@@ -41,6 +42,8 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent push <project> [branch] [--dry-run]
   unigent release <project> [--dry-run]  fast-forward the base branch from the shared working branch; pushes nothing
   unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F]   push and open a pull request into Base
+  unigent prefs [set <key> project=|group=|owner=<name> <value> | unset <key> <scope>=<name>]
+                                         your preferences, e.g. which gh account to push with
   unigent onboard ... | discover | cleanup [project] [--dry-run]
   unigent usage [--json]                 5-hour and weekly usage, and the mode it implies
   unigent approve <project|task> ["note"]   YOU run this (not the orchestrator): signed approval of a waiting session's high-risk step

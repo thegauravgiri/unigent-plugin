@@ -5,6 +5,7 @@
 # Never forces, never pushes main/master/dev/develop/release/production branches, and refuses a branch with
 # no commits beyond what the remote already has. Prints the project's base branch (registry Base), the branch a
 # pull request or merge targets. --dry-run lists what would go out and changes nothing.
+# With an account preference for the project (`unigent prefs`), that account is selected first, or nothing is pushed.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 PROJECT=${1:?usage: push.sh <project> [<branch>] [--dry-run]}; shift
@@ -26,7 +27,8 @@ REMOTE=$(git -C "$P" config "branch.$BRANCH.remote" 2>/dev/null || echo origin)
 git -C "$P" remote get-url "$REMOTE" >/dev/null 2>&1 || die "no remote '$REMOTE' in $P"
 
 TARGET=$(base_branch "$PROJECT" "$P")   # the base branch: what the commits below are measured against, and what a PR targets
-git -C "$P" fetch -q "$REMOTE" 2>/dev/null || echo "note: could not fetch $REMOTE; comparing with the last known state"
+use_account "$PROJECT" "$P" "$REMOTE" "$DRY"
+git -C "$P" ${GIT_AUTH[@]+"${GIT_AUTH[@]}"} fetch -q "$REMOTE" 2>/dev/null || echo "note: could not fetch $REMOTE; comparing with the last known state"
 if git -C "$P" show-ref --verify --quiet "refs/remotes/$REMOTE/$BRANCH"; then
   BASE="$REMOTE/$BRANCH"
   git -C "$P" merge-base --is-ancestor "$BASE" "$BRANCH" || die "$REMOTE/$BRANCH has commits that $BRANCH lacks; unigent never force-pushes. Pull or rebase first."
@@ -45,6 +47,6 @@ if git -C "$P" log --format='%B' ${BASE:+"$BASE"..}"$BRANCH" | grep -qi '^co-aut
 fi
 [ $DRY = 1 ] && { echo "(dry run: nothing pushed)"; exit 0; }
 
-git -C "$P" push -u "$REMOTE" "$BRANCH"
+git -C "$P" ${GIT_AUTH[@]+"${GIT_AUTH[@]}"} push -u "$REMOTE" "$BRANCH"
 ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "-" "-" pushed "$BRANCH"
 echo "pushed $BRANCH to $REMOTE"

@@ -67,6 +67,7 @@ unigent/
   CLAUDE.md               orchestrator rules, under 200 lines
   registry.md             project -> path, status, session IDs
   usage-mode              green, amber, red or freeze (set by the owner)
+  prefs.md                the owner's personal preferences (see "Personal preferences")
   ledger.md               one row per task: level, model, times, outcome
   queue.md                refused or waiting tasks
   groups/<group>/         group CLAUDE.md, skills and notes (client, community, personal)
@@ -112,6 +113,28 @@ unigent/
 | Work | Optional shared working branch (see "Shared working branch" under dispatch). Read and set like a column (`unigent reg set <project> Work <branch>`, `-` turns it off) but stored in `projects/<name>/work-branch`, because an older copy of unigent rewrites the table with its own columns |
 
 The registry holds no credentials, tokens or client data.
+
+**Personal preferences**
+
+Anything that belongs to one person, not to unigent, lives in `prefs.md` in their home. The plugin ships no file and no defaults; `unigent prefs set` creates it. One preference per line, `#` starts a comment:
+
+```
+gh-account owner=<owner>: work-account
+gh-account group=<group>: work-account
+gh-account project=<project>: personal-account
+```
+
+`unigent prefs [show]`, `unigent prefs set <key> <scope>=<name> <value>`, `unigent prefs unset <key> <scope>=<name>`, `unigent prefs path`. The orchestrator records a preference the owner states here, never in plugin code. Values are account names, never tokens (credential-shaped values are refused).
+
+The first keys are the git-host accounts: `gh-account` (GitHub and GitHub Enterprise), `glab-account` (GitLab), `az-account` (Azure DevOps; the name `az account show` reports). The most specific scope wins: `project`, then the registry `group`, then `owner`, the owner of the remote repository (GitHub user or organisation, GitLab top group, Azure DevOps organisation).
+
+`unigent push` and `unigent pr` apply the preference for the remote's host before they fetch or push, and print which account they used. With no preference they do nothing extra; `--dry-run` only reports the account.
+
+- `gh`: switches the active account with `gh auth switch` if needed, then reads it back. The switch stays. For an HTTPS remote, fetch and push use gh's credential helper, so git cannot pick another stored login.
+- `glab`, `az`: compare the signed-in account and, if it differs, stop and say how to sign in. They do not switch.
+- Stops without pushing when: the account is not signed in; the CLI is missing; a token variable overrides it (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `AZURE_DEVOPS_EXT_PAT`); the remote URL carries its own credentials; the host is unknown (an SSH host alias, for example) but an account preference matches; or an account line in `prefs.md` cannot be understood.
+
+Limits: over SSH git uses the SSH key, whatever the CLI account, and `glab`/`az` do not control git's HTTPS login; the command prints a note in both cases. A token stored with `az devops login` cannot be detected. The account is global to the machine's CLI, so another program can change it between the check and the push.
 
 ## Repository setup
 
@@ -191,7 +214,7 @@ Steps 2 to 4 run through `scripts/dispatch.sh <project> <level> <brief>`. In ord
 - A reboot stops running sessions. Those that had progressed within 48 hours show as failed, and attaching or replying restarts them. The registry must record this.
 - **Base branch.** Each project has a base branch (registry `Base`; unset = the remote's default branch, today's behaviour). Dispatch fetches it and creates the task worktree itself from `origin/<base>` (the local `<base>` when there is no remote, with a warning; local commits on `<base>` that origin lacks stay in, with a warning), then starts the session in that worktree with `claude --bg --worktree <task-id>` (Claude Code's `worktree.baseRef` takes only `fresh` or `head`, not a branch). Cleanup counts a task branch as merged when it is in `origin/<base>` (local `<base>` with no remote), never against the main checkout's current branch, and its dry-run names the reason per item. Push prints the base as the pull-request target. Onboarding proposes a `dev`/`develop`-style branch when it exists on the remote and recent merge commits target it, and asks once; non-interactive onboarding keeps the default.
 - **Shared working branch** (opt-in per project, `Work`; off by default). Every task of the project runs in one persistent worktree on that branch instead of a new worktree and branch: the one under `.claude/worktrees/` that already has it, else `.claude/worktrees/work-<branch>`, created from the same starting point as a task branch and `git worktree lock`ed so that neither `claude rm` nor Claude Code's sweep removes it. The prompt tells the session to commit there, not to switch or push branches, to leave nothing uncommitted, and to merge the base in first if it has moved. A fresh dispatch is refused while the worktree has uncommitted or untracked files, and queued while the project's last session is paused or waiting (one session per project already covers working ones). Project setup runs once in that worktree; the test baseline is taken at the branch's tip. Cleanup never removes the worktree or branch, `unigent push` and `pr` refuse the branch, and the task-session guard denies pushing it and `unigent release`. `unigent release <project> [--dry-run]` fast-forwards the base from it, locally only: refused when it is not a fast-forward or a task is working. `unigent dev-mode on`, run from a checkout of that repository, points Claude Code at this worktree; `off` returns to the published version and `status` names the folder, branch and commit.
-- **Pull requests.** `unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F]` pushes the task branch (never forced; shared branches refused as in `unigent push`) and opens a pull request into the project's `Base`. The host comes from the remote URL: github.com and GitHub Enterprise use `gh pr create`, `dev.azure.com` and `*.visualstudio.com` use `az repos pr create`, GitLab uses `glab mr create`. With the CLI missing or the host unknown it pushes and prints the web link that opens the page. Title and description come from the task's `result.md` (summary, evidence) and `handoff.md` (live-change steps), secrets masked, unless the flags override them; no attribution line is added or removed. An open PR for the branch is reported, not duplicated. After creating it the command reports the id/URL and the host's merge status; on a conflict it names the conflicting files, worked out in a throwaway worktree. Task sessions merge `origin/<base>` into their branch before writing the result so the PR starts mergeable.
+- **Pull requests.** `unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F]` pushes the task branch (never forced; shared branches refused as in `unigent push`) and opens a pull request into the project's `Base`. The host comes from the remote URL: github.com and GitHub Enterprise use `gh pr create`, `dev.azure.com` and `*.visualstudio.com` use `az repos pr create`, GitLab uses `glab mr create`. With the CLI missing or the host unknown it pushes and prints the web link that opens the page. Title and description come from the task's `result.md` (summary, evidence) and `handoff.md` (live-change steps), secrets masked, unless the flags override them; no attribution line is added or removed. Both `push` and `pr` apply the owner's account preference first (see "Personal preferences"). An open PR for the branch is reported, not duplicated. After creating it the command reports the id/URL and the host's merge status; on a conflict it names the conflicting files, worked out in a throwaway worktree. Task sessions merge `origin/<base>` into their branch before writing the result so the PR starts mergeable.
 - In a git repository, a background session works in its own worktree (created by dispatch, see above) before editing, then renames the branch Claude Code gave it (`worktree-<name>`) to `<type>/<slug>` (`fix`, `docs`, `chore`, otherwise `feature`; a numeric suffix if the name is taken; never a shared-branch name) and records it in `branch.txt` in the task folder. Cleanup deletes only branches recorded that way (and legacy `worktree-*` ones) that are merged and were created after onboarding; push defaults to the recorded branch.
 - `--bg` cannot be combined with `-p`.
 - Each session uses subscription quota independently.

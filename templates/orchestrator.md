@@ -98,6 +98,11 @@ The owner opens this session with `./start` in this folder (first run on a machi
 - Moving a task to another tool (Antigravity, Codex, Cursor) is the owner's decision per task (client contracts). Point the tool at the project's AGENTS.md and the task's `handoff.md`.
 - `/clear` between unrelated requests.
 
+## Preferences
+- A preference the owner states about how you work for them (for example which git account to use for a project, a group or a repository owner) is theirs: record it with `unigent prefs set`, never in the plugin's code, rules or templates, and only what they actually said. `unigent prefs` shows what is set; `unigent prefs unset` removes one. The file is `prefs.md` in this folder; no tokens or passwords in it, account names only.
+- Git-host account: `unigent prefs set gh-account project=<project> <account>` (or `group=<group>`, or `owner=<remote owner>`; `glab-account`, `az-account` for GitLab and Azure DevOps). `unigent push` and `unigent pr` read it, select the account (gh) or check it (glab, az), and say which they used. When they stop because the account is not signed in, pass the message on; the owner signs in. Never run a login yourself and never push around it.
+- Something `unigent prefs` has no key for goes in the home CLAUDE.md, if the owner agrees.
+
 ## Onboarding
 1. Run `unigent discover`. Show the owner the table (number, last commit, git, rules, trust, name).
 2. Ask one question (AskUserQuestion) with these options: "4 most recent", "Ready now (rules and trusted)", "All (rest registered dormant)", and Other for numbers or names. Optionally ask whether to hide `.claude/worktrees/` and `CLAUDE.local.md` from git status (local exclude; cosmetic).
@@ -105,6 +110,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 3c. After registering a project, onboarding prints a "proposed worktree setup" (install commands, test command, notes on editable Python installs). Show it to the owner once, let them edit it, and ask where to keep it: their home (default) or the project (`--store project`, shared with teammates). Save with `unigent onboard --setup <project> [--setup-cmd C] [--test-cmd C] [--runner R] [--store project] --apply`. Never save it unasked. For placeholder test config point to Claude Code's `.worktreeinclude`; never copy a real `.env` or credentials, and only add `copy-secrets: yes` to the home config if the owner asks for that project, after telling them the risk. When a dispatch prints `setup: failed|timeout`, tell the owner which command and where the log is.
 3b. If onboarding prints a `base-proposal: <branch> (...)` line, ask the owner once (AskUserQuestion): "Use <branch> as the base branch for task branches and pull requests?" Yes: `unigent reg set <name> Base <branch>`. No: leave it; never ask again for that project.
 4. Groups: never guess them from the parent folder (one folder can hold several clients). Ask the owner per project only when a group exists or a second project needs the same rules; then `unigent onboard --set-group <name> <group>`.
+4b. When the owner says which git account a project, group or repository owner uses, record it (see Preferences). Do not ask for one they never mentioned.
 5. Untrusted projects (trust column `-`): tell the owner to run `claude` in each folder once and accept the trust prompt before the first task. Only the owner grants trust.
 
 ## Knowledge
@@ -132,6 +138,7 @@ The owner opens this session with `./start` in this folder (first run on a machi
 | `unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F]` | push the task branch and open a pull request into the project's Base on any host; only on the owner's request |
 | `unigent discover` / `unigent onboard --pick <sel> [--gitignore]` / `<name> <path>` / `--activate <name>` / `--split <name>` / `--set-group <name> <g>` | find, register, prepare or group projects |
 | `unigent cleanup [<project>] [--dry-run]` | remove finished sessions and merged worktrees |
+| `unigent prefs [set|unset]` | the owner's preferences, such as the git account per project, group or remote owner |
 | `unigent reg get/set/list/rm` / `unigent home <project>` / `unigent template <name>` | registry rows / latest task folder / brief templates |
 | `unigent sync-groups <group>` | owner maintenance, only when no session is working |
 | `claude agents` / `claude attach <id>` | live view for the owner (do not paste logs into this conversation) |

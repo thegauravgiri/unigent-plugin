@@ -8,6 +8,7 @@
 # Never force-pushes, refuses shared branches like `unigent push`, and reports an open PR for the branch instead
 # of opening a second one. After creating it, reports the PR id/URL and whether it merges cleanly, or the
 # conflicting files. --dry-run shows branch, remote, target, title and commits and changes nothing.
+# With an account preference for the project (`unigent prefs`), that account is selected first, or nothing is pushed.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 PROJECT=${1:?usage: pr.sh <project> [<branch>] [--dry-run] [--title <text>] [--body-file <file>]}; shift
@@ -41,7 +42,8 @@ TARGET=$(base_branch "$PROJECT" "$P")
 [ "$TARGET" != "$BRANCH" ] || die "$BRANCH is the target branch itself; nothing to open a pull request from"
 SAFE_URL=$(printf '%s' "$URL" | sed -E 's#^([a-z+]+://)[^@/]*@#\1#')   # never print credentials in a URL
 
-git -C "$P" fetch -q "$REMOTE" 2>/dev/null || echo "note: could not fetch $REMOTE; comparing with the last known state"
+use_account "$PROJECT" "$P" "$REMOTE" "$DRY"
+git -C "$P" ${GIT_AUTH[@]+"${GIT_AUTH[@]}"} fetch -q "$REMOTE" 2>/dev/null || echo "note: could not fetch $REMOTE; comparing with the last known state"
 git -C "$P" show-ref --verify --quiet "refs/remotes/$REMOTE/$TARGET" || die "$REMOTE has no branch $TARGET (the target). Set the right one: unigent reg set $PROJECT Base <branch>"
 PUSHED=0
 if git -C "$P" show-ref --verify --quiet "refs/remotes/$REMOTE/$BRANCH"; then
@@ -85,7 +87,7 @@ if [ $DRY = 1 ]; then
 fi
 
 if [ $PUSHED = 0 ]; then
-  git -C "$P" push -u "$REMOTE" "$BRANCH"
+  git -C "$P" ${GIT_AUTH[@]+"${GIT_AUTH[@]}"} push -u "$REMOTE" "$BRANCH"
   ledger "$(reg get "$PROJECT" "Task ID")" "$PROJECT" "-" "-" pushed "$BRANCH"
   echo "pushed $BRANCH to $REMOTE"
 fi

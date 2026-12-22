@@ -82,6 +82,17 @@ A fresh task worktree has no installed dependencies, so sessions used to redisco
 - **Lessons:** `unigent lessons` dedupes `knowledge/inbox.md`, groups it by project and group and writes draft proposals under `knowledge/proposals/`. It applies nothing; lessons from a group's projects stay in the group.
 - **Report:** `unigent report [--since DATE]` shows counts and times from the ledger and inbox only, with plain suggestions when a pattern is clear.
 
+### Your preferences
+Settings that are yours, not unigent's, go in `prefs.md` in your home folder. The plugin ships none. The first one is which git-host account to push with, per project, group or remote owner:
+
+```
+unigent prefs set gh-account owner=<owner> work-account
+unigent prefs set gh-account project=my-app personal-account
+unigent prefs                  # show them
+```
+
+`push` and `pr` then switch `gh` to that account (GitLab and Azure DevOps: check it and tell you how to sign in) and say which they used. If they cannot, nothing is pushed. Without a preference nothing changes. Over SSH your SSH key decides, and the command says so. Details: "Personal preferences" in `docs/spec.md`.
+
 ### Knowledge that accumulates, under review
 Each result can carry a "lesson candidate". These collect in an inbox you review weekly; only what you promote becomes a pattern that later briefs hand to sessions. Agents never write to shared knowledge themselves.
 
@@ -184,7 +195,7 @@ The panel does not approve anything. With signed approval on, a high-risk step s
 ## How it is split
 
 - **This plugin (public):** scripts, hooks, role subagents, templates, the orchestrator's rules (`templates/orchestrator.md`) and the commands. No data.
-- **Your home folder (private):** `registry.md`, `ledger.md`, `briefs/`, `knowledge/`, `groups/`, `history/`. It holds project names and paths, so keep it in a private repo if you version it. At every session start the plugin copies its current rules into the home's `.unigent/` (no links, so it works the same on Windows), so plugin updates reach you on their own.
+- **Your home folder (private):** `registry.md`, `ledger.md`, `briefs/`, `knowledge/`, `groups/`, `history/`, `prefs.md`. It holds project names and paths, so keep it in a private repo if you version it. At every session start the plugin copies its current rules into the home's `.unigent/` (no links, so it works the same on Windows), so plugin updates reach you on their own.
 
 ## Other tools: Antigravity, Codex and friends
 
