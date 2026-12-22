@@ -54,14 +54,28 @@ const goalCache = new Map<string, string>()
 const prevState = new Map<string, string>()
 const known = new Map<string, LiveAgent>()
 const lastSeen = new Map<string, string>()
-let busyAgents = false
+let agentsRun: Promise<void> | undefined
 let busyStreams = false
 let mySessionId = ''
-/** polls, toasts and the status line run only once the panel is in use in this session */
-let active = false
+/** true when this orchestrator itself runs as a background session (viewed through the agent view) */
+let selfBackground = false
+let polling = false
 /** the owner's private home and user directory, set by locate() */
 let home = ''
 let userHome = ''
+
+/** Start the refresh timers once per session: at start for the orchestrator, on first /unigent elsewhere. */
+async function startPolling($: any) {
+  if (polling) return
+  polling = true
+  await refreshBoard($)
+  void refreshAgents($)
+  $.clock.every(6000, async () => {
+    await refreshBoard($)
+    await refreshAgents($)
+  })
+  $.clock.every(2500, () => refreshStreams($))
+}
 
 // a unigent task session is named <project>-<yyyymmdd-hhmm-slug>-L<n>
 const NAME_RE = /^(.+?)-(\d{8}-\d{4}-.+)-(L[0-3])$/
@@ -433,7 +447,11 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
   }
   const byName = new Map<string, LiveAgent>()
   for (const e of items) {
-    if (!e?.name || (mySessionId && e.sessionId === mySessionId)) continue
+    if (mySessionId && e?.sessionId === mySessionId) {
+      selfBackground = e.kind === 'background'
+      continue
+    }
+    if (!e?.name) continue
     const m = NAME_RE.exec(String(e.name))
     if (!m) continue // not a unigent task session (the orchestrator itself, a manual one)
     const project = m[1] ?? ''
@@ -522,9 +540,13 @@ async function refreshBoard($: any) {
   } catch {}
 }
 
-async function refreshAgents($: any) {
-  if (busyAgents) return
-  busyAgents = true
+function refreshAgents($: any): Promise<void> {
+  return (agentsRun ??= readAgents($).finally(() => {
+    agentsRun = undefined
+  }))
+}
+
+async function readAgents($: any) {
   try {
     const b = await read($, board)
     const list = await listAgents($, b.projects)
@@ -542,10 +564,7 @@ async function refreshAgents($: any) {
     const w = list.filter(a => a.state === 'working').length
     const q = list.filter(isWaiting).length
     $.ui.status(w + q > 0 ? `● ${w} running${q ? ` · ▲ ${q} waiting for you` : ''}` : undefined)
-  } catch {
-  } finally {
-    busyAgents = false
-  }
+  } catch {}
 }
 
 async function refreshStreams($: any) {
@@ -576,23 +595,42 @@ async function refreshStreams($: any) {
  * directly, with everything it shows. Leaving it (← then Esc) lands back in the orchestrator.
  */
 async function attachAgent($: any, a: LiveAgent) {
-  $.ui.toast(`opening ${a.project}'s agent here · ← then Esc brings you back to unigent`)
   await update($, seen, m => ({ ...m, [a.project]: Date.now() }))
+  if (selfBackground) {
+    // this orchestrator is itself a background session shown in the agent view: there is
+    // no terminal to hand over, but the agent view switches sessions natively
+    await showSwitch($, a)
+    return
+  }
+  // the dashboard is hidden while the agent has the window, so say how to come back first
+  await update($, draft, d => ({ ...d, '#open': a.name }))
+}
+
+/** Hand the window to the agent (after the owner confirmed in the banner). */
+async function openHere($: any, a: LiveAgent) {
+  await update($, draft, d => ({ ...d, '#open': '' }))
   try {
     const r = await $.process.run(['claude', 'attach', a.id], { cwd: home || undefined, terminal: true })
-    $.ui.toast(r.exitCode === 0 || r.exitCode === 130 ? '← back in unigent' : `← back in unigent (attach ended with ${r.exitCode})`)
+    $.ui.toast(r.exitCode === 0 || r.exitCode === 130 ? '← back in unigent' : `← back in unigent (the agent view closed with ${r.exitCode})`)
   } catch (err: any) {
     const why = String(err?.message ?? err)
-    // no surface to copy to must not turn a failed attach into a thrown error
-    await Promise.resolve($.ui.copy({ text: `claude attach ${a.id}` })).catch(() => {})
-    $.ui.toast(
-      /question|another program|turn|remote/i.test(why)
-        ? `can't open it while Claude is busy here: try again when the reply ends (attach command copied)`
-        : `couldn't open it here: ${clip(why, 80)} (attach command copied)`,
-    )
+    if (/question|another program|turn/i.test(why)) {
+      // no surface to copy to must not turn a refused attach into a thrown error
+      await Promise.resolve($.ui.copy({ text: `claude attach ${a.id}` })).catch(() => {})
+      $.ui.toast(`can't open it while Claude is busy here: try again when the reply ends (attach command copied)`)
+    } else {
+      await showSwitch($, a)
+    }
   }
   void refreshAgents($)
   void refreshBoard($)
+}
+
+/** Show how to switch the main window to this agent through the agent view, and back. */
+async function showSwitch($: any, a: LiveAgent) {
+  await update($, draft, d => ({ ...d, '#switch': a.name }))
+  void Promise.resolve($.ui.copy({ text: a.project })).catch(() => {})
+  $.ui.toast(`← opens the agent list: pick ${a.project}'s agent · ← again and pick unigent to come back`)
 }
 
 async function openAgent($: any, a: LiveAgent) {
@@ -709,6 +747,67 @@ async function pauseProject($: any, project: string) {
   void refreshAgents($)
 }
 
+/** Before the agent takes the window: how to come back, and the button that opens it. */
+function openBanner($: any, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
+  const name = drafts['#open'] ?? ''
+  if (!name) return null
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const a = live.find(x => x.name === name) ?? known.get(name)
+  if (!a) return null
+  return (
+    <Box key="open-banner" flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} marginBottom={1}>
+      <Text color="cyan" bold>
+        ⤢ Open {a.project}'s agent in this window
+      </Text>
+      <Text wrap="wrap">You'll see its whole chat and can type to it directly.</Text>
+      <Text wrap="wrap" bold>
+        To come back to unigent: press ← (agent list), then Esc.
+      </Text>
+      <Text wrap="wrap" dimColor>
+        Don't pick “unigent” in that list: it's this window, so it reports “already open”. Don't use Ctrl+Z.
+      </Text>
+      <Box gap={2} marginTop={1}>
+        <Button key="open-now" variant="primary" autoFocus onPress={() => {
+            void openHere($, a)
+          }}>
+          Open now
+        </Button>
+        <Button key="open-cancel" plain onPress={() => update($, draft, d => ({ ...d, '#open': '' }))}>
+          <Text dimColor underline>
+            cancel
+          </Text>
+        </Button>
+      </Box>
+    </Box>
+  )
+}
+
+/** The how-to-switch banner, shown after `open ⤢` while this orchestrator runs in the background. */
+function switchBanner($: any, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
+  const name = drafts['#switch'] ?? ''
+  if (!name) return null
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const a = live.find(x => x.name === name) ?? known.get(name)
+  if (!a) return null
+  return (
+    <Box key="switch-banner" flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} marginBottom={1}>
+      <Text color="cyan" bold>
+        ⤢ Talk to {a.project}'s agent in the main window
+      </Text>
+      <Text wrap="wrap">1. In the main chat, press ← to open the agent list.</Text>
+      <Text wrap="wrap">
+        2. Pick the one named {clip(a.name, 48)} (its project name is copied, so you can paste it to filter).
+      </Text>
+      <Text wrap="wrap">3. To come back: press ← again and pick unigent.</Text>
+      <Button key="switch-ok" plain onPress={() => update($, draft, d => ({ ...d, '#switch': '' }))}>
+        <Text dimColor underline>
+          got it
+        </Text>
+      </Button>
+    </Box>
+  )
+}
+
 // ---- the board ---------------------------------------------------------------------------
 
 async function renderBoard($: any, e: any) {
@@ -819,7 +918,9 @@ async function renderBoard($: any, e: any) {
           {k === 'idle' && (p.status === 'stopped' || p.status === 'paused') && <Text dimColor>{p.status}</Text>}
           {when !== '' && <Text dimColor>{when}</Text>}
           {ag && !(narrow && k === 'running') && (
-            <Button key={`att-${p.name}`} plain hotkey={hotkeyFor(p.name)} onPress={() => attachAgent($, ag)}>
+            <Button key={`att-${p.name}`} plain hotkey={hotkeyFor(p.name)} onPress={() => {
+              void attachAgent($, ag)
+            }}>
               <Text color="cyan" bold>
                 open ⤢{hotkeyFor(p.name) && !narrow ? ` [${hotkeyFor(p.name)}]` : ''}
               </Text>
@@ -837,7 +938,7 @@ async function renderBoard($: any, e: any) {
               onPress={async () => {
                 if (isOpen(`pause?:${p.name}`)) {
                   await toggle(`pause?:${p.name}`)
-                  await pauseProject($, p.name)
+                  void pauseProject($, p.name)
                 } else await toggle(`pause?:${p.name}`)
               }}
             >
@@ -865,7 +966,7 @@ async function renderBoard($: any, e: any) {
               onPress={async () => {
                 if (isOpen(`pause?:${p.name}`)) {
                   await toggle(`pause?:${p.name}`)
-                  await pauseProject($, p.name)
+                  void pauseProject($, p.name)
                 } else await toggle(`pause?:${p.name}`)
               }}
             >
@@ -887,7 +988,9 @@ async function renderBoard($: any, e: any) {
             <Text dimColor>
               also {o.level} agent · {o.state === 'working' ? 'running' : 'idle'} · started {age(o.startedAt)} ago
             </Text>
-            <Button key={`att-${o.name}`} plain onPress={() => attachAgent($, o)}>
+            <Button key={`att-${o.name}`} plain onPress={() => {
+              void attachAgent($, o)
+            }}>
               <Text color="cyan">open ⤢</Text>
             </Button>
           </Box>
@@ -951,7 +1054,9 @@ async function renderBoard($: any, e: any) {
             )
           })()}
           {ag && (
-            <Button key={`natt-${p.name}`} plain onPress={() => attachAgent($, ag)}>
+            <Button key={`natt-${p.name}`} plain onPress={() => {
+              void attachAgent($, ag)
+            }}>
               <Text color="cyan" bold>
                 open ⤢
               </Text>
@@ -1037,6 +1142,8 @@ async function renderBoard($: any, e: any) {
 
   return (
     <Box flexDirection="column">
+      {openBanner($, e, drafts, live)}
+      {switchBanner($, e, drafts, live)}
       <Box gap={2}>
         <Text bold>unigent</Text>
         {counts.length === 0 ? (
@@ -1048,7 +1155,9 @@ async function renderBoard($: any, e: any) {
             </Text>
           ))
         )}
-        <Button key="refresh" plain hotkey="r" onPress={runRefresh}>
+        <Button key="refresh" plain hotkey="r" onPress={() => {
+            void runRefresh()
+          }}>
           <Text dimColor>{b.at} ↻</Text>
         </Button>
       </Box>
@@ -1085,7 +1194,9 @@ async function renderBoard($: any, e: any) {
         <Text dimColor>
           {b.today} today · queue {b.queued === 0 ? 'empty' : b.queued} ·
         </Text>
-        <Button key="cleanup" plain onPress={runCleanup}>
+        <Button key="cleanup" plain onPress={() => {
+            void runCleanup()
+          }}>
           <Text dimColor underline>
             cleanup
           </Text>
@@ -1336,6 +1447,8 @@ async function renderAgent($: any, e: any, name: string) {
 
   return (
     <Box flexDirection="column">
+      {openBanner($, e, drafts, list)}
+      {switchBanner($, e, drafts, list)}
       <Box gap={1}>
         <Button key="back" plain hotkey="b" onPress={() => backToBoard($)}>
           <Text color="cyan">← board</Text>
@@ -1356,7 +1469,7 @@ async function renderAgent($: any, e: any, name: string) {
             onPress={async () => {
               if (isOpen(`pause?:${a.project}`)) {
                 await toggle(`pause?:${a.project}`)
-                await pauseProject($, a.project)
+                void pauseProject($, a.project)
               } else await toggle(`pause?:${a.project}`)
             }}
           >
@@ -1434,7 +1547,9 @@ async function renderAgent($: any, e: any, name: string) {
                 details
               </Text>
             </Button>
-            <Button key="retry" plain onPress={() => sendToAgent($, a, failed.text)}>
+            <Button key="retry" plain onPress={() => {
+              void sendToAgent($, a, failed.text)
+            }}>
               <Text color="cyan" underline>
                 retry
               </Text>
@@ -1472,10 +1587,12 @@ async function renderAgent($: any, e: any, name: string) {
         )}
       </Box>
       <Box marginTop={1} gap={2}>
-        <Button key="attach-main" variant="primary" hotkey="o" onPress={() => attachAgent($, a)}>
+        <Button key="attach-main" variant="primary" hotkey="o" onPress={() => {
+              void attachAgent($, a)
+            }}>
           ⤢ Open in main chat (o)
         </Button>
-        <Text dimColor>talk to it directly · ← then Esc returns here</Text>
+        <Text dimColor>talk to it directly · back: ← then Esc</Text>
       </Box>
       <Input
         key={`msg-${a.id}`}
@@ -1525,26 +1642,17 @@ export const register: Register = on => {
       name: 'agent',
       description: "Open a project's live agent and chat with it: /agent <project>",
     })
-    // every session loads the plugin: only the orchestrator opens the board by itself
+    // every session loads the plugin: the orchestrator opens the board at once, any other session
+    // only offers /unigent and /agent and starts polling when the owner opens it there
     if (await isOrchestrator($)) {
-      active = true
-      await refreshBoard($)
-      void refreshAgents($)
+      await startPolling($)
       void $.ui.open({ id: PANE, title: 'unigent' })
     }
-    $.clock.every(6000, async () => {
-      if (!active) return
-      await refreshBoard($)
-      await refreshAgents($)
-    })
-    $.clock.every(2500, async () => {
-      if (active) await refreshStreams($)
-    })
     return next(e)
   })
 
   on('command.run', { command: 'unigent' }, async $ => {
-    active = true
+    await startPolling($)
     await update($, view, () => '')
     await refreshBoard($)
     void refreshAgents($)
@@ -1555,7 +1663,7 @@ export const register: Register = on => {
   on('command.run', { command: 'agent' }, async ($, e) => {
     const arg = String((e as any).args ?? '').trim()
     if (!(await locate($))) return { text: NO_HOME }
-    active = true
+    await startPolling($)
     await refreshBoard($)
     await refreshAgents($)
     const list = await read($, agents)
@@ -1576,7 +1684,6 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     const rid = String((e as any).requestId ?? '')
     if (rid === PANE) {
-      active = true // a pane kept across a reload goes on refreshing
       const v = await read($, view)
       return v ? renderAgent($, e, v) : renderBoard($, e)
     }

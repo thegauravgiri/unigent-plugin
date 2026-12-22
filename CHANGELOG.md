@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- **Live board: the plugin's panel is now the only copy.** `open ⤢` first shows how to come back (← then Esc) and hands over the terminal on `Open now`. When the orchestrator itself runs as a background session there is no terminal to hand over, so it shows how to switch through the agent list instead (also shown if the handover fails). Buttons answer at once and do their work in the background. Agent and other sessions only register `/unigent` and `/agent` and start polling on first use. Upgrading from a local copy: see README "Live board".
+
 ## 0.3.1
 
 - **Live board: open an agent in the main chat.** `open ⤢` on a board row or a needs-you card (number hotkeys on the rows), and `⤢ Open in main chat (o)` in the chat view, run `claude attach <id>` in this terminal; ← then Esc returns to the orchestrator. If it cannot be opened, the attach command is copied and a toast says why. `watch ▸` shows the conversation in the panel. The message box there is now a "quick message" that no longer takes focus, a line under the conversation says what you last sent and when it was delivered, and only failed sends are echoed.

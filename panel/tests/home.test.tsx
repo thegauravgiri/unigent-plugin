@@ -1,5 +1,5 @@
 // Where the panel finds the home and the binary, and what it does without a home. All paths are invented.
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 const PANE_PROPS = {
   title: 'unigent',
@@ -19,8 +19,15 @@ function machine(
   opened: string[] = [],
   dirs = false,
   agentsOn: { agents?: string; attach?: () => any; attached?: unknown[] } = {},
+  timers: number[] = [],
+  ownClock = false,
 ) {
   const ran: { argv: string[]; cwd?: string }[] = []
+  if (!ownClock)
+    on('clock.every', (_: any, e: any) => {
+      timers.push(e.ms)
+      return { value: undefined }
+    })
   on('env.get', (_: any, e: any) => ({ value: env[e.name] }))
   on('fs.read', (_: any, e: any) => {
     const text = files[e.path]
@@ -94,36 +101,50 @@ test('home from ~/.config/unigent/home, binary from the plugin', async ($, on) =
   await ui.unmount()
 })
 
-// every session loads the plugin: the board must not open itself anywhere but the orchestrator
-for (const [where, cwd, opens] of [
-  ['the unigent home', '/home/sample/uhome', 1],
-  ['a project folder', '/work/shop-api', 0],
+// every session loads the plugin: nothing opens or polls anywhere but the orchestrator
+function sessionStubs(on: any, cwd: string) {
+  on('session.cwd', () => ({ value: cwd }))
+  on('session.id', () => ({ value: 'cccc3333' }))
+  on('command.register', (_: any, e: any) => ({ value: { command: e.name } }))
+  on('session.start', () => ({ cwd }))
+}
+const HOME_FILES = {
+  '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
+  '/home/sample/uhome/registry.md': '| Project | Path |\n|---|---|\n',
+}
+
+for (const [where, cwd, panes, timerCount] of [
+  ['the unigent home', '/home/sample/uhome', 1, 2],
+  ['a project folder', '/work/shop-api', 0, 0],
 ] as const) {
-  test(`session start in ${where} opens the board ${opens} time(s)`, async ($, on) => {
+  test(`session start in ${where}: ${panes} pane(s), ${timerCount} timer(s)`, async ($, on) => {
     const opened: string[] = []
-    const files = {
-      '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
-      '/home/sample/uhome/registry.md': '| Project | Path |\n|---|---|\n',
-    }
-    machine(on, files, { HOME: '/home/sample' }, opened, true)
-    on('session.cwd', () => ({ value: cwd }))
-    on('session.id', () => ({ value: 'cccc3333' }))
-    on('command.register', (_: any, e: any) => ({ value: { command: e.name } }))
-    on('clock.every', () => ({ value: undefined }))
-    on('session.start', () => ({ cwd }))
+    const timers: number[] = []
+    machine(on, HOME_FILES, { HOME: '/home/sample' }, opened, true, {}, timers)
+    sessionStubs(on, cwd)
     await ($ as any).session.start({ cwd, source: 'startup' })
-    expect(opened.length).toBe(opens)
+    expect(opened.length).toBe(panes)
+    expect(timers.length).toBe(timerCount)
   })
 }
 
-// attaching to an agent: the Buttons, and a terminal that can't be handed over
-const AGENT = { name: 'shop-api-20260101-0900-sample-task-L1', id: 'aaaa1111' }
-const AGENTS_JSON = JSON.stringify([{ name: AGENT.name, id: AGENT.id, sessionId: 'aaaa1111-0000', state: 'blocked' }])
+test('in an agent session /unigent starts polling, once', async ($, on) => {
+  const timers: number[] = []
+  machine(on, HOME_FILES, { HOME: '/home/sample' }, [], false, {}, timers)
+  await $.command.run({ command: 'unigent', args: '' } as any)
+  await $.command.run({ command: 'unigent', args: '' } as any)
+  expect(timers).toEqual([6000, 2500])
+})
 
-async function attachSetup($: any, on: any, attach: () => any) {
+// opening an agent: confirm first, then the terminal handover
+const AGENT = { name: 'shop-api-20260101-0900-sample-task-L1', id: 'aaaa1111' }
+const agentRow = { name: AGENT.name, id: AGENT.id, sessionId: 'aaaa1111-0000', state: 'blocked' }
+
+async function attachSetup($: any, on: any, attach: () => any, self?: 'background' | 'interactive', ownClock = false) {
   const copied: string[] = []
   const toasts: string[] = []
   const attached: { argv: string[]; terminal?: boolean; cwd?: string }[] = []
+  const agents = [agentRow, ...(self ? [{ sessionId: 'cccc3333', kind: self }] : [])]
   machine(
     on,
     {
@@ -135,7 +156,9 @@ async function attachSetup($: any, on: any, attach: () => any) {
     { HOME: '/home/sample' },
     [],
     false,
-    { agents: AGENTS_JSON, attach, attached },
+    { agents: JSON.stringify(agents), attach, attached },
+    [],
+    ownClock,
   )
   on('ui.copy', (_: any, e: any) => {
     copied.push(e.text)
@@ -145,19 +168,27 @@ async function attachSetup($: any, on: any, attach: () => any) {
     toasts.push(e.text)
     return { value: undefined }
   })
+  if (self) {
+    sessionStubs(on, '/work/elsewhere')
+    await $.session.start({ cwd: '/work/elsewhere', source: 'startup' })
+  }
   await $.command.run({ command: 'agent', args: 'shop-api' } as any)
   return { copied, toasts, attached }
 }
 
 const OK = () => ({ value: { exitCode: 0, stdout: '', stderr: '' } })
+const drawnText = async (ui: any) => JSON.stringify(await ui.drawn())
 
-test('the chat view draws the primary attach Button, the board an open ⤢ Button', async ($, on) => {
-  const { attached } = await attachSetup($, on, OK)
+test('open ⤢ asks first; Open now hands the terminal over', async ($, on) => {
+  const { attached } = await attachSetup($, on, OK, 'interactive')
   const ui = await mount($, 'terminal')
   const main: any = await ui.find({ key: 'attach-main' })
   expect(main?.type).toBe('Button')
   expect(main?.props?.variant).toBe('primary')
   await ui.press({ key: 'attach-main' })
+  expect(attached).toEqual([])
+  expect(await drawnText(ui)).toContain('press ← (agent list), then Esc')
+  await ui.press({ key: 'open-now' })
   expect(attached).toEqual([{ argv: ['claude', 'attach', AGENT.id], terminal: true, cwd: '/home/sample/uhome' }])
   await ui.press({ key: 'back' })
   const row: any = await ui.find({ key: 'att-shop-api' })
@@ -166,13 +197,55 @@ test('the chat view draws the primary attach Button, the board an open ⤢ Butto
   await ui.unmount()
 })
 
-test('claude attach refused: nothing thrown, the command is copied and a toast says so', async ($, on) => {
-  const { copied, toasts, attached } = await attachSetup($, on, () => ({ deny: 'no terminal to hand over' }))
+// The kit's press also waits for work the handler left running, except work asleep on mock.clock. So
+// `claude attach` sleeps on a clock nobody advances: it never resolves, and a handler that awaited it
+// would hang this press.
+test('open-now resolves although claude attach never returns', async ($, on) => {
+  const clock = mock.clock(on)
+  let returned = false
+  const never = async () => {
+    await clock.sleep(1e12)
+    returned = true
+    return OK()
+  }
+  const { attached } = await attachSetup($, on, never, undefined, true)
   const ui = await mount($, 'terminal')
   await ui.press({ key: 'attach-main' })
+  await ui.press({ key: 'open-now' })
+  expect(attached.length).toBe(1)
+  expect(returned).toBe(false)
+  await ui.unmount()
+})
+
+test('background orchestrator: open ⤢ shows the switch banner and hands over nothing', async ($, on) => {
+  const { attached, copied } = await attachSetup($, on, OK, 'background')
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  expect(await ui.find({ key: 'switch-ok' })).toBeDefined()
+  expect(await ui.find({ key: 'open-now' })).toBeUndefined()
+  expect(await drawnText(ui)).toContain('open the agent list')
+  expect(copied).toEqual(['shop-api'])
+  expect(attached).toEqual([])
+  await ui.unmount()
+})
+
+test('claude attach refused while busy: nothing thrown, the command is copied and a toast says so', async ($, on) => {
+  const { copied, toasts, attached } = await attachSetup($, on, () => ({ deny: 'a question is open' }))
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  await ui.press({ key: 'open-now' })
   expect(attached.length).toBe(1)
   expect(copied).toEqual([`claude attach ${AGENT.id}`])
-  expect(toasts.at(-1)).toContain("couldn't open it here")
   expect(toasts.at(-1)).toContain('attach command copied')
+  await ui.unmount()
+})
+
+test('claude attach refused otherwise: nothing thrown, the switch banner says how', async ($, on) => {
+  const { toasts } = await attachSetup($, on, () => ({ deny: 'no terminal to hand over' }))
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  await ui.press({ key: 'open-now' })
+  expect(await ui.find({ key: 'switch-ok' })).toBeDefined()
+  expect(toasts.at(-1)).toContain('agent list')
   await ui.unmount()
 })

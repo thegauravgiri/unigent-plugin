@@ -126,7 +126,11 @@ Talk to the orchestrator in plain words ("fix the failing login test in api", "p
 
 ## Live board
 
-A panel beside the chat that shows what every project is doing. It is part of the plugin (a Claude Code mod in `panel/`), so there is nothing extra to install; it needs a Claude Code version that runs plugin hooks modules. It opens by itself in the orchestrator session (the one started in your home folder). In any other session open it with `/unigent`, or go straight to one project's running agent with `/agent <project>`. Without a home folder it says `unigent home not set up: run /unigent:setup`.
+A panel beside the chat that shows what every project is doing. It comes with the plugin (a Claude Code mod in `panel/`), so there is nothing extra to install and no setting to add; it needs a Claude Code version that runs plugin hooks modules. It loads in every session where the plugin is enabled, including task sessions:
+
+- In the orchestrator (the session started in your home folder) it opens by itself.
+- In any other session, including an agent session, it only offers `/unigent` and `/agent <project>` (one project's running agent), and reads nothing until you use one.
+- Without a home folder it says `unigent home not set up: run /unigent:setup`.
 
 Sections:
 
@@ -134,7 +138,10 @@ Sections:
 - **RUNNING**: sessions working now, with run time against the level's budget, what they are doing, and `pause` (press twice).
 - **TO REVIEW**: results done in the last 24 hours, with the next step. A `•` marks one you have not opened.
 - **IDLE** and **OTHER**: folded until opened.
-- **open ⤢** (rows and ▲ cards) hands this terminal to that agent's own session (`claude attach`), so you talk to it directly. Press ← then Esc to return to the orchestrator. Do not use Ctrl+Z there to get back: it suspends instead of returning. If the session cannot be opened here (Claude is busy replying, or the platform cannot hand over the terminal, as on Windows), the `claude attach <id>` command is copied for you.
+- **open ⤢** (rows and ▲ cards) takes you to that agent's own session, so you talk to it directly. What happens depends on how the orchestrator runs:
+  - **In a terminal:** a banner says how to come back; `Open now` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
+  - **As a background session** (shown through the agent view): there is no terminal to hand over, so a banner tells you to press ← to open the agent list and pick the agent (its project name is copied); to come back press ← again and pick unigent.
+  - If the handover fails, the same agent-list banner is shown (on Windows, for example). While Claude is busy replying, the `claude attach <id>` command is copied instead.
 - **watch ▸** (rows) shows the conversation inside the panel, with `⤢ Open in main chat` and a one-line quick message for a follow-up. A line under the conversation says what you last sent and when it was delivered.
 
 Hotkeys (with the panel focused):
@@ -149,6 +156,8 @@ Hotkeys (with the panel focused):
 | `b` | back to the board from a chat (press Esc first if you are typing) |
 
 The panel does not approve anything. With signed approval on, a high-risk step still needs `unigent approve`, run by you in your own terminal or with `!`; the panel only offers to copy that command. An answer typed in the panel is a relayed reply, not an approval.
+
+**Upgrading from the local copy.** If you ran the board as a local mod before it shipped in the plugin, both copies would register `/unigent`. Remove `CLAUDE_CODE_PLUGIN_DIRS` and `CLAUDE_CODE_PLUGIN_DIR_WATCH` from the `env` block of `~/.claude/settings.json` (if `CLAUDE_CODE_PLUGIN_DIRS` lists other folders too, remove only this one), delete `~/.claude/local-plugins/unigent-board`, and restart your sessions.
 
 ## How it is split
 
