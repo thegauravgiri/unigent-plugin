@@ -1,16 +1,20 @@
 # Handoff
-Goal: Let the live panel use more width, if the pane API allows it.
+Goal: Cut repeated information from the live panel: agents folded into Projects, Agents and Registry tabs removed (brief-2040, after the width request of brief.md).
 Done:
-- All five `$.ui.open` calls pass `columns: 100`; a test checks the /unigent open; one README paragraph.
-Next: owner checks it live; then feature/live-board-lists can be fast-forwarded: `git -C /Users/gauravgiri/Developer/unigent-plugin/.claude/worktrees/20261222-1705-redesign-the-unigent-liv merge --ff-only feature/live-board-width`
-Files touched: panel/register.tsx, panel/tests/home.test.tsx, README.md, this task folder.
-How to verify: `claude plugin test .`; negative test: the 44-column frames and the 80-row ledger test in panel/tests/render.test.tsx. Live: `git checkout --detach feature/live-board-width` where you test, then /unigent.
+- Width: all `$.ui.open` calls pass `columns: 100` (host ceiling 45% of the terminal; a dragged width wins; ignored inline).
+- Projects rows fold out into lead, helper and session rows (press, Enter, right/left); four tabs; registry fields in the project detail.
+Next: owner checks it live; then `git -C /Users/gauravgiri/Developer/unigent-plugin/.claude/worktrees/20261222-1705-redesign-the-unigent-liv merge --ff-only feature/live-board-width` to bring feature/live-board-lists up.
+Files touched: panel/, README.md, this task folder.
+How to verify: `claude plugin test .`. Negative tests: "an expanded group at 44 columns", "a project with no sessions does not expand". Live: `git checkout --detach feature/live-board-width` where you test, then /unigent.
 Decisions:
-- What limits the width: docked (fullscreen, 110+ columns) the host picks its own share unless the plugin asks or the person drags; 45% of the terminal is the ceiling for both. Inline (otherwise) `columns` is ignored.
-- So the panel cannot be dragged past 45%. Beyond that, the only levers are a wider terminal or a smaller font. The types also name a "full" placement (whole window, until Esc or typing); not used, since it is a different behaviour from a side panel.
-- 100: the widest layout the render tests cover. It reaches that from about 223 terminal columns; below, the 45% cap applies.
-- Branch: the list branch is locked in its own worktree, so the work is on a new branch containing it. The merge into main therefore carries the whole redesign.
-- "panel/types" holds only the plugin's state contract; the API evidence is from the engine's generated types (plugin-authoring skill, PaneOpenArgs).
-- The binary names `pane:grow` and `pane:shrink` key actions; I did not find their default keys.
-- Not covered: the owner's terminal width and layout are unknown, and I have not seen why their drag stops.
+- One session: one child row. The project line keeps its state and summary, and Enter means the same on every project with sessions.
+- The lead's row opens the project's detail (question, answer field, summary). Other sessions and helpers open their own; with no task session, a session's detail also carries the project's summary and registry fields.
+- Row note: a waiting project shows its question; otherwise "task · N agents · M working", the task cut first. Narrow panels show "N agents" in an AGENTS column.
+- Level left the list; it is in the detail with base, last task, task id, session and path.
+- Other open sessions count by working folder. They never change a project's state, raise no toast, are not counted in the status line and /agent skips them.
+- Helpers: working if written in the last 2 minutes, or 10 while the lead is working; all of a live session's helpers are listed, with no cap.
+- Saved tab "agents" or "registry" from an older version falls back to Projects.
+- panel/types holds the plugin's own state contract; board and agents shapes were raised (board-6, agents-5).
+Not covered: live key routing (especially arrows), real helper files in the running panel, how long the list gets for a session with very many helpers.
+Width notes: the owner's terminal size is unknown; `pane:grow`/`pane:shrink` actions exist, default keys not found.
 Open questions: none
