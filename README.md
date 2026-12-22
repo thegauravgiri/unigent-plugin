@@ -132,7 +132,7 @@ A panel beside the chat that shows what every project is doing. It comes with th
 - In any other session, including an agent session, it only offers `/unigent` and `/agent <project>` (one project's running agent), and reads nothing until you use one.
 - Without a home folder it says `unigent home not set up: run /unigent:setup`.
 
-The board has one line per project: a mark, the name, what it is doing or what comes next, and its age.
+The header is a block-letter `unigent` title with the plugin version that is running. Below it, one line per project: a mark, the name, what it is doing or what comes next, and its age.
 
 - **▲ items** at the top are waiting for you (a question or a failure). Long questions open with `more ▸`. Press an option letter or type an answer, then Enter; it goes through `unigent reply`.
 - **●** rows are running; **✓** rows are results from the last 24 hours, bold until you have opened them.
@@ -144,7 +144,7 @@ Click a row to expand it (one at a time): the summary, `Next:`, the branch, then
   - **In a terminal:** the board asks first; `Open` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
   - **As a background session** (shown through the agent view): there is no terminal to hand over, so a banner tells you to press ← to open the agent list and pick the agent (its project name is copied); to come back press ← again and pick unigent.
   - If the handover fails, the same agent-list banner is shown (on Windows, for example). While Claude is busy replying, the `claude attach <id>` command is copied instead.
-- **peek** shows the conversation inside the panel: the last 10 events, with the task brief folded and a box to send a one-line message.
+- **peek** shows the conversation inside the panel: the last 10 events, with the task brief folded and a box to send a one-line message. Lines marked `▸` (your messages, older results, agent messages) open in place; `▾ less` folds them back.
 
 Hotkeys (with the panel focused):
 

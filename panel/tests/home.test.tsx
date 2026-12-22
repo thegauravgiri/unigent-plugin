@@ -30,6 +30,8 @@ function machine(
     })
   on('env.get', (_: any, e: any) => ({ value: env[e.name] }))
   on('fs.read', (_: any, e: any) => {
+    // the plugin's own manifest, wherever the plugin is loaded from
+    if (e.path.endsWith('/.claude-plugin/plugin.json')) return { value: '{"version":"9.8.7"}' }
     const text = files[e.path]
     return text === undefined ? { deny: `ENOENT ${e.path}` } : { value: text }
   })
@@ -269,5 +271,18 @@ test('only one row is expanded at a time', async ($, on) => {
   await ui.press({ key: 'row-docs-site' })
   expect(await drawnText(ui)).toContain('Sample docs summary.')
   expect(await drawnText(ui)).not.toContain('Sample shop summary.')
+  await ui.unmount()
+})
+
+test('the header is the block-letter title with the running plugin version', async ($, on) => {
+  machine(on, {
+    '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
+    '/home/sample/uhome/registry.md': '| Project | Path |\n|---|---|\n',
+  })
+  await $.command.run({ command: 'unigent', args: '' } as any)
+  const ui = await mount($, 'terminal')
+  const drawn = await drawnText(ui)
+  expect(drawn).toContain('█ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀')
+  expect(drawn).toContain('v9.8.7')
   await ui.unmount()
 })

@@ -43,6 +43,9 @@ const draft = atom(
 const seen = atom({ plugin: 'unigent', key: 'seen' } as const, {} as Record<string, number>, {
   shape: 'seen-1',
 })
+/** "unigent" in two rows of half blocks */
+const BANNER = ['█ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀', '█▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █ ']
+const BANNER_W = 27
 const BUDGET_MIN: Record<string, number> = { L0: 10, L1: 30, L2: 45, L3: 90 }
 
 // module caches: they reset on reload, and the next poll refills them
@@ -413,7 +416,12 @@ async function buildBoard($: any): Promise<Board> {
   const todayCount = ledger
     .split('\n')
     .filter(l => l.includes(today) && /dispatched|reused|resumed/.test(l)).length
-  return { projects: rows, queued, today: todayCount, at: hhmm(new Date().toISOString()) }
+  let version = ''
+  try {
+    // the running plugin's own manifest, so the header says which version is loaded
+    version = String(JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))?.version ?? '')
+  } catch {}
+  return { projects: rows, queued, today: todayCount, at: hhmm(new Date().toISOString()), version }
 }
 
 async function findTranscript($: any, sessionId: string): Promise<string> {
@@ -1109,21 +1117,33 @@ async function renderBoard($: any, e: any) {
   }
 
   const active = groups.running.length + groups.review.length
+  const ver = b.version ? `  v${b.version}` : ''
+  const needsTxt = groups.needs.length > 0 ? `  ▲ ${groups.needs.length}` : ''
   const showRest = isOpen('#idle')
 
   return (
     <Box flexDirection="column">
       {openBanner($, e, drafts, live)}
       {switchBanner($, e, drafts, live)}
-      <Box marginBottom={1}>
-        <Text bold>unigent</Text>
-        <Text color="yellow">{groups.needs.length > 0 ? `  ▲ ${groups.needs.length}` : ''}</Text>
-        <Text>{' '.repeat(Math.max(1, cols - 7 - (groups.needs.length > 0 ? 4 + String(groups.needs.length).length : 0) - b.at.length))}</Text>
-        <Button key="refresh" plain onPress={() => {
-            void runRefresh()
-          }}>
-          <Text dimColor>{b.at}</Text>
-        </Button>
+      <Box flexDirection="column" marginBottom={1}>
+        <Box>
+          <Text bold color="cyan">
+            {BANNER[0]}
+          </Text>
+          <Text>{' '.repeat(Math.max(1, cols - BANNER_W - b.at.length))}</Text>
+          <Button key="refresh" plain onPress={() => {
+              void runRefresh()
+            }}>
+            <Text dimColor>{b.at}</Text>
+          </Button>
+        </Box>
+        <Box>
+          <Text bold color="cyan">
+            {BANNER[1]}
+          </Text>
+          <Text dimColor>{ver}</Text>
+          <Text color="yellow">{needsTxt}</Text>
+        </Box>
       </Box>
 
       {groups.needs.map(needsItem)}
@@ -1273,6 +1293,22 @@ async function renderAgent($: any, e: any, name: string) {
     )
   }
 
+  const fold = (key: string, tag: string, text: string, opts: { ts?: string; dim?: boolean; md?: boolean } = {}) => {
+    const one = opts.md ? firstSentence(prose(text)) : flat(text)
+    const long = [...flat(text)].length > [...one].length + 2 || [...one].length > W - (opts.ts ? opts.ts.length + 1 : 0)
+    if (!long) return line(key, tag, one, { ts: opts.ts, dim: opts.dim })
+    if (!isOpen(key))
+      return line(key, tag, clip(one, W - 2 - (opts.ts ? opts.ts.length + 1 : 0)) + ' ▸', { ts: opts.ts, dim: opts.dim, onPress: () => toggle(key) })
+    return (
+      <Box key={key} flexDirection="column">
+        {line(`${key}-h`, tag, '▾ less', { dim: true, ts: opts.ts, onPress: () => toggle(key) })}
+        <Box marginLeft={TAG} width={W}>
+          {opts.md ? <Markdown text={clip(basenames(text), 3000)} /> : <Text wrap="wrap">{text}</Text>}
+        </Box>
+      </Box>
+    )
+  }
+
   const draw = (bk: Block, li: number) => {
     const i = li + from
     if (bk.t === 'you') {
@@ -1291,7 +1327,7 @@ async function renderAgent($: any, e: any, name: string) {
           </Box>
         )
       }
-      return line(`y-${i}`, 'you', flat(bk.text), { ts: bk.ts })
+      return fold(`you:${name}:${i}`, 'you', bk.text, { ts: bk.ts })
     }
     if (bk.t === 'agent') {
       const key = `say:${name}:${i}`
@@ -1301,14 +1337,23 @@ async function renderAgent($: any, e: any, name: string) {
       return (
         <Box key={`b-${i}`} flexDirection="column">
           {isOpen(key) ? (
-            <Box>
-              <Text dimColor>{fit('·', TAG)}</Text>
-              <Box width={W}>
-                <Markdown text={clip(basenames(bk.text), 1500)} />
+            <Box flexDirection="column">
+              {line(`a-${i}-h`, '·', `▾ less${tail}`, { dim: true, ts: bk.ts, onPress: () => toggle(key) })}
+              <Box marginLeft={TAG} width={W}>
+                <Markdown text={clip(basenames(bk.text), 3000)} />
               </Box>
             </Box>
           ) : (
-            line(`a-${i}`, '·', clip(firstSentence(prose(bk.text)), W - tail.length - 2) + tail, { onPress: () => toggle(key) })
+            line(
+              `a-${i}`,
+              '·',
+              (() => {
+                const one = firstSentence(prose(bk.text))
+                const more = [...prose(bk.text)].length > [...one].length + 2
+                return clip(one, W - tail.length - (more ? 4 : 2)) + (more ? ' ▸' : '') + tail
+              })(),
+              { onPress: () => toggle(key) },
+            )
           )}
         </Box>
       )
@@ -1319,7 +1364,7 @@ async function renderAgent($: any, e: any, name: string) {
       const sum = prose(block(bk.text, 'Summary') || bk.text)
       const next = prose(block(bk.text, 'Next step'))
       const key = `res:${name}:${i}`
-      if (i !== lastResultIdx) return line(`r-${i}`, ok ? '✓' : '▲', firstSentence(sum), { dim: true, ts: bk.ts })
+      if (i !== lastResultIdx) return fold(`old:${name}:${i}`, ok ? '✓' : '▲', block(bk.text, 'Summary') || bk.text, { dim: true, ts: bk.ts, md: true })
       const full = isOpen(key)
       const cap = W * 3
       return (

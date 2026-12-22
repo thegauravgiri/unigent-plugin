@@ -308,3 +308,45 @@ test('peek boxes the message field; no Input labels, no n hotkey, no doubled (o)
   expect(board).not.toContain('"label":"›"')
   await ui.unmount()
 })
+
+// long lines in the peek view open in place and fold back
+test('peek: you lines, older results and agent messages expand and fold', async ($, on) => {
+  const long = (what: string) => `${what} starts here. ${'and it goes on with more sample words '.repeat(4)}${what} ends here.`
+  const rows = [
+    { kind: 'you', text: long('Question'), ts: '09:00' },
+    { kind: 'text', text: long('Answer'), ts: '09:01' },
+    { kind: 'text', text: `Status: done\nSummary: ${long('Older')}`, ts: '09:02' },
+    { kind: 'text', text: 'Status: done\nSummary: Newest sample result.', ts: '09:03' },
+  ]
+  const state: Record<string, unknown> = { board: FIX.board, agents: FIX.agents, streams: { [shop.name]: rows }, view: shop.name }
+  // the fold flags must be real state, so only the other keys are seeded
+  on('state.get', ((_: any, e: any, next: any) =>
+    e.key in state ? { value: { value: { shape: SHAPES[e.key], value: state[e.key] }, version: 1 } } : next(e)) as any,
+  )
+  const ui = await $.ui.mount({
+    plugin: 'unigent',
+    component: 'Pane',
+    requestId: 'unigent-board',
+    surface: 'terminal',
+    props: { title: 'unigent', isFocused: true, bodyColumns: 70, placement: 'dock', scroll: { offset: 0, bodyRows: 45 }, view: {} },
+  } as any)
+  const text = async () => JSON.stringify(await ui.drawn())
+  for (const [key, what] of [
+    [`you:${shop.name}:0`, 'Question'],
+    [`say:${shop.name}:1`, 'Answer'],
+    [`old:${shop.name}:2`, 'Older'],
+  ] as const) {
+    // a Button is keyed after its line: agent messages by position, the others by their fold key
+    const at = key.startsWith('say') ? 'a-1' : key
+    const shut = `${at}-b`
+    const open = `${at}-h-b`
+    expect(await text()).toContain('▸')
+    expect(await text()).not.toContain(`${what} ends here.`)
+    await ui.press({ key: shut })
+    expect(await text()).toContain('▾ less')
+    expect(await text()).toContain(`${what} ends here.`)
+    await ui.press({ key: open })
+    expect(await text()).not.toContain(`${what} ends here.`)
+  }
+  await ui.unmount()
+})

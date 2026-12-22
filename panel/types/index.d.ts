@@ -22,6 +22,8 @@ export type Board = {
   at: string
   /** no unigent home is configured */
   noHome?: boolean
+  /** the running unigent plugin's version */
+  version?: string
 }
 
 /** A Claude session unigent dispatched, as `claude agents --json` lists it. */
