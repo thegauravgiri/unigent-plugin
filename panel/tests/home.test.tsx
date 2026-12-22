@@ -203,6 +203,8 @@ test('chat asks first; Open now hands the terminal over', async ($, on) => {
   expect(await ui.find({ key: 'chat-shop-api' })).toBeUndefined()
   // the project has a session, so its row opens the agents and the session's row the detail
   await ui.press({ key: 'row-shop-api' })
+  // its task is finished with nothing to watch, so it starts closed
+  await ui.press({ key: 'row-shop-api/task:20260101-0900-sample-task' })
   await ui.press({ key: 'row-shop-api/aaaa1111-0000' })
   for (const key of ['chat-shop-api', 'peek-shop-api']) expect((await ui.find({ key }))?.type).toBe('Button')
   await ui.press({ key: 'chat-shop-api' })
@@ -364,9 +366,10 @@ test('helpers and other sessions are read from disk and listed under their proje
   await ui.press({ key: 'row-shop-api' })
   const lines = render(await ui.drawn(), 70)
   const at = lines.findIndex(l => l.includes('▾ shop-api'))
-  expect(lines[at]).toContain('3 agents · 1 working')
-  expect(lines[at + 1]).toMatch(/sample task +working/)
-  expect(lines[at + 2]).toMatch(/builder +done +Build the sample page/)
-  expect(lines[at + 3]).toMatch(/session +idle/)
+  expect(lines[at]).toContain('1 task · 1 working')
+  expect(lines[at + 1]).toMatch(/▾ Sample task +working +2 agents/)
+  expect(lines[at + 2]).toMatch(/├─ ● lead +working/)
+  expect(lines[at + 3]).toMatch(/└─ ✓ builder +done +Build the sample/)
+  expect(lines[at + 4]).toMatch(/└─ · session +idle/)
   await ui.unmount()
 })

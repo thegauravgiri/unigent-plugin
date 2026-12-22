@@ -48,6 +48,9 @@ export type Helper = {
   startedAt: number
   /** when its transcript was last written, epoch ms */
   lastAt: number
+  /** the task it was started for and that task's goal, when its session has since moved to another */
+  taskId?: string
+  goal?: string
 }
 
 /** An open Claude session of a project, as `claude agents --json` lists it. */
@@ -70,6 +73,8 @@ export type LiveAgent = {
   goal: string
   /** what it is doing or last said, one short line */
   last: string
+  /** the first sentence of its latest message (a result's summary), never a tool call */
+  said?: string
   /** true when this is the project's current registry session (unigent reply targets it) */
   isCurrent: boolean
   /** the project's unigent status (needs-input means the agent asked the owner something) */

@@ -76,29 +76,52 @@ export function taskStart(taskId: string): number {
   return new Date(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!).getTime()
 }
 
-const FILLER = new Set(
-  'a an the as to of for on in into from and or but with by at is are be it its let make add give ship find out whether'.split(' '),
-)
+/** Cut to n cells after a whole word; only a first word longer than the room is broken. */
+export function wordClip(s: string, n: number): string {
+  const c = [...s]
+  if (c.length <= n) return s
+  if (n <= 1) return n === 1 ? '…' : ''
+  const head = c.slice(0, n).join('')
+  const sp = head.lastIndexOf(' ')
+  // a space this early is the fold mark's, not the end of a word
+  const cut = sp > 2 ? head.slice(0, sp) : c.slice(0, n - 1).join('')
+  return cut.replace(/[\s.,;:–-]+$/, '') + '…'
+}
 
-/** A few words that say which task a session is on: from its slug, or the version for a release. */
-export function taskLabel(taskId: string, goal = '', summary = ''): string {
+const COMMANDS =
+  'sudo|env|git|sed|cd|ls|cat|grep|rg|awk|bash|sh|zsh|npm|npx|pnpm|yarn|node|deno|bun|python3?|pip3?|php|composer|docker|kubectl|curl|wget|make|cargo|go|claude|unigent|find|rm|cp|mv|mkdir|chmod|ssh|scp|gh|az|tail|head|echo|export|jq|xargs|tsc|pytest'
+/** a lower-case program name followed by what only a command line has: a flag, a quote, an operator, a path */
+const COMMAND_RE = new RegExp(`^(?:\\$ |(?:\\./)?(?:${COMMANDS})(?= )(?=.*(?:\\s-|[|;&<>'"$]|\\s[\\w.~-]*[/.:]\\w)))`)
+
+/** A note is words for the owner: a raw command line is dropped, not shown. */
+export function plain(s: string): string {
+  const t = flat(s)
+  return COMMAND_RE.test(t) || / (?:&&|\|\|?|2>&1) /.test(t) ? '' : t
+}
+
+/** A task's readable title: its goal, else its result's summary, else its slug's words. Cut only when drawn. */
+export function taskTitle(taskId: string, goal = '', summary = ''): string {
   const words = taskId.replace(/^\d{8}-\d{4}-/, '').split('-').filter(Boolean)
   if (words[0] === 'release') {
     const version = /\b\d+\.\d+\.\d+\b/.exec(`${goal} ${summary}`)?.[0]
-    if (version) return `release ${version}`
+    if (version) return `Release ${version}`
   }
-  const kept = words.filter(w => !FILLER.has(w))
-  return cutCell((kept.length >= 2 ? kept : words).join(' '), 22)
+  const said = plain(firstSentence(goal)) || plain(firstSentence(summary))
+  // "In the panel's list, group …": the place is the project, the rest says what the task does
+  const t = said.replace(/^(?:In|On|For|At) [^,]{3,60}, /, '').replace(/[.:;,]+$/, '') || words.join(' ') || 'task'
+  return t.charAt(0).toUpperCase() + t.slice(1)
 }
 
-/** What a session is called in the panel: its task; with the start time when two share one. */
+const titleOf = (a: LiveAgent) => taskTitle(a.taskId, a.goal, a.resultSummary)
+
+/** What a session is called where its task's row is not beside it, as in the close question. */
 export function labelOf(a: LiveAgent, all: LiveAgent[]): string {
   if (a.role !== 'lead') return a.role
-  const short = (x: LiveAgent) => taskLabel(x.taskId, x.goal, x.resultSummary) || x.role
+  const short = (x: LiveAgent) => `lead of ${wordClip(titleOf(x), 32)}`
   const mine = short(a)
   if (!all.some(x => x.sessionId !== a.sessionId && x.role === 'lead' && x.project === a.project && short(x) === mine)) return mine
   const at = /^\d{8}-(\d{2})(\d{2})/.exec(a.taskId)
-  return at ? `${cutCell(mine, 16)} ${at[1]}:${at[2]}` : mine
+  return at ? `${mine} (${at[1]}:${at[2]})` : mine
 }
 
 /** Options a question offers as (A) (B) …, each with a short label taken from the text. */
@@ -272,10 +295,19 @@ export type Item = {
   /** on a project's row: it has agents, and whether they show */
   expandable?: boolean
   open?: boolean
-  /** on an agent's row: the project row it sits under */
+  /** on a row in the tree: the id of the row it sits under */
   parent?: string
-  /** on an agent's row: it closes its project's tree */
+  /** on a row in the tree: 1 under its project, 2 under its task */
+  depth?: 1 | 2
+  /** it is the last under its parent */
   last?: boolean
+  /** its parent is the last under the project, so no line runs past it */
+  lastAbove?: boolean
+  /** on a task's row (or an own session's with helpers): what it groups */
+  task?: TaskGroup
+  /** its cells are cut after whole words */
+  words?: boolean
+  narrowCount?: string
   /** the agent row that stands for the project: its detail is the project's */
   main?: boolean
   helper?: Helper
@@ -377,43 +409,139 @@ function sessionsOf(agents: LiveAgent[], project: string): LiveAgent[] {
   return agents.filter(a => a.project === project).sort((a, b) => rank(a) - rank(b))
 }
 
-/** The rows under an open project: one for each session and each helper. */
-function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | undefined): Item[] {
-  const row = (id: string, role: string, st: ReturnType<typeof agentState>, doing: string, since: number): Item => ({
-    id: `${p.name}/${id}`,
+/** One task of a project: its lead sessions and the helpers started for it. An own session (no task)
+ * with helpers groups the same way, under no task id. */
+export type TaskGroup = {
+  id: string
+  taskId: string
+  title: string
+  sessions: LiveAgent[]
+  helpers: { a: LiveAgent; h: Helper }[]
+}
+
+/** A project's tasks, a working one first, then the newest; the owner's own sessions come after. */
+export function tasksOf(project: string, sessions: LiveAgent[]): TaskGroup[] {
+  const found = new Map<string, TaskGroup>()
+  const group = (key: string, taskId: string, goal: string, summary: string) => {
+    let g = found.get(key)
+    if (!g) {
+      const title = taskId ? taskTitle(taskId, goal, summary) : 'Your own session'
+      found.set(key, (g = { id: `${project}/${key}`, taskId, title, sessions: [], helpers: [] }))
+    }
+    return g
+  }
+  for (const a of sessions) {
+    const own = a.role !== 'lead' || !a.taskId
+    const key = own ? `own:${a.sessionId}` : `task:${a.taskId}`
+    group(key, own ? '' : a.taskId, a.goal, a.resultSummary).sessions.push(a)
+    for (const h of a.helpers) {
+      const earlier = !own && h.taskId && h.taskId !== a.taskId ? h.taskId : ''
+      const g = earlier ? group(`task:${earlier}`, earlier, h.goal ?? '', '') : found.get(key)!
+      g.helpers.push({ a, h })
+    }
+  }
+  const busy = (g: TaskGroup) => Number(working(g) > 0)
+  return [...found.values()].sort(
+    (x, y) => Number(!x.taskId) - Number(!y.taskId) || busy(y) - busy(x) || taskStart(y.taskId) - taskStart(x.taskId),
+  )
+}
+
+const sizeOf = (g: TaskGroup) => g.sessions.length + g.helpers.length
+const working = (g: TaskGroup) =>
+  g.sessions.filter(a => a.state === 'working').length + g.helpers.filter(x => x.h.state === 'working').length
+
+/** The word and look of a task's row. */
+export function taskState(g: TaskGroup): { word: string; mark: string; color?: string } {
+  if (working(g)) return { word: 'working', ...LOOK.running }
+  const lead = g.sessions[0]
+  if (lead) return agentState(lead)
+  return g.helpers.every(x => x.h.state === 'done') ? { word: 'done', ...LOOK.review } : { word: 'idle', ...LOOK.idle }
+}
+
+/** A task starts open while there is something to watch or answer; the owner's choice then stands. */
+function isTaskOpen(g: TaskGroup, open: string[]): boolean {
+  if (open.includes(`task+:${g.id}`)) return true
+  if (open.includes(`task-:${g.id}`)) return false
+  return ['working', 'waiting'].includes(taskState(g).word)
+}
+
+/** What a session's row says in words: never the tool it is running. */
+function noteOf(a: LiveAgent): string {
+  const result = plain(firstSentence(prose(a.resultSummary)))
+  const said = plain(a.said ?? '')
+  const goal = plain(firstSentence(prose(a.goal)))
+  return a.state === 'working' ? said || goal : result || said || goal
+}
+
+/** The rows under an open project: its tasks, and under each open one its agents. */
+function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | undefined, open: string[]): Item[] {
+  const row = (id: string, name: string, st: ReturnType<typeof agentState>, note: string, since: number, count = ''): Item => ({
+    id,
     mark: st.mark,
     color: st.color,
     bold: st.word === 'working',
     // finished ones step back, so the working one stands out
     dim: ['done', 'failed', 'idle'].includes(st.word),
-    parent: p.name,
+    words: true,
     project: p,
     kind: k,
     cells: {
-      name: { text: role },
+      name: { text: name },
       state: { text: st.word, color: st.color },
-      count: { text: '' },
-      note: { text: flat(doing) },
+      count: { text: count },
+      note: { text: note },
       age: { text: age(since) },
     },
   })
-  const rows = sessions.flatMap(a => {
-    const working = a.state === 'working'
-    const doing = working ? activityWords(a.last) || 'working' : withoutState(firstSentence(prose(a.last)))
-    const since = working ? a.turnAt || a.startedAt : a.lastAt || a.startedAt
+  const sessionRow = (a: LiveAgent): Item => ({
+    ...row(
+      `${p.name}/${a.sessionId}`,
+      a.role,
+      agentState(a),
+      noteOf(a),
+      a.state === 'working' ? a.turnAt || a.startedAt : a.lastAt || a.startedAt,
+    ),
+    agent: a,
+    main: a === main,
+  })
+  const helperRow = ({ a, h }: { a: LiveAgent; h: Helper }): Item => ({
+    ...row(`${p.name}/${a.sessionId}/${h.id}`, h.role, helperState(h), plain(h.what), h.state === 'working' ? h.startedAt : h.lastAt),
+    agent: a,
+    helper: h,
+  })
+
+  const groups = tasksOf(p.name, sessions)
+  return groups.flatMap((g, i) => {
+    const under = { parent: p.name, depth: 1 as const, last: i === groups.length - 1 }
+    // an own session with no helpers needs no row of its own above it
+    if (!g.taskId && !g.helpers.length) return [{ ...sessionRow(g.sessions[0]!), ...under }]
+    const st = taskState(g)
+    const busy = working(g)
+    const shown = isTaskOpen(g, open)
+    const agentsText = plural(sizeOf(g), 'agent')
+    const since = busy
+      ? Math.max(...g.sessions.map(a => a.turnAt || a.startedAt), ...(g.sessions.length ? [] : g.helpers.map(x => x.h.startedAt)))
+      : Math.max(...g.sessions.map(a => a.lastAt || a.startedAt), ...g.helpers.map(x => x.h.lastAt))
+    const head: Item = {
+      ...row(g.id, `${shown ? '▾' : '▸'} ${g.title}`, st, `${agentsText}${busy ? ` · ${busy} working` : ''}`, since, agentsText),
+      ...under,
+      task: g,
+      // a narrow panel has no NOTE column: the count says who is busy
+      narrowCount: busy ? `${busy}/${sizeOf(g)} busy` : agentsText,
+      expandable: true,
+      open: shown,
+    }
+    if (!shown) return [head]
+    const kids = [...g.sessions.map(sessionRow), ...g.helpers.map(helperRow)]
     return [
-      { ...row(a.sessionId, labelOf(a, sessions), agentState(a), doing, since), agent: a, main: a === main },
-      ...a.helpers.map(h => ({
-        ...row(`${a.sessionId}/${h.id}`, h.role, helperState(h), h.what, h.state === 'working' ? h.startedAt : h.lastAt),
-        agent: a,
-        helper: h,
-      })),
+      head,
+      ...kids.map((r, j) => ({ ...r, parent: g.id, depth: 2 as const, last: j === kids.length - 1, lastAbove: under.last })),
     ]
   })
-  return rows.map((r, i) => ({ ...r, last: i === rows.length - 1 }))
 }
 
-/** `open` holds `proj:<name>` for every project whose agents show. */
+/** `open` holds `proj:<name>` for every project whose tasks show, and `task+:` or `task-:` with a task
+ * row's id once the owner has opened or closed it. */
 export function itemsOf(tab: string, data: Data, seen: Record<string, number>, open: string[] = []): Item[] {
   const { agents, lists } = data
   if (tab === 'ledger') {
@@ -477,26 +605,27 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>, o
       const ag = mainAgent(agents, p.name)
       const st = stateOf(p, k)
       const sessions = sessionsOf(agents, p.name)
-      const count = sessions.reduce((n, a) => n + 1 + a.helpers.length, 0)
-      const working = sessions.reduce(
-        (n, a) => n + (a.state === 'working' ? 1 : 0) + a.helpers.filter(h => h.state === 'working').length,
-        0,
-      )
+      const groups = tasksOf(p.name, sessions)
+      const tasks = groups.filter(g => g.taskId)
+      const count = groups.reduce((n, g) => n + sizeOf(g), 0)
+      const busy = groups.reduce((n, g) => n + working(g), 0)
+      // tasks are counted; with only the owner's own sessions, the agents are
+      const total = tasks.length ? plural(tasks.length, 'task') : plural(count, 'agent')
+      const busyTotal = tasks.length ? tasks.filter(g => working(g) > 0).length : busy
       const turnAt = ag?.turnAt || ag?.startedAt || taskStart(p.taskId)
-      const task = p.task === '-' ? '' : flat(p.task)
+      const task = p.task === '-' ? '' : plain(p.task)
       // a waiting row shows its question; otherwise the task and who is on it
       let note: Cell = { text: '' }
       if (k === 'needs') note = { text: flat(withoutState(firstSentence(prose(questionOf(p))))) }
-      else if (count)
-        note = { text: task, tail: `${task ? ' · ' : ''}${plural(count, 'agent')}${working ? ` · ${working} working` : ''}` }
+      else if (count) note = { text: '', tail: `${total}${busyTotal ? ` · ${busyTotal} working` : ''}` }
       else if (k === 'running') note = { text: task || 'working' }
-      else if (k === 'review') note = { text: flat(firstSentence(prose(p.nextStep)) || firstSentence(prose(p.summary || p.task))) }
+      else if (k === 'review') note = { text: plain(firstSentence(prose(p.nextStep))) || plain(firstSentence(prose(p.summary || p.task))) }
       const isOpen = count > 0 && open.includes(`proj:${p.name}`)
       const head: Item = {
         id: p.name,
         mark: st.mark,
         color: st.color,
-        dim: ['idle', 'stopped', 'dormant'].includes(st.word) && !working,
+        dim: ['idle', 'stopped', 'dormant'].includes(st.word) && !busy,
         bold: k === 'review' && p.resultAt > (seen[p.name] ?? 0),
         project: p,
         kind: k,
@@ -505,12 +634,12 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>, o
         cells: {
           name: { text: `${count ? (isOpen ? '▾ ' : '▸ ') : '  '}${p.name}` },
           state: { text: st.word, color: st.color },
-          count: { text: count ? plural(count, 'agent') : '' },
+          count: { text: count ? total : '' },
           note,
           age: { text: k === 'running' ? age(turnAt) : age(p.resultAt || taskStart(p.taskId)) },
         },
       }
-      return isOpen ? [head, ...childrenOf(p, k, sessions, ag)] : [head]
+      return isOpen ? [head, ...childrenOf(p, k, sessions, ag, open)] : [head]
     }),
   )
 }
@@ -535,8 +664,19 @@ export const PREFIX = 4
 
 const col = (key: string, head: string, width = 0, right = false): Col => ({ key, head, width, right })
 
-/** `longest` is the longest project name shown: its column grows for it while the text beside it keeps room. */
-export function columnsOf(tab: string, W: number, longest = 0): Col[] {
+/** The line that hangs a row under its project or task; the name column gives up the room, so the other
+ * columns stay under the project's. A narrow panel starts further left and indents less. */
+export function treeOf(item: Item, W: number): string {
+  if (!item.depth) return ' '
+  const narrow = W < 60
+  const lead = narrow ? ' ' : '   '
+  const end = `${item.last ? '└─' : '├─'} `
+  return item.depth === 1 ? lead + end : `${lead}${item.lastAbove ? ' ' : '│'}${narrow ? ' ' : '     '}${end}`
+}
+
+/** `longest` is the longest project name shown: its column grows for it while the text beside it keeps room.
+ * `tree`: rows of a tree show, which need a wider name column. */
+export function columnsOf(tab: string, W: number, longest = 0, tree = false): Col[] {
   const band = W < 60 ? 0 : W < 84 ? 1 : 2
   const pick = <T,>(narrow: T, medium: T, wide: T): T => [narrow, medium, wide][band]!
   const grow = (least: number, most: number) => Math.max(least, Math.min(most, longest))
@@ -571,8 +711,9 @@ export function columnsOf(tab: string, W: number, longest = 0): Col[] {
       break
     default:
       cols = pick(
-        [col('name', 'PROJECT'), state, col('count', 'AGENTS', 8), ageCol],
-        [col('name', 'PROJECT', grow(18, 24)), state, col('note', 'NOTE'), ageCol],
+        // in a narrow tree the mark alone says the state
+        [col('name', 'PROJECT'), ...(tree ? [] : [state]), col('count', 'AGENTS', 8), ageCol],
+        [col('name', 'PROJECT', grow(18, tree ? 27 : 24)), state, col('note', 'NOTE'), ageCol],
         [col('name', 'PROJECT', grow(22, 38)), state, col('note', 'NOTE'), ageCol],
       )
   }
@@ -617,7 +758,7 @@ export function closeLines(
   closing: Closing | null,
   width: number,
 ): CloseLine[] {
-  if (!d.closeOne && !d.closeAll) return []
+  if (!d.closeOne && !d.closeAll && !d.closeTask) return []
   const note = (text: string): CloseLine[] => wrapLines(text, width).map(t => ({ t: 'note', text: t }))
   if (closing) {
     const head = closing.queue[0]!
@@ -630,6 +771,14 @@ export function closeLines(
   }
   if (!known) return note('checking what can be closed…')
   const out: CloseLine[] = []
+  if (d.closeTask) {
+    const { sessions } = d.closeTask
+    const n = sessions.filter(a => known[a.id]?.ok).length
+    if (n) out.push({ t: 'button', key: 'x', text: `Close all agents of this task (${n})` })
+    // every session that stays says why
+    for (const a of sessions)
+      if (!known[a.id]?.ok) out.push(...note(`Stays open: ${a.role}, ${known[a.id]?.why || 'not a unigent task session'}`))
+  }
   if (d.closeOne) {
     const at = known[d.closeOne.id]
     if (at?.ok) out.push({ t: 'button', key: 'x', text: 'Close session' })
@@ -688,6 +837,8 @@ export type Detail = {
   closeOne?: LiveAgent
   /** the project whose finished sessions this detail may close */
   closeAll?: string
+  /** the task whose sessions this detail may close, one question each */
+  closeTask?: { project: string; sessions: LiveAgent[] }
   ask?: { question: string; options: { letter: string; label: string }[]; approval: boolean }
 }
 
@@ -714,6 +865,24 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
     parts.filter(p => (p.t === 'field' ? p.value !== '' && p.value !== '-' : p.t !== 'prose' || p.text !== ''))
   const reach = (ag: LiveAgent | undefined): Detail['actions'] => (ag ? ['chat', 'peek'] : [])
 
+  // a task, opened to close its agents
+  if (item.task) {
+    const g = item.task
+    const st = taskState(g)
+    const lead = g.sessions[0]
+    return {
+      title: item.project!.name,
+      status: { text: `${st.mark} ${st.word}`, color: st.color },
+      actions: [],
+      closeTask: { project: item.project!.name, sessions: g.sessions },
+      parts: present([
+        prosePart('TASK', g.title, 3),
+        prosePart('RESULT', paragraphs(lead?.resultSummary ?? ''), 1),
+        field('TASK ID', g.taskId),
+      ]),
+    }
+  }
+
   // a helper, or a session that does not speak for its project
   if (item.helper) {
     const h = item.helper
@@ -732,7 +901,7 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       ]),
     }
   }
-  if (item.parent && item.agent && !item.main) {
+  if (item.depth && item.agent && !item.main) {
     const a = item.agent
     const st = agentState(a)
     const working = a.state === 'working'
@@ -741,7 +910,7 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
     const own = item.project && !mainAgent(data.agents, a.project) ? item.project : undefined
     return {
       title: a.project,
-      status: { text: `${st.mark} ${labelOf(a, data.agents)} · ${st.word}`, color: st.color },
+      status: { text: `${st.mark} ${a.role} · ${st.word}`, color: st.color },
       agent: a,
       closeOne: a,
       actions: working && a.role === 'lead' ? ['chat', 'peek', 'pause'] : ['chat', 'peek'],

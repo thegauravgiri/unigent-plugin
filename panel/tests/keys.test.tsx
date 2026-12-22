@@ -9,7 +9,7 @@ import { FULL } from './fixtures'
 
 const SHAPES: Record<string, string> = {
   board: 'board-6',
-  agents: 'agents-5',
+  agents: 'agents-6',
   lists: 'lists-1',
   expanded: 'expanded-1',
   view: 'view-1',
@@ -100,7 +100,6 @@ async function panel($: any, on: any, state: Record<string, unknown>, cols = 70,
 const seeded = { board: FULL.board, agents: FULL.agents, lists: FULL.lists }
 /** without live sessions a project's row opens its detail at once */
 const quiet = { board: FULL.board, agents: [], lists: FULL.lists }
-const SHOP = `shop-api/${FULL.agents[0]!.sessionId}`
 
 test('keys: down, up, j and k move the selection and stop at both ends', async ($, on) => {
   const p = await panel($, on, seeded)
@@ -267,8 +266,8 @@ test('leaving a detail withdraws "pause now?"', async ($, on) => {
   const toLead = async () => {
     await p.key('p')
     await p.key('home')
-    for (let i = 0; i < 3; i++) await p.key('down')
-    expect(await p.selected()).toContain('sample task')
+    for (let i = 0; i < 4; i++) await p.key('down')
+    expect(await p.selected()).toContain('lead')
     await p.key('return')
   }
   for (const leave of ['escape', 'l']) {
@@ -381,14 +380,24 @@ test('keys: right expands a project, left folds it from the project or from a ch
   expect(await p.key('right')).toBe(true)
   expect(await p.selected()).toContain('▾ shop-api')
   expect(await p.key('right')).toBe(false)
+  // the working task under it is open already
   await p.key('down')
-  await p.key('down')
-  await p.key('down')
+  expect(await p.selected()).toContain('▾ Make the sample')
+  for (let i = 0; i < 3; i++) await p.key('down')
   expect(await p.selected()).toContain('builder')
+  // left on an agent closes its task, again the project
+  expect(await p.key('left')).toBe(true)
+  expect(await p.selected()).toContain('▸ Make the sample')
+  expect(await p.text()).not.toContain('builder')
   expect(await p.key('left')).toBe(true)
   expect(await p.selected()).toContain('▸ shop-api')
-  expect(await p.text()).not.toContain('builder')
+  // the task stays as the owner left it
   await p.key('right')
+  await p.key('down')
+  expect(await p.selected()).toContain('▸ Make the sample')
+  expect(await p.key('return')).toBe(true)
+  expect(await p.selected()).toContain('▾ Make the sample')
+  await p.key('up')
   expect(await p.key('left')).toBe(true)
   expect(await p.selected()).toContain('▸ shop-api')
   await p.ui.unmount()
@@ -399,8 +408,7 @@ test('keys: Enter expands, Enter on a child opens its detail, Esc returns to tha
   await p.key('down')
   await p.key('down')
   expect(await p.key('return')).toBe(true)
-  await p.key('down')
-  await p.key('down')
+  for (let i = 0; i < 3; i++) await p.key('down')
   const row = await p.selected()
   expect(row).toContain('designer')
   expect(await p.key('return')).toBe(true)

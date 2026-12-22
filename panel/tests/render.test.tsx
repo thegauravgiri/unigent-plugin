@@ -12,7 +12,7 @@ declare const console: { log: (s: string) => void }
 const SHAPES: Record<string, string> = {
   board: 'board-6',
   expanded: 'expanded-1',
-  agents: 'agents-5',
+  agents: 'agents-6',
   streams: 'streams-2',
   sent: 'sent-2',
   view: 'view-1',
@@ -534,7 +534,7 @@ test('projects are collapsed by default and say what runs, not the level', async
   console.log(printFrame('projects collapsed (70 cols)', 70, 30, lines))
   const shop = lines.find(l => l.includes('shop-api'))!
   expect(shop).toContain('▸ shop-api')
-  expect(shop).toContain('4 agents · 2 working')
+  expect(shop).toContain('1 task · 1 working')
   expect(lines.join('\n')).not.toMatch(/\bL[0-3]\b/)
   expect(lines.join('\n')).not.toContain('builder')
   await ui.unmount()
@@ -546,17 +546,18 @@ test('a press expands a project into its agents and a second press folds it', as
   const lines = await drawn(ui, 70, 30)
   console.log(printFrame('projects expanded (70 cols)', 70, 30, lines))
   const at = lines.findIndex(l => l.includes('▾ shop-api'))
-  const [lead, designer, builder, verifier] = lines.slice(at + 1, at + 5)
-  expect(lead).toMatch(/● +sample task +working/)
+  const [task, lead, designer, builder, verifier] = lines.slice(at + 1, at + 6)
+  expect(task).toMatch(/^ {5}└─ ● ▾ Make the sample… +working +4 agents · 2/)
+  expect(lead).toMatch(/● +lead +working/)
   expect(designer).toMatch(/✓ +designer +done/)
   expect(builder).toMatch(/● +builder +working/)
   expect(verifier).toMatch(/· +verifier +idle/)
-  // a tree under the project: ├─ for each child, └─ for the last, and the other columns stay put
-  for (const l of [lead, designer, builder]) expect(l).toMatch(/^ {4,}├─ [●✓·] /)
-  expect(verifier).toMatch(/^ {4,}└─ · /)
+  // a tree two deep: the task under the project, its agents under it, and the other columns stay put
+  for (const l of [lead, designer, builder]) expect(l).toMatch(/^ {11}├─ [●✓·] /)
+  expect(verifier).toMatch(/^ {11}└─ · /)
   const head = lines[at]!
   expect(lead!.indexOf('working')).toBe(head.indexOf('running'))
-  for (const l of [lead!, designer!, builder!, verifier!]) expect(cells(l)).toBe(cells(head))
+  for (const l of [task!, lead!, designer!, builder!, verifier!]) expect(cells(l)).toBe(cells(head))
   await ui.press({ key: 'row-shop-api' })
   const folded = (await drawn(ui, 70, 30)).join('\n')
   expect(folded).toContain('▸ shop-api')
@@ -609,12 +610,13 @@ test('an expanded group at 44 columns does not wrap or push the tab row off', as
   const ui = await mount($, on, seededAll, 44, 14)
   await ui.press({ key: 'row-docs-site' })
   await ui.press({ key: 'row-shop-api' })
+  await ui.press({ key: 'row-shop-api' })
+  await ui.press({ key: 'row-shop-api' })
   const lines = await drawn(ui, 44, 14)
   console.log(printFrame('projects expanded (44 cols)', 44, 14, lines))
   expect(lines.length).toBe(14)
   expect(lines.join('\n')).toContain('├─ ● builder')
-  expect(lines.join('\n')).toContain('└─ · verifier')
-  expect(lines.join('\n')).toContain('4 agents')
+  expect(lines.join('\n')).toContain('2/4 busy')
   expect(lastRow(lines)).toContain('Questions')
   await ui.unmount()
 })
@@ -646,6 +648,7 @@ test('the highlight is dark and every colour on it reads at 4.5:1 or better', as
   }) as any)
   // waiting, failed, running, done and stopped projects, tree rows, and ledger events of every colour
   const rows: [string, string][] = [
+    ['projects', 'shop-api/task:20260101-0900-sample-task'],
     ...['docs-site', 'storefront-checkout-service-rewrite', 'shop-api', 'notes-cli', 'toy-game', SHOP].map(id => ['projects', id] as [string, string]),
     ...['designer', 'builder', 'verifier'].map(r => ['projects', `${SHOP}/agent-${r}`] as [string, string]),
     ...[0, 1, 3, 4, 6, 7].map(i => ['ledger', ledgerId(i)] as [string, string]),
@@ -679,4 +682,150 @@ test('the highlight is dark and every colour on it reads at 4.5:1 or better', as
   }
   // the white text and all five status colours were measured
   expect(seen.size).toBe(6)
+})
+
+// ---- project, task, agents -----------------------------------------------------------------
+
+const TWO = (() => {
+  const lead = FULL.agents[0]!
+  const helper = (id: string, role: string, what: string, state: string) => ({ id, role, what, state, startedAt: lead.startedAt, lastAt: lead.lastAt })
+  const projects = FULL.board.projects.map(p => (p.name === 'shop-api' ? { ...p, taskId: '20260101-0900-research-attack-visuals' } : p))
+  return {
+    ...FULL,
+    board: { ...FULL.board, projects },
+    agents: [
+      {
+        ...lead,
+        name: 'shop-api-20260101-0900-research-attack-visuals-L3',
+        taskId: '20260101-0900-research-attack-visuals',
+        goal: 'Plan the attack visuals for the story cards of the sample game.',
+        said: 'Building the story cards now.',
+        last: "Bash · sed '' 's/a/b/'",
+        helpers: [helper('agent-r', 'researcher', 'Research attack-visual options', 'done')],
+      },
+      {
+        ...lead,
+        id: 'dddd4444',
+        sessionId: 'dddd4444-0000-4000-8000-000000000000',
+        name: 'shop-api-20260101-0700-release-the-plugin-as-0-L3',
+        taskId: '20260101-0700-release-the-plugin-as-0',
+        goal: 'Release 0.3.4 of the sample plugin.',
+        said: 'git check-ignore .env.local',
+        last: 'Bash · git check-ignore .env.local',
+        state: 'blocked',
+        isCurrent: false,
+        resultStatus: 'done',
+        resultSummary: 'Released 0.3.4.',
+        helpers: [helper('agent-v', 'verifier', 'Critique the rendered frames', 'done')],
+      },
+    ],
+  }
+})()
+const FIRST = 'shop-api/task:20260101-0900-research-attack-visuals'
+const SECOND = 'shop-api/task:20260101-0700-release-the-plugin-as-0'
+
+test('two tasks of one project are two groups, and a helper is only under its own', async ($, on) => {
+  const ui = await mount($, on, TWO, 70, 30)
+  await ui.press({ key: 'row-shop-api' })
+  let lines = await drawn(ui, 70, 30)
+  console.log(printFrame('two tasks, one open and one closed (70 cols)', 70, 30, lines))
+  const at = lines.findIndex(l => l.includes('▾ shop-api'))
+  expect(lines[at]).toContain('2 tasks · 1 working')
+  expect(lines[at + 1]).toMatch(/├─ ● ▾ Plan the attack… +working +2 agents · 1/)
+  expect(lines[at + 2]).toMatch(/│ {5}├─ ● lead +working +Building the story/)
+  expect(lines[at + 3]).toMatch(/│ {5}└─ ✓ researcher +done +Research/)
+  expect(lines[at + 4]).toMatch(/└─ ✓ ▸ Release 0\.3\.4 +done +2 agents/)
+  expect(lines.join('\n')).not.toContain('verifier')
+
+  await ui.press({ key: `row-${SECOND}` })
+  lines = await drawn(ui, 70, 30)
+  const second = lines.findIndex(l => l.includes('▾ Release'))
+  expect(lines.slice(at, second).join('\n')).not.toContain('verifier')
+  expect(lines[second + 1]).toMatch(/├─ ✓ lead +done +Released 0\.3\.4/)
+  expect(lines[second + 2]).toMatch(/└─ ✓ verifier +done +Critique/)
+  const all = lines.join('\n')
+  for (const raw of ["sed ''", 'git check-ignore', 'research attack', 'release the plugin']) expect(all).not.toContain(raw)
+  await ui.unmount()
+})
+
+test('a helper from a session\'s earlier task stays under that task', async ($, on) => {
+  const [first] = TWO.agents
+  const moved = { ...first!, helpers: [...first!.helpers, { ...first!.helpers[0]!, id: 'agent-old', role: 'designer', taskId: '20260101-0600-dark-theme', goal: 'Add a dark theme.' }] }
+  const ui = await mount($, on, { ...TWO, agents: [moved] }, 70, 30)
+  await ui.press({ key: 'row-shop-api' })
+  await ui.press({ key: 'row-shop-api/task:20260101-0600-dark-theme' })
+  const lines = await drawn(ui, 70, 30)
+  const old = lines.findIndex(l => l.includes('▾ Add a dark theme'))
+  expect(lines[old + 1]).toContain('designer')
+  expect(lines.slice(0, old).join('\n')).not.toContain('designer')
+  await ui.unmount()
+})
+
+test('three levels open at 44 columns: no wrap, whole-word titles, the tab row at the bottom', async ($, on) => {
+  const ui = await mount($, on, { ...TWO, expanded: ['proj:shop-api', `task+:${SECOND}`] }, 44, 20)
+  const lines = await drawn(ui, 44, 20)
+  console.log(printFrame('three levels open (44 cols)', 44, 20, lines))
+  const all = lines.join('\n')
+  for (const want of ['▾ Plan the attack…', '▾ Release 0.3.4', 'researcher', 'verifier']) expect(all).toContain(want)
+  expect(lines.length).toBe(20)
+  expect(lastRow(lines)).toContain('Questions')
+  expect(all).toContain('1/2 busy')
+  await ui.unmount()
+})
+
+test('a selected task row offers to close its agents, one question each', async ($, on) => {
+  const ran: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    const argv: string[] = [...e.argv]
+    const list = argv.includes('--list')
+    if (argv.includes('close') && !list) ran.push(argv.slice(argv.indexOf('close')))
+    return { value: { exitCode: 0, stdout: list ? 'dddd4444\tyes\tyes\t\naaaa1111\tno\tno\tit is working\n' : '', stderr: '' } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  const store: Record<string, { value: unknown; version: number }> = {}
+  const seed = (key: string, value: unknown) =>
+    (store[key] = { value: { shape: SHAPES[key], value }, version: (store[key]?.version ?? 0) + 1 })
+  for (const [k, v] of Object.entries(TWO)) seed(k, v)
+  seed('expanded', ['proj:shop-api'])
+  seed('nav', { sel: { projects: { id: SECOND, index: 0 } }, open: null })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('state.get', ((_: any, e: any) => ({ value: store[e.key] ?? { version: 0 } })) as any)
+  on('state.set', ((_: any, e: any) => {
+    const version = (store[e.key]?.version ?? 0) + 1
+    // the stubbed `claude agents` lists nothing: the seeded sessions stay
+    store[e.key] = { value: e.key === 'agents' ? store[e.key]!.value : e.value, version }
+    return { value: { isSet: true, version } }
+  }) as any)
+  const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(70, 30) } as any)
+  let draws = 0
+  const seen = async () => {
+    await ui.redraw({ ...props(70, 30), title: `again ${draws++}` } as any)
+    return (await drawn(ui, 70, 30)).join('\n')
+  }
+  expect(await seen()).toContain('x: close all agents of this task')
+  await ui.press({ key: 'close-task' })
+  let text = await seen()
+  expect(text).toContain('Close lead of Release 0.3.4?')
+  expect(ran).toEqual([])
+  await ui.press({ key: 'yes-dddd4444' })
+  expect(ran).toEqual([['close', 'shop-api', 'dddd4444']])
+
+  // a working session is never asked about: the task says why it stays
+  await ui.press({ key: 'back-list' })
+  // the next drawing is raised by the press that moves the selection
+  seed('nav', { sel: { projects: { id: FIRST, index: 0 } }, open: null })
+  await seen()
+  await ui.press({ key: 'close-task' })
+  text = await seen()
+  expect(text).toContain('Stays open: lead, it is working')
+  expect(ran.length).toBe(1)
+
+  // at 44 columns the footer is shorter and still one row
+  await ui.press({ key: 'back-list' })
+  await ui.redraw({ ...props(44, 20), title: 'narrow' } as any)
+  const narrow = await drawn(ui, 44, 20)
+  expect(narrow.join('\n')).toContain('x: close task')
+  expect(lastRow(narrow)).toContain('Questions')
+  await ui.unmount()
 })

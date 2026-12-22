@@ -28,6 +28,9 @@ import {
   kindOf,
   labelOf,
   parseClosable,
+  plain,
+  treeOf,
+  wordClip,
   layoutDetail,
   prose,
   tidy,
@@ -58,7 +61,7 @@ const expanded = atom({ plugin: 'unigent', key: 'expanded' } as const, [] as str
   shape: 'expanded-1',
 })
 const agents = atom({ plugin: 'unigent', key: 'agents' } as const, [] as LiveAgent[], {
-  shape: 'agents-5',
+  shape: 'agents-6',
 })
 const streams = atom(
   { plugin: 'unigent', key: 'streams' } as const,
@@ -455,6 +458,33 @@ const helperStart = new Map<string, number>()
 const helperMeta = new Map<string, { at: number; meta: any }>()
 const HELPER_QUIET_MS = 600000
 
+/** A helper's name is its role: the plugin's own, or what Claude Code's built-in types do. */
+function roleOf(type: string): string {
+  const t = type.replace(/^.*:/, '').toLowerCase()
+  if (t === 'explore') return 'researcher'
+  if (t === 'plan') return 'planner'
+  return !t || t === 'general-purpose' || t === 'claude' ? 'helper' : t
+}
+
+/** Which tasks each session was given, oldest first, from the ledger: a follow-up keeps a session's
+ * name but moves it to a new task, and a helper belongs to the task running when it started. */
+async function taskHistory($: any): Promise<Map<string, { at: number; taskId: string }[]>> {
+  const out = new Map<string, { at: number; taskId: string }[]>()
+  let rows: string[][] = []
+  try {
+    rows = datedRows(String(await $.fs.read(`${home}/ledger.md`)))
+  } catch {}
+  for (const [day, time, taskId = '', project, , , event = '', outcome = ''] of rows) {
+    if (!['dispatched', 'followup', 'followup-ready', 'replied'].includes(event) || !/^\d{8}-\d{4}-/.test(taskId)) continue
+    // "id (message, in place)", or "old->new" when the session was resumed as another
+    const m = /^([^\s-]+)(?:->([^\s-]+))?/.exec(outcome)
+    if (!m) continue
+    const key = `${project}/${m[2] ?? m[1]}`
+    out.set(key, [...(out.get(key) ?? []), { at: new Date(`${day}T${time}`).getTime(), taskId }])
+  }
+  return out
+}
+
 /** The subagents a session started: Claude Code keeps a meta file and a transcript for each beside the
  * session's own transcript. Only read, and nothing is listed that has no such file. */
 async function helpersOf($: any, sessionId: string, leadWorking: boolean): Promise<Helper[]> {
@@ -495,7 +525,7 @@ async function helpersOf($: any, sessionId: string, leadWorking: boolean): Promi
       const working = quiet < QUIET_MS || (leadWorking && quiet < HELPER_QUIET_MS)
       out.push({
         id,
-        role: String(meta.agentType ?? 'helper').replace(/^.*:/, '').replace(/^general-purpose$/, 'general'),
+        role: roleOf(String(meta.agentType ?? '')),
         what: flat(String(meta.description ?? '')),
         state: meta.finished === true ? 'done' : working ? 'working' : 'idle',
         startedAt: startedAt || lastAt,
@@ -525,6 +555,7 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
     return []
   }
   const byName = new Map<string, LiveAgent>()
+  const history = await taskHistory($)
   for (const e of items) {
     if (mySessionId && e?.sessionId === mySessionId) {
       selfBackground = e.kind === 'background'
@@ -536,9 +567,14 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
     const proj = m ? projects.find(p => p.name === m[1]) : projectAt(projects, String(e.cwd ?? ''))
     if (!m && (!proj || String(e.cwd) === home)) continue
     const project = m?.[1] ?? proj!.name
-    const taskId = m?.[2] ?? ''
     const level = m?.[3] ?? ''
     const shortId = String(e.id ?? String(e.sessionId).slice(0, 8))
+    const isCurrent = !!m && !!proj && proj.session === shortId
+    const given = m ? (history.get(`${project}/${shortId}`) ?? []) : []
+    // the task it is on now; a follow-up keeps the session's name, so the ledger and registry know better
+    const named = m?.[2] ?? ''
+    const registered = isCurrent && /^\d{8}-\d{4}-/.test(proj!.taskId) ? proj!.taskId : ''
+    const taskId = given.at(-1)?.taskId ?? (registered || named)
     const goal = proj && taskId ? await goalOf($, proj.path, taskId) : ''
     const rows = await tailRows($, String(e.sessionId), 40, 120000)
     const res = [...rows].reverse().find(x => x.kind === 'text' && /^(#\s*Task result|Status:)/im.test(x.text.slice(0, 80)))
@@ -550,20 +586,31 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
     const quiet = Date.now() - (writtenAt.get(String(e.sessionId)) ?? Date.now()) > QUIET_MS
     if (state === 'working' && quiet && lastText?.kind === 'text' && /^(#\s*Task result|Status:)/im.test(lastText.text.slice(0, 80)))
       state = 'blocked'
+    const helpers = await helpersOf($, String(e.sessionId), state === 'working')
+    for (const h of helpers) {
+      const of = [...given].reverse().find(x => x.at <= h.startedAt)?.taskId ?? named
+      if (!of || of === taskId) continue
+      h.taskId = of
+      h.goal = proj ? await goalOf($, proj.path, of) : ''
+    }
+    const message = [...rows].reverse().find(x => x.kind === 'text')?.text ?? ''
+    const isResult = /^(#\s*Task result|Status:)/im.test(message.slice(0, 80))
+    const said = plain(firstSentence(prose(isResult ? block(message, 'Summary') : message)))
     const a: LiveAgent = {
       id: shortId,
       sessionId: String(e.sessionId),
       name: String(e.name || `session ${shortId}`),
       project,
       role: m ? 'lead' : 'session',
-      helpers: await helpersOf($, String(e.sessionId), state === 'working'),
+      helpers,
       taskId,
       level,
       state,
       startedAt: Number(e.startedAt) || 0,
       goal,
       last: state === 'working' ? doingOf(rows) : activityOf(rows),
-      isCurrent: !!m && !!proj && proj.session === shortId,
+      said,
+      isCurrent,
       regStatus: m ? (proj?.status ?? '') : '',
       lastAt: writtenAt.get(String(e.sessionId)) ?? 0,
       resultStatus: res ? block(res.text, 'Status').toLowerCase() : '',
@@ -814,7 +861,7 @@ async function refreshClosable($: any) {
     const s = await snapshot($)
     if (!s.opened) return
     const d = detailOf(s.curTab, s.opened, s.data)
-    const project = d.closeAll ?? d.closeOne?.project
+    const project = d.closeAll ?? d.closeOne?.project ?? d.closeTask?.project
     if (!project) return
     const r = await unigent($, ['close', project, '--list'], 60000)
     if (r.exitCode !== 0) return
@@ -823,16 +870,25 @@ async function refreshClosable($: any) {
   } catch {}
 }
 
-/** x or f was pressed: ask first. */
-async function askClose($: any, project: string, one: LiveAgent | undefined, finished: boolean) {
-  const [live, known] = await Promise.all([read($, agents), read($, closable)])
+/** x or f was pressed: ask first. `ones` are the sessions x is about; `finished` asks for every finished one. */
+async function askClose($: any, project: string, ones: LiveAgent[], finished: boolean) {
+  const [live, answered] = await Promise.all([read($, agents), read($, closable)])
+  const verdicts = answered[project] ?? {}
   const queue = finished
-    ? finishedOf(live, project, known[project] ?? {}, one?.id)
-    : one
-      ? [{ id: one.id, label: labelOf(one, live) }]
-      : []
+    ? finishedOf(live, project, verdicts, ones[0]?.id)
+    : ones.filter(a => verdicts[a.id]?.ok).map(a => ({ id: a.id, label: labelOf(a, live) }))
   ring = ''
   if (queue.length) await update($, closing, () => ({ project, queue, total: queue.length, finished, busy: false }))
+}
+
+/** "close all agents of this task": show the task, ask unigent what may go, then ask for each session. */
+async function closeTask($: any, item: Item, index: number) {
+  ring = ''
+  await update($, closing, () => null)
+  await choose($, 'projects', item, index, true)
+  await refreshClosable($)
+  const { opened } = await snapshot($)
+  if (opened?.id === item.id) await askClose($, item.project!.name, item.task!.sessions, false)
 }
 
 /** y or n for the session asked about; the next one, if any, is asked for after it. */
@@ -979,21 +1035,22 @@ async function markRead($: any, item: Item) {
   await update($, seen, m => ({ ...m, [name]: Date.now() }))
 }
 
-/** Show or hide a project's agents; the selection lands on the project's row. */
-async function fold($: any, curTab: TabId, project: string, show: boolean) {
-  const flag = `proj:${project}`
-  await update($, expanded, l => (show ? [...l.filter(x => x !== flag), flag] : l.filter(x => x !== flag)))
+/** Show or hide what is under a project's or a task's row; the selection lands on that row. */
+async function fold($: any, curTab: TabId, item: Item, show: boolean) {
+  const flags = item.task ? [`task+:${item.id}`, `task-:${item.id}`] : [`proj:${item.id}`]
+  const set = item.task ? flags[show ? 0 : 1]! : show ? flags[0]! : ''
+  await update($, expanded, l => [...l.filter(x => !flags.includes(x)), ...(set ? [set] : [])])
   const s = await snapshot($)
-  const i = s.items.findIndex(x => x.id === project)
+  const i = s.items.findIndex(x => x.id === item.id)
   if (i < 0) return
   await choose($, curTab, s.items[i]!, i, false)
-  takeRing($, `row-${project}`)
-  if (show) await markRead($, s.items[i]!)
+  takeRing($, `row-${item.id}`)
+  if (show && !item.task) await markRead($, s.items[i]!)
 }
 
-/** A press or Enter: a project with agents folds them in or out, any other row opens its detail. */
+/** A press or Enter: a row with something under it folds it in or out, any other row opens its detail. */
 async function openRow($: any, curTab: TabId, item: Item, index: number) {
-  if (item.expandable) return fold($, curTab, item.id, !item.open)
+  if (item.expandable) return fold($, curTab, item, !item.open)
   ring = ''
   // a row that vanished on its own left its detail without withdrawing its question
   await update($, closing, () => null)
@@ -1079,12 +1136,13 @@ async function takeKey($: any, e: any): Promise<boolean> {
     const item = s.items[s.chosen]!
     if (key === 'right') {
       if (!item.expandable || item.open) return false
-      await fold($, s.curTab, item.id, true)
+      await fold($, s.curTab, item, true)
       return true
     }
-    const project = item.parent ?? (item.open ? item.id : '')
-    if (!project) return false
-    await fold($, s.curTab, project, false)
+    // an open row closes; anything else closes the row it sits under
+    const target = item.open ? item : s.items.find(x => x.id === item.parent)
+    if (!target) return false
+    await fold($, s.curTab, target, false)
     return true
   }
   if (key === 'return') {
@@ -1166,7 +1224,7 @@ async function renderBoard($: any, e: any) {
     const moreKey = `more:${curTab}:${opened!.id}`
     const expandedMore = isOpen(moreKey)
     const asking = isOpen(`pause?:${d.title}`)
-    const project = d.closeAll ?? d.closeOne?.project
+    const project = d.closeAll ?? d.closeOne?.project ?? d.closeTask?.project
     const closes = closeLines(d, data.agents, project ? verdicts[project] : undefined, confirming, cols - 2)
     // while a close waits for its answer, that is the only thing to press
     const wanted = (confirming ? [] : d.actions).map(a => ({
@@ -1450,7 +1508,14 @@ async function renderBoard($: any, e: any) {
                 key={`close-${c.key}-${d.title}`}
                 plain
                 hotkey={c.key}
-                onPress={() => askClose($, d.closeAll ?? d.closeOne!.project, d.closeOne, c.key === 'f')}
+                onPress={() =>
+                  askClose(
+                    $,
+                    d.closeTask?.project ?? d.closeAll ?? d.closeOne!.project,
+                    d.closeTask?.sessions ?? (d.closeOne ? [d.closeOne] : []),
+                    c.key === 'f',
+                  )
+                }
               >
                 <Text color="cyan">{c.text}</Text>
               </Button>
@@ -1480,7 +1545,8 @@ async function renderBoard($: any, e: any) {
 
   // ---- a list
   const W = cols
-  const columns = columnsOf(curTab, W, Math.max(0, ...items.map(x => [...(x.cells['name'] ?? x.cells['project'])!.text].length + (x.parent ? (W < 60 ? 3 : 5) : 0))))
+  const longest = Math.max(0, ...items.map(x => [...(x.cells['name'] ?? x.cells['project'])!.text].length + treeOf(x, W).length - 1))
+  const columns = columnsOf(curTab, W, longest, items.some(x => x.depth))
   const header = bodyRows >= 5
   const rows = Math.max(1, bodyRows - taken - (header ? 1 : 0) - 2)
   pageRows = rows
@@ -1491,12 +1557,12 @@ async function renderBoard($: any, e: any) {
   tops.set(curTab, top)
   const shown = items.slice(top, top + rows)
 
-  const cellText = (text: string, c: Col, tail = '') => {
+  const cellText = (text: string, c: Col, tail = '', words = false) => {
     if (tail) {
       const room = c.width - [...tail].length
       return fit(room >= 6 || !text ? cutCell(text, Math.max(0, room)) + tail : tail.replace(/^ · /, ''), c.width)
     }
-    if (!c.right) return fit(text, c.width)
+    if (!c.right) return fit(words ? wordClip(text, c.width) : text, c.width)
     return fitLeft(cutCell(text, c.width), c.width)
   }
   const row = (item: Item, index: number) => {
@@ -1506,9 +1572,7 @@ async function renderBoard($: any, e: any) {
     // on the highlight every text gets a colour of its own: the theme's default may not show on it
     const tint = (colour: string | undefined) =>
       selected ? (HIGHLIGHT.colours[colour ?? ''] ?? HIGHLIGHT.text) : colour
-    // an agent's row hangs off its project by a tree line; the name column gives up the room, so the
-    // other columns stay under the project's. A narrow panel starts the line further left.
-    const tree = item.parent ? `${W < 60 ? ' ' : '   '}${item.last ? '└─' : '├─'} ` : ' '
+    const tree = treeOf(item, W)
     return (
       <Box key={`r-${item.id}`} width={W} backgroundColor={bg}>
         <Button key={`row-${item.id}`} plain onPress={() => openRow($, curTab, item, index)}>
@@ -1520,7 +1584,7 @@ async function renderBoard($: any, e: any) {
           </Text>
           <Text key="mark" color={tint(item.color)} backgroundColor={bg}>{`${item.mark} `}</Text>
           {columns.map((c, i) => {
-            const cell = item.cells[c.key]
+            const cell = c.key === 'count' && W < 60 && item.narrowCount ? { text: item.narrowCount } : item.cells[c.key]
             const first = c.key === 'name' || c.key === 'project'
             const width = i ? c.width : c.width - (tree.length - 1)
             return (
@@ -1531,7 +1595,7 @@ async function renderBoard($: any, e: any) {
                 bold={first && (selected || !!item.bold)}
                 dimColor={dim}
               >
-                {(i ? '  ' : '') + cellText(cell?.text ?? '', { ...c, width }, cell?.tail)}
+                {(i ? '  ' : '') + cellText(cell?.text ?? '', { ...c, width }, cell?.tail, item.words)}
               </Text>
             )
           })}
@@ -1558,6 +1622,22 @@ async function renderBoard($: any, e: any) {
     }
     const lead = wide ? '── ' : ''
     const end = wide && position ? ' ──' : ''
+    const at = items[chosen]
+    if (at?.task?.sessions.length) {
+      const label = wide ? 'close all agents of this task' : 'close task'
+      return (
+        <Box>
+          <Text color="gray">{lead}</Text>
+          <Button key="close-task" plain hotkey="x" onPress={() => closeTask($, at, chosen)}>
+            <Text color="cyan">{label}</Text>
+          </Button>
+          <Text> </Text>
+          {dashes(W - lead.length - label.length - 4 - tail.length - end.length)}
+          <Text dimColor>{tail}</Text>
+          <Text color="gray">{end}</Text>
+        </Box>
+      )
+    }
     let counts = `${b.today} today · ${b.queued ? `${b.queued} queued · ` : ''}`
     const width = () => lead.length + counts.length + 'cleanup'.length + 1 + tail.length + end.length
     if (width() >= W) counts = ''

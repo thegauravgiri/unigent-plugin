@@ -137,7 +137,7 @@ Docked beside the chat (a fullscreen terminal, 110 columns or more), the panel a
 
 The header is a block-letter `UNIGENT` title in rainbow colours (one line of plain letters in a narrow panel), with the running plugin version, how many projects wait for you (▲) and the time. Four tabs sit at the bottom and always stay in view: **Projects**, **Ledger** (the newest 50 rows), **Queue** and **Questions**. Each is a list with aligned columns; long text is cut with `…`, and a long list moves with the selection (`12-28 of 50` says where you are).
 
-Projects has one row per project, closed to start with. A row with open sessions is marked `▸` and says the task and who is on it (`redesign · 3 agents · 1 working`); a waiting one shows its question instead. Press Enter or `→`, or click, to list its agents: each task session under a short name of its task (`release 0.3.4`; finished ones dimmed), the helpers it started (`builder`, `designer`, `researcher`, `verifier` and so on) and any other Claude `session` open in the project's folder, each with its state (working, waiting, done, failed or idle) and age; working ones have a green `●`. `←`, or the same press again, closes it. A helper's state is read from the files Claude Code keeps beside its session, so one that is quiet for a long time can show as idle.
+Projects has one row per project, closed to start with. A row with open sessions is marked `▸` and counts them (`2 tasks · 1 working`); a waiting one shows its question instead. Press Enter or `→`, or click, to list the project's tasks. A task row has a readable title (from the brief's Goal, else the result's Summary; a release is `Release <version>`), its state, how many agents it has and how many are working. A working or waiting task starts open, a finished one closed, and the panel remembers what you open or close. Under a task are its agents, named by role only: `lead`, `researcher`, `verifier`, `designer`, `builder`, `planner` (`helper` for a general one). A helper always sits under the task it was started for. Any other Claude `session` open in the project's folder is listed beside the tasks. A row's note is words (a result summary, the last thing the agent said, the task's goal), never a command. Working rows have a green `●`. `←`, or the same press again, closes a row. A helper's state is read from the files Claude Code keeps beside its session, so one that is quiet for a long time can show as idle.
 
 What needs you comes first:
 
@@ -153,20 +153,20 @@ Press Enter on an agent row, a project with no open session, or a row of another
   - If the handover fails, the same agent-list banner is shown (on Windows, for example). While Claude is busy replying, the `claude attach <id>` command is copied instead.
 - **peek** shows the conversation inside the panel: the last 10 events, with the task brief folded and a box to send a one-line message. Lines marked `▸` (your messages, older results, agent messages) open in place; `▾ less` folds them back.
 
-**Closing sessions.** An agent row's detail has `x: Close session`; the main task session's detail also has `f: Close finished sessions`. Both ask `Close <task>? y / n` first, and the second asks once for every session. Only unigent's own task sessions can be closed, never one that is working, waiting for input or paused (the detail says why), and "finished" means idle with a result of done or failed. Closing stops the session and keeps its conversation; worktrees and branches are left to `unigent cleanup`. From a terminal: `unigent close <project> [session] [--finished]` (no session: list them; it does not ask).
+**Closing sessions.** A lead row's detail has `x: Close session`; the main task session's detail also has `f: Close finished sessions`. With a task row selected, the footer has `x: close all agents of this task` (`close task` in a narrow panel). Each asks `Close <session>? y / n` first, once for every session. A task's helpers belong to its lead session, so closing that closes them. Only unigent's own task sessions can be closed, never one that is working, waiting for input or paused (the detail says why), and "finished" means idle with a result of done or failed. Closing stops the session and keeps its conversation; worktrees and branches are left to `unigent cleanup`. From a terminal: `unigent close <project> [session] [--finished]` (no session: list them; it does not ask).
 
 Hotkeys (with the panel focused):
 
 | Key | Does |
 | --- | --- |
 | `↑` `↓` or `k` `j` | move the selection (also `PgUp`, `PgDn`, `Home`, `End` and the wheel) |
-| `Enter` | open the selected row, or show and hide a project's agents; in a detail with a question, go to the answer field |
-| `→` `←` | show or hide a project's agents |
+| `Enter` | open the selected row, or show and hide what is under a project or task; in a detail with a question, go to the answer field |
+| `→` `←` | open or close a project or task |
 | `Esc` | back: from a detail to the list, from peek to where you opened it |
 | `p` `l` `u` `q` | Projects, Ledger, Queue, Questions (the underlined letter) |
 | `o` | in a detail or peek: chat with that agent |
 | `v` | in a detail: peek at that agent |
-| `x`, `f` | in a detail: close this session, close the project's finished sessions (then `y` or `n`) |
+| `x`, `f` | `x`: close the session of a detail, or all agents of the selected task; `f`: in a detail, close the project's finished sessions (then `y` or `n`) |
 | `s` | in a detail: pause a running project (press twice) |
 | `c` | in a detail that needs a signed approval: copy the command |
 | `b` | back, the same as `Esc` |
