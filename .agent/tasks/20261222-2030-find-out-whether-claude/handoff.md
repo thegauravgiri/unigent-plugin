@@ -18,3 +18,8 @@ Decisions:
 Not covered: live key routing (especially arrows), real helper files in the running panel, how long the list gets for a session with very many helpers.
 Width notes: the owner's terminal size is unknown; `pane:grow`/`pane:shrink` actions exist, default keys not found.
 Open questions: none
+
+## Follow-up (brief-2052): tree indent
+Done: child rows in Projects drawn with dim ├─ / └─; the name column absorbs the indent (`tree` in panel/register.tsx, `Item.last` in panel/model.ts).
+Decisions: one tree level for lead, helpers and other sessions, as in the brief's example (replaces the helpers' extra space). Below 60 columns the connector starts under the project's mark instead of under ▸.
+How to verify: `claude plugin test .`; negative test "an expanded group at 44 columns does not wrap or push the tab row off".
