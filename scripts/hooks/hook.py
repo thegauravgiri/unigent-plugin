@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """unigent hooks, called by the thin .sh wrappers in this folder with the hook JSON on stdin.
 
-  hook.py log-turn   Stop / SubagentStop: append the turn to projects/<name>/log.md; on a final task result
+  hook.py log-turn   Stop / SubagentStop / StopFailure (a turn ended by an API error): append the turn to projects/<name>/log.md; on a final task result
                      (a 'Status:' line) also write the ledger row, update the registry and queue the lesson.
   hook.py archive    SessionEnd: copy the transcript to history/<name>/.
   hook.py notify     Stop: macOS notification when a project session ends a task.
@@ -175,6 +175,10 @@ def log_turn(data):
 
     if row["Session"] == sid:
         sync_task(row)
+    if event == "StopFailure":
+        if row["Session"] == sid:
+            api_error(data, row, name, sid, msg)
+        return
     if event == "Stop" and row["Session"] == sid and failed_turn(data, row):
         start_autoresume(name, sid, msg)
         return
@@ -261,8 +265,30 @@ def failed_turn(data, row):
     msg = data.get("last_assistant_message") or ""
     if is_result(msg) or row["Status"] == "paused" or not autoresume.is_transient(msg) or not autoresume.enabled():
         return False
-    return not any(isinstance(t, dict) and t.get("type") == "subagent" and t.get("status", "running") in ("running", "pending")
-                   for t in data.get("background_tasks") or [])
+    return not helper_running(data)
+
+
+def helper_running(data):
+    return any(isinstance(t, dict) and t.get("type") == "subagent" and t.get("status", "running") in ("running", "pending")
+               for t in data.get("background_tasks") or [])
+
+
+def api_error(data, row, name, sid, msg):
+    """The turn ended on an API error (StopFailure runs instead of Stop). Retry it when it is transient; else
+    mark the project failed, so it is never left "working" with nothing running."""
+    if row["Status"] == "paused" or helper_running(data):
+        return
+    transient = autoresume.is_transient(msg)
+    if transient and autoresume.enabled():
+        start_autoresume(name, sid, msg)
+        return
+    kind = re.sub(r"[^a-z0-9_]", "", str(data.get("error") or "").lower()) or "unknown"
+    why = "auto-resume off" if transient else "not transient"
+    now = datetime.datetime.now()
+    with open(os.path.join(ROOT, "ledger.md"), "a", encoding="utf-8", newline="\n") as f:
+        f.write(f"| {now:%Y-%m-%d} | {now:%H:%M} | {row['Task ID']} | {name} | {row['Level']} | - | turn-failed | {kind}, {why} |\n")
+    set_registry(name, Status="failed")
+    _notify("unigent", f"{name} stopped on an API error ({why}). Reply to it to continue.".replace('"', ""))
 
 
 def start_autoresume(name, sid, msg):
@@ -293,8 +319,7 @@ def notify(data):
         # A lead that ends its turn while a subagent runs is not asking anything: it continues by itself when
         # the helper reports, and this hook runs again then. Only a running subagent counts: a dev server left in
         # the background never ends, and neither that nor a finished helper may hide a question.
-        if any(isinstance(t, dict) and t.get("type") == "subagent" and t.get("status", "running") in ("running", "pending")
-               for t in data.get("background_tasks") or []):
+        if helper_running(data):
             return
         # a unigent task session ending its turn without a result is waiting for the owner,
         # unless the turn failed on a network error: the auto-resume worker owns that case

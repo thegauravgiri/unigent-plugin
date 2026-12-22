@@ -31,6 +31,8 @@ for s in json.load(sys.stdin):
       if [ $ANSWERED = 1 ] && [ "$STATUS" = working ]; then NEW=stopped; fi ;;
     *) if [ "$STATUS" = working ]; then NEW=idle; fi ;;
   esac
+  # Failed stays failed: a session that ended on an API error is listed as blocked, but it asks nothing.
+  if [ "$STATUS" = failed ] && [ "$NEW" = needs-input ]; then NEW=failed; fi
   # A pause is on purpose: whatever the listing says (stopped, gone), it stays paused until the session works again.
   if [ "$STATUS" = paused ] && [ "$NEW" != working ]; then NEW=paused; fi
   pyx -I "$CODE/scripts/hooks/hook.py" sync "$NAME"
@@ -46,20 +48,33 @@ for s in json.load(sys.stdin):
     if [ -n "$SUMMARY" ]; then reg set "$NAME" "Last task=$SUMMARY" >/dev/null; fi
   fi
   if [ "$NEW" = idle ] && ! has_rules "$PATH_"; then NEW=dormant; fi
-  # Auto-resume: a session that ended without a result because its last turn failed on a network error (the Stop
-  # hook may have missed it) gets the same retry. While a retry waits, the project keeps its working status.
+  # A session that ended without a result because its last turn failed on an API error (a hook may have missed it):
+  # retried when transient, failed when not. While a retry waits, the project keeps its working status.
   if [ "$STATUS" = working ] && [ "$NEW" != working ]; then
     if autoresume_pending "$NAME"; then
       NEW=$STATUS
-    elif [ "$TASK" != "-" ] && { [ ! -f "$RESULT" ] || interim_result "$RESULT" || ! grep -qiE '^Status:[[:space:]]*(done|blocked|needs)' "$RESULT"; } \
-         && [ "$STATE" = done -o "$STATE" = failed ] && pyx -I "$CODE/scripts/autoresume.py" enabled && ! pyx -I "$CODE/scripts/autoresume.py" gaveup "$TASK"; then
-      TR=$(ls "$HOME"/.claude/projects/*/"$(printf '%s' "$AGENTS" | pyx -I -c '
+    elif [ "$TASK" != "-" ] && { [ ! -f "$RESULT" ] || interim_result "$RESULT" || ! grep -qiE '^Status:[[:space:]]*(done|blocked|needs)' "$RESULT"; }; then
+      RETRY=0; LBL=
+      pyx -I "$CODE/scripts/autoresume.py" enabled && ! pyx -I "$CODE/scripts/autoresume.py" gaveup "$TASK" && RETRY=1
+      # A retry whose worker died (restart, shutdown) left its slot behind: run it now.
+      if [ $RETRY = 1 ] && read -r D_TASK D_SID _ _ D_LBL 2>/dev/null < "$UNIGENT/.unigent/autoresume/$NAME.due" && [ "$D_TASK $D_SID" = "$TASK $SID" ]; then
+        LBL=$D_LBL
+      elif [ "$STATE" = done -o "$STATE" = failed -o "$STATE" = blocked ]; then
+        TR=$(ls "$HOME"/.claude/projects/*/"$(printf '%s' "$AGENTS" | pyx -I -c '
 import json, sys
 for s in json.load(sys.stdin):
     if s.get("id") == sys.argv[1]:
         print(s.get("sessionId", "")); break' "$SID")".jsonl 2>/dev/null | head -1 || true)
-      if [ -n "$TR" ] && pyx -I "$CODE/scripts/autoresume.py" scan "$TR"; then
-        LBL=$(pyx -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import autoresume; print(autoresume.kind(autoresume.last_turn_text(sys.argv[2])))' "$CODE/scripts" "$TR")
+        if [ -n "$TR" ] && pyx -I "$CODE/scripts/autoresume.py" failed "$TR"; then
+          if [ $RETRY = 1 ] && pyx -I "$CODE/scripts/autoresume.py" scan "$TR"; then
+            LBL=$(pyx -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import autoresume; print(autoresume.kind(autoresume.last_turn_text(sys.argv[2])))' "$CODE/scripts" "$TR")
+          else
+            NEW=failed
+            ledger "$TASK" "$NAME" "$(reg get "$NAME" Level)" "-" turn-failed "api error, not retried"
+          fi
+        fi
+      fi
+      if [ -n "$LBL" ]; then
         UNIGENT_HOME=$UNIGENT nohup bash "$CODE/scripts/autoresume.sh" "$NAME" "$SID" "$LBL" >/dev/null 2>&1 &
         NEW=$STATUS
       fi

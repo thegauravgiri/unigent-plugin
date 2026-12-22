@@ -4,6 +4,7 @@
   autoresume.py transient         stdin is a turn's last message; exit 0 when it is a transient error
   autoresume.py kind              stdin is such a message; print a short label for the ledger
   autoresume.py scan <transcript> exit 0 when the transcript's last assistant turn is a transient error
+  autoresume.py failed <transcript> exit 0 when it ended on any API error, transient or not
   autoresume.py enabled           exit 0 unless the home's `auto-resume` file says off (default on)
   autoresume.py delays            the backoff in minutes, one per line; its length is the attempt limit
   autoresume.py attempts <task>   attempts already recorded in the ledger for the task
@@ -27,22 +28,36 @@ DEFAULT_DELAYS = [1, 3, 10]
 MAX_ATTEMPTS = 5
 # Short messages only: a long answer that merely mentions a network problem is a real turn, not a failed one.
 MAX_LEN = 800
-TRANSIENT = re.compile(
-    r"\b(ENOTFOUND|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|EPIPE)\b"
-    r"|socket hang up|fetch failed|response stopped arriving|stopped arriving"
-    r"|connection (?:was )?(?:reset|closed|error|lost|terminated)|network (?:error|connection)"
-    r"|unable to connect|could not connect|request timed out|timed out waiting"
-    r"|overloaded_error|(?:api|server|servers|service) (?:is |are )?overloaded|overloaded\W*$|service unavailable|bad gateway|gateway time-?out|internal server error"
-    r"|api error\W{0,3}\s*(?:5\d\d|429)\b|\b(?:status|error|http)\W{0,3}(?:500|502|503|504|529)\b", re.I)
+# The one list of what counts as transient. TRANSIENT matches anywhere in a short message.
+TRANSIENT = (
+    r"\b(?:ENOTFOUND|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|EPIPE)\b",
+    r"socket hang up|fetch failed|stopped arriving",
+    r"connection (?:was )?(?:reset|closed|error|lost|terminated)|network (?:error|connection)",
+    r"unable to connect|could not connect|request timed out|timed out waiting",
+    r"overloaded_error|(?:api|server|servers|service) (?:is |are )?overloaded|overloaded\W*$",
+    r"service unavailable|bad gateway|gateway time-?out|internal server error",
+    r"api error\W{0,3}\s*(?:5\d\d|429)\b|\b(?:status|error|http)\W{0,3}(?:500|502|503|504|529)\b",
+)
+# A response cut off on the way (computer asleep, connection gone). Ordinary words, so they count only in a
+# message that Claude Code itself wrote, one that starts "API Error".
+CUT_OFF = (r"went to sleep", r"mid-response", r"response above may be incomplete", r"no response from api")
+_TRANSIENT = re.compile("|".join(TRANSIENT), re.I)
+_CUT_OFF = re.compile("|".join(CUT_OFF), re.I)
+
+
+def _match(text):
+    text = (text or "").strip()
+    cut = _CUT_OFF.search(text) if text.lower().startswith("api error") else None
+    return cut or _TRANSIENT.search(text)
 
 
 def is_transient(text):
     text = (text or "").strip()
-    return bool(text) and len(text) <= MAX_LEN and bool(TRANSIENT.search(text))
+    return bool(text) and len(text) <= MAX_LEN and bool(_match(text))
 
 
 def kind(text):
-    m = TRANSIENT.search(text or "")
+    m = _match(text)
     return re.sub(r"\s+", " ", m.group(0)).strip()[:40] if m else "network error"
 
 
@@ -97,15 +112,15 @@ def age_minutes(task):
     return int((datetime.datetime.now() - max(starts)).total_seconds() // 60) if starts else 0
 
 
-def last_turn_text(path, tail=65536):
-    """Text of the last assistant entry of a transcript (JSON lines), or ''."""
+def _last_turn(path, tail=65536):
+    """(text, is an API error) of the last assistant entry of a transcript (JSON lines)."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - tail))
             lines = f.read().decode("utf-8", "replace").splitlines()
     except OSError:
-        return ""
+        return "", False
     for line in reversed(lines):
         try:
             e = json.loads(line)
@@ -116,8 +131,12 @@ def last_turn_text(path, tail=65536):
         c = (e.get("message") or {}).get("content")
         if isinstance(c, list):
             c = " ".join(b.get("text", "") for b in c if isinstance(b, dict))
-        return c if isinstance(c, str) else ""
-    return ""
+        return (c if isinstance(c, str) else ""), bool(e.get("isApiErrorMessage"))
+    return "", False
+
+
+def last_turn_text(path):
+    return _last_turn(path)[0]
 
 
 def main(argv):
@@ -126,6 +145,9 @@ def main(argv):
         return 0 if is_transient(sys.stdin.read()) else 1
     if cmd == "scan":
         return 0 if len(argv) > 2 and is_transient(last_turn_text(argv[2])) else 1
+    if cmd == "failed":
+        text, error = _last_turn(argv[2]) if len(argv) > 2 else ("", False)
+        return 0 if error or is_transient(text) else 1
     if cmd == "enabled":
         return 0 if enabled() else 1
     if cmd == "delays":

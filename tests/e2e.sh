@@ -952,7 +952,7 @@ export UNIGENT_AUTORESUME_UNIT=0   # backoff minutes count as 0 seconds in tests
 await() { local i; for i in $(seq 1 60); do eval "$1" && return 0; sleep 0.1; done; return 1; }
 arrows() { grep -c "| $ARTASK | app | .* | $1 |" ~/uhome/ledger.md || true; }
 arfresh() { # a task session that just ended its turn: registry says working, Claude Code lists it as finished
-  sed -i.bak "/| $ARTASK | app |/d" ~/uhome/ledger.md; rm -f ~/uhome/ledger.md.bak ~/uhome/auto-resume ~/uhome/auto-resume-delays ~/stub/bg-args ~/stub/stop.log ~/uhome/.unigent/autoresume/app.pid
+  sed -i.bak "/| $ARTASK | app |/d" ~/uhome/ledger.md; rm -f ~/uhome/ledger.md.bak ~/uhome/auto-resume ~/uhome/auto-resume-delays ~/stub/bg-args ~/stub/stop.log ~/uhome/.unigent/autoresume/app.pid ~/uhome/.unigent/autoresume/app.due
   $U reg set app Status=working Session=dddd0001 "Task ID=$ARTASK" Level=L2 >/dev/null
   echo '[{"kind":"background","id":"dddd0001","sessionId":"dddd0001-0000","status":"idle","state":"done","name":"app-'$ARTASK'-L2"}]' > ~/stub/agents.json
 }
@@ -986,6 +986,31 @@ arfresh; mkdir -p ~/.claude/projects/p; printf '%s\n' '{"type":"user","message":
 check "auto-resume: status notices a failed last turn" "$U status >/dev/null; await 'test \$(arrows auto-resume) = 1' && test \$($U reg get app Session) = deadbeef"
 arfresh; printf '%s\n' '{"type":"user","message":{"content":"go"}}' '{"type":"assistant","message":{"content":[{"type":"text","text":"All done, waiting for review."}]}}' > ~/.claude/projects/p/dddd0001-0000.jsonl
 check "status leaves a normal last turn alone" "$U status >/dev/null; sleep 1; test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args"
+# an API error ends a turn with StopFailure, not Stop
+ARSLEEP='API Error: Your computer went to sleep mid-response. The response above may be incomplete.'
+ARFATAL='API Error: 400 invalid_request_error: prompt is too long'
+fail_hook() { hook log-turn StopFailure "$2" "\"error\":\"$1\""; }
+errlog() { printf '{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1" > ~/.claude/projects/p/dddd0001-0000.jsonl; }
+blocked() { sed -i.bak 's/"state":"done"/"state":"blocked"/' ~/stub/agents.json; rm -f ~/stub/agents.json.bak; }
+due_file() { echo ~/uhome/.unigent/autoresume/app.due; }
+check "StopFailure is wired to the turn logger" "python3 -I -c \"import json; assert 'log-turn.sh' in str(json.load(open('$P/hooks/hooks.json'))['hooks']['StopFailure'])\""
+check "classifier: sleep and cut-off endings are transient, plain mentions are not" "( for m in '$ARSLEEP' 'API Error: Connection lost mid-response. The response above may be incomplete.' 'API Error: No response from API (waited 8m).'; do printf '%s' \"\$m\" | python3 -I $P/scripts/autoresume.py transient || exit 1; done; for m in 'Should I handle the mid-response case?' '$ARFATAL'; do printf '%s' \"\$m\" | python3 -I $P/scripts/autoresume.py transient && exit 1; done; exit 0 )"
+arfresh; blocked; errlog "$ARSLEEP"
+check "a sleep-error ending is retried, although the session is listed as blocked" "fail_hook server_error '$ARSLEEP'; await 'test \$(arrows auto-resume) = 1' && grep -q '(went to sleep)' ~/uhome/ledger.md && test \$(state) = working && test ! -f \$(due_file)"
+arfresh
+check "a non-transient error is not retried and the project shows failed" "fail_hook invalid_request '$ARFATAL'; sleep 1; test \$(state) = failed && test \$(arrows auto-resume) = 0 && test ! -f ~/stub/bg-args && grep -q 'turn-failed | invalid_request, not transient' ~/uhome/ledger.md"
+arfresh; for i in 1 2 3; do echo "| $(date +%F) | 10:0$i | $ARTASK | app | L2 | - | auto-resume | attempt $i/3 |" >> ~/uhome/ledger.md; done
+echo "| $(date +%F) | 10:04 | $ARTASK | app | L2 | - | auto-resume-gave-up | x |" >> ~/uhome/ledger.md
+check "a later error after giving up still ends as failed" "fail_hook server_error '$ARSLEEP'; await 'test \$(state) = failed' && test \$(arrows auto-resume-gave-up) = 1"
+arfresh; blocked; rm -f ~/.claude/projects/p/dddd0001-0000.jsonl
+check "a blocked session that did not fail is left to the owner" "bash $P/scripts/autoresume.sh app dddd0001 ENOTFOUND; test ! -f ~/stub/bg-args && grep -q 'session is waiting' ~/uhome/ledger.md"
+arfresh; errlog "$ARSLEEP"; NOW=$(date +%s); mkdir -p ~/uhome/.unigent/autoresume
+echo "$ARTASK dddd0001 0 $((NOW - 3600)) went to sleep" > $(due_file)
+echo "| $(date +%F) | 00:00 | $ARTASK | app | L2 | sonnet | dispatched | dddd0001 |" >> ~/uhome/ledger.md
+sed -i.bak 's/"state":"done"/"state":"stopped"/' ~/stub/agents.json; rm -f ~/stub/agents.json.bak   # as after a restart
+check "a missed retry slot runs on the next status check" "$U status >/dev/null; await 'test \$(arrows auto-resume) = 1' && test \$($U reg get app Session) = deadbeef && test ! -f \$(due_file)"
+arfresh; blocked; errlog "$ARFATAL"
+check "status marks a missed non-transient error failed, and it stays failed" "$U status >/dev/null; test \$(state) = failed && $U status >/dev/null && test \$(state) = failed && test \$(arrows turn-failed) = 1 && test ! -f ~/stub/bg-args"
 rm -rf ~/.claude/projects/p; arfresh; rm -f ~/uhome/auto-resume ~/uhome/auto-resume-delays ~/stub/agents.json ~/stub/bg-args; sed -i.bak "/| $ARTASK | app |/d" ~/uhome/ledger.md; rm -f ~/uhome/ledger.md.bak
 $U reg set app Session=- Status=idle >/dev/null; unset UNIGENT_AUTORESUME_UNIT
 
