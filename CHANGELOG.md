@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+- **Live board**: a panel beside the chat, shipped in the plugin as a Claude Code mod (`panel/`, loaded through `modules` in `hooks/hooks.json`). `/unigent` opens it, `/agent <project>` opens one agent's chat. It shows who needs you, what is running, what is ready to review; you can answer, message, pause and clean up from it. It finds your home as the scripts do (`$UNIGENT_HOME` or `~/.config/unigent/home`) and runs the plugin's own `bin/unigent`. It opens and refreshes by itself only in the orchestrator session. Without a home it says to run `/unigent:setup`. Approvals still need `unigent approve`. README "Live board".
 
 - **Signed approval for high-risk steps** (home file `approval`, `signed` or `off`; default `off`, so nothing changes without it). `unigent approve <project|task> ["note"]`, run by the owner in their own terminal or with `!`, writes an HMAC-signed record (per-home key in `.unigent/approval.key`, mode 600, never printed) to the task folder; `unigent approve --verify <task folder>` and `--list` check it. With `signed`, task sessions accept a high-risk step only on that record and still refuse relayed text, naming the exact command for the owner. The orchestrator rules forbid running it; a guard hook denies `unigent approve`, `approve.py` and approval-key reads in the orchestrator and in task sessions. Threat note in `docs/spec.md`.
 

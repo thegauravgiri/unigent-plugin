@@ -124,6 +124,30 @@ Talk to the orchestrator in plain words ("fix the failing login test in api", "p
 | `/unigent:mode [green\|amber\|red\|freeze]` / `/unigent:queue` | usage mode and queued work |
 | `/unigent:setup [folder]` | one-time setup on a machine |
 
+## Live board
+
+A panel beside the chat that shows what every project is doing. It is part of the plugin (a Claude Code mod in `panel/`), so there is nothing extra to install; it needs a Claude Code version that runs plugin hooks modules. It opens by itself in the orchestrator session (the one started in your home folder). In any other session open it with `/unigent`, or go straight to one project's running agent with `/agent <project>`. Without a home folder it says `unigent home not set up: run /unigent:setup`.
+
+Sections:
+
+- **▲ cards** at the top: projects waiting for you (a question or a failure). Pick an offered option or type an answer and press Enter; it goes through `unigent reply`.
+- **RUNNING**: sessions working now, with run time against the level's budget, what they are doing, and `pause` (press twice).
+- **TO REVIEW**: results done in the last 24 hours, with the next step. A `•` marks one you have not opened.
+- **IDLE** and **OTHER**: folded until opened.
+- **chat ▸** shows one agent's conversation, with a message box to send it a follow-up.
+
+Hotkeys (with the panel focused):
+
+| Key | Does |
+| --- | --- |
+| `1`-`9` | open the chat of an active project, in the order shown |
+| `n` | jump to the first answer box |
+| `r` | refresh now (it also refreshes every few seconds) |
+| `i` / `o` | unfold IDLE / OTHER |
+| `b` | back to the board from a chat (press Esc first if you are typing) |
+
+The panel does not approve anything. With signed approval on, a high-risk step still needs `unigent approve`, run by you in your own terminal or with `!`; the panel only offers to copy that command. An answer typed in the panel is a relayed reply, not an approval.
+
 ## How it is split
 
 - **This plugin (public):** scripts, hooks, role subagents, templates, the orchestrator's rules (`templates/orchestrator.md`) and the commands. No data.
@@ -149,6 +173,8 @@ bin/unigent dev-mode off               # back to the published GitHub version
 ```
 
 To publish: raise `version` in `.claude-plugin/plugin.json`, commit, push, then `claude plugin update unigent@unigent`. `unigent dev-mode status` shows which copy is active.
+
+The live board has its own checks: `claude plugin test .` (draws each view from invented data) and `tsc -p panel` once Claude Code has loaded the plugin and written `.claude-plugin/types/`.
 
 Tests: `tests/e2e.sh` runs more than 100 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both. It refuses to start when `HOME` is your real home or the unigent home lies outside `HOME` (`tests/home-guard.sh`).
 

@@ -1,5 +1,6 @@
 {
   "description": "unigent: task logging, results, waiting-session notices, transcript archive, and task questions in the orchestrator session",
+  "modules": ["../panel/register.tsx"],
   "hooks": {
     "SessionStart": [
       {

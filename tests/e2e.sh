@@ -46,7 +46,7 @@ PY
 
 check "py.sh finds python"        'bash -c ". $P/scripts/py.sh; pyx -c \"print(1)\""'
 check "unigent help"               "$U help | grep -q dispatch"
-check "unigent version"            "$U version | grep -q 0.2"
+check "unigent version"            "$U version | grep -q 0.3"
 check "setup creates home"         "$U setup ~/uhome --roots ~/dev && test -f ~/uhome/registry.md && test -f ~/uhome/.unigent/orchestrator.md && test -x ~/uhome/start"
 check "home CLAUDE.md imports"     "grep -q '@.unigent/orchestrator.md' ~/uhome/CLAUDE.md"
 check "no symlinks in home"        "! find ~/uhome -maxdepth 1 -type l | grep -q ."
@@ -1008,6 +1008,10 @@ check "approval: guard allows verify and normal commands" "! (echo '{\"tool_inpu
 check "approval: task-session guard denies it too" "echo '{\"tool_input\":{\"command\":\"unigent approve app yes\"}}' | bash $P/scripts/hooks/guard.sh | grep -q deny"
 check "approval: orchestrator hook and rules are in place" "grep -q -- '--approve-only' $P/hooks/hooks.json && grep -q 'Never run .unigent approve. yourself' $P/templates/orchestrator.md"
 rm -f ~/uhome/approval; $U reg set app Status=idle Session=- >/dev/null
+
+# Live board (the mod in panel/): what can be checked without Claude Code; `claude plugin test .` does the rest
+check "live board: hooks.json loads the panel module" "grep -q '\"modules\": \[\"../panel/register.tsx\"\]' $P/hooks/hooks.json && test -f $P/panel/register.tsx"
+check "live board: no user paths in the panel" "! grep -rnE '/Users/|/home/[a-z]+/(Developer|uhome)' $P/panel --include=register.tsx --include=index.d.ts"
 
 unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 echo "== $pass passed, $fail failed"
