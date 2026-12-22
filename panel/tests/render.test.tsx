@@ -41,7 +41,7 @@ function mount($: any, on: any, state: Record<string, unknown>, cols: number, bo
   return $.ui.mount({
     plugin: 'unigent',
     component: 'Pane',
-    requestId: 'unigent-board',
+    requestId: 'unigent-live',
     surface: 'terminal',
     props: props(cols, bodyRows, placement),
   } as any)
@@ -79,7 +79,7 @@ for (const cols of [44, 70, 100]) {
     }) as any)
     for (const tab of TAB_IDS) {
       current = tab
-      const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(cols, 30) } as any)
+      const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-live', surface: 'terminal', props: props(cols, 30) } as any)
       const lines = await drawn(ui, cols, 30)
       console.log(printFrame(`${tab} (${cols} cols)`, cols, 30, lines))
       expect(lines.length).toBe(30)
@@ -228,7 +228,7 @@ test('no view is taller than the pane; short panes give up the blank rows first'
   }) as any)
   for (const view of views) {
     at = view
-    const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(44, 30) } as any)
+    const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-live', surface: 'terminal', props: props(44, 30) } as any)
     for (const cols of [30, 44, 70, 100]) {
       for (const rows of [18, 24, 40]) {
         await ui.redraw(props(cols, rows) as any)
@@ -422,7 +422,7 @@ test('peek boxes the message field; no Input labels, no n hotkey, no doubled (o)
       : { value: { version: 0 } }) as any,
   )
   const draw = () =>
-    $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(70, 45) } as any)
+    $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-live', surface: 'terminal', props: props(70, 45) } as any)
 
   let ui = await draw()
   const peek = JSON.stringify(await ui.drawn())
@@ -668,7 +668,7 @@ test('the highlight is dark and every colour on it reads at 4.5:1 or better', as
   }
   for (const row of rows) {
     at = row
-    const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(70, 30) } as any)
+    const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-live', surface: 'terminal', props: props(70, 30) } as any)
     const lit: any[] = []
     const walk = (n: any) => {
       if (n?.type === 'Box' && n.props?.backgroundColor) lit.push(n)
@@ -780,7 +780,7 @@ test('a selected task row offers to close its agents, one question each', async 
     const argv: string[] = [...e.argv]
     const list = argv.includes('--list')
     if (argv.includes('close') && !list) ran.push(argv.slice(argv.indexOf('close')))
-    return { value: { exitCode: 0, stdout: list ? 'dddd4444\tyes\tyes\t\naaaa1111\tno\tno\tit is working\n' : '', stderr: '' } }
+    return { value: { exitCode: 0, stdout: list ? 'dddd4444\tyes\tyes\t\naaaa1111\tno\tno\tit is working\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
@@ -798,7 +798,7 @@ test('a selected task row offers to close its agents, one question each', async 
     store[e.key] = { value: e.key === 'agents' ? store[e.key]!.value : e.value, version }
     return { value: { isSet: true, version } }
   }) as any)
-  const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(70, 30) } as any)
+  const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-live', surface: 'terminal', props: props(70, 30) } as any)
   let draws = 0
   const seen = async () => {
     await ui.redraw({ ...props(70, 30), title: `again ${draws++}` } as any)

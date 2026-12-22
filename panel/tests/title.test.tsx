@@ -11,7 +11,7 @@ const SHAPES: Record<string, string> = {
   agents: 'agents-6',
   lists: 'lists-1',
 }
-const PANE = { id: 'unigent-board', title: 'unigent', isShown: true, isFocused: true, isPlaced: true }
+const PANE = { id: 'unigent-live', title: 'unigent', isShown: true, isFocused: true, isPlaced: true }
 
 /** The machine under the panel: a mocked clock, the open panes, the terminal's focus and every repaint. */
 function world($: any, on: any, env: Record<string, string> = {}) {
@@ -47,7 +47,7 @@ const props = (cols: number) => ({
   view: {},
 })
 const mount = ($: any, cols = 70) =>
-  $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props(cols) } as any)
+  $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-live', surface: 'terminal', props: props(cols) } as any)
 
 function nodes(n: any, type: string, out: any[] = []): any[] {
   if (n?.type === type) out.push(n)

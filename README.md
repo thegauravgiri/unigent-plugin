@@ -177,6 +177,8 @@ The time at the top right refreshes the board when pressed; it also refreshes ev
 
 The panel does not approve anything. With signed approval on, a high-risk step still needs `unigent approve`, run by you in your own terminal or with `!`; the panel only offers to copy that command. An answer typed in the panel is a relayed reply, not an approval.
 
+**Another plugin in the way.** Only one plugin can hold a pane id or a command name. If another one holds the panel's pane (`unigent-live`) or took `/unigent` or `/agent` first, or the old local copy `unigent-board` is loaded, the panel prints one line naming that plugin, its folder and how to remove it. A plugin that only draws over the pane, without holding it, cannot be detected.
+
 **Upgrading from the local copy.** If you ran the board as a local mod before it shipped in the plugin, both copies would register `/unigent`. Remove `CLAUDE_CODE_PLUGIN_DIRS` and `CLAUDE_CODE_PLUGIN_DIR_WATCH` from the `env` block of `~/.claude/settings.json` (if `CLAUDE_CODE_PLUGIN_DIRS` lists other folders too, remove only this one), delete `~/.claude/local-plugins/unigent-board`, and restart your sessions.
 
 ## How it is split
@@ -224,8 +226,14 @@ unigent dev-mode off                      # back to the live version at any time
 - **Going live:** `unigent release <project>` (`--dry-run` to look first) fast-forwards the base branch from the working branch. It pushes nothing: push the base branch yourself, or ask the orchestrator to. It is refused while a task is working or when the base has commits the working branch lacks.
 - The setting is kept in the unigent home (`projects/<project>/work-branch`), so switching to an older published copy does not lose it. A version without this feature ignores it and makes a branch per task.
 
-The live board has its own checks: `claude plugin test .` (draws each view from invented data) and `tsc -p panel` once Claude Code has loaded the plugin and written `.claude-plugin/types/`.
+The live board has its own checks: `claude plugin test .` (draws each view from invented data) and a type check:
 
-Tests: `tests/e2e.sh` runs more than 100 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both. It refuses to start when `HOME` is your real home or the unigent home lies outside `HOME` (`tests/home-guard.sh`).
+```
+bin/unigent typecheck    # one step, from your own shell: needs Node.js and a logged-in claude
+```
+
+It has Claude Code write its plugin API types to `.claude-plugin/types/` (by loading this folder once, with no model call; again after a Claude Code update), then runs `tsc -p panel` with a pinned TypeScript through `npx` (downloaded on first use). `tests/e2e.sh` runs the same check and fails without it.
+
+Tests: `tests/e2e.sh` runs more than 100 end-to-end checks with a stub `claude` (setup, discovery, onboarding, dispatch caps and guards, hooks, the git guard, replies, push, cleanup). It writes to `$HOME`, so run it in a container or a throwaway home; the header shows both. Run `bin/unigent typecheck` once before it (a throwaway home cannot write the types) and keep `node` on its `PATH`. It refuses to start when `HOME` is your real home or the unigent home lies outside `HOME` (`tests/home-guard.sh`).
 
 Design and rationale: `docs/spec.md`. How helpers are used and why: `docs/workflows.md`. Measuring whether the plan critic pays off: `docs/trial.md` and `unigent trial-report`.

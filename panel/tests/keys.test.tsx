@@ -1,6 +1,7 @@
 // The panel's own key, focus and wheel hooks, driven over the real drawing. The test kit cannot raise
 // `ui.key`, so the hooks are collected from register() and called with a small `$` that shares one
 // state store with the mounted panel. How the live terminal routes keys is not covered here.
+import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { backToBoard, dismiss, register } from '../register'
@@ -56,13 +57,13 @@ async function panel($: any, on: any, state: Record<string, unknown>, cols = 70,
     scroll: { offset: 0, bodyRows },
     view: {},
   })
-  const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface: 'terminal', props: props() })
+  const ui = await $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-live', surface: 'terminal', props: props() })
   /** Raise an event at the panel's hook; true when the hook took it. */
   const raise = async (event: string, e: any): Promise<boolean> => {
     const hook = hooks.find(h => h.event === event && (event !== 'ui.key' || h.matcher.key === e.key))
     if (!hook) return false
     let passed = false
-    await hook.run(own, { component: 'Pane', requestId: 'unigent-board', ...e }, async () => {
+    await hook.run(own, { component: 'Pane', requestId: 'unigent-live', ...e }, async () => {
       passed = true
       return {}
     })
@@ -80,7 +81,8 @@ async function panel($: any, on: any, state: Record<string, unknown>, cols = 70,
   const text = async () => (await lines()).join('\n')
   return {
     ui,
-    own,
+    // only the calls the closers make are faked
+    own: own as unknown as EngineInterface,
     seed,
     lines,
     text,

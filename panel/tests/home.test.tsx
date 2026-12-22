@@ -12,7 +12,7 @@ const PANE_PROPS = {
   view: {},
 }
 const mount = ($: any, surface: string) =>
-  $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface, props: PANE_PROPS })
+  $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-live', surface, props: PANE_PROPS })
 
 /** the dock width each `ui.open` asked for */
 const widths: unknown[] = []
@@ -351,9 +351,9 @@ test('helpers and other sessions are read from disk and listed under their proje
   }
   on('fs.list', (_: any, e: any) => ({
     value: e.path.endsWith('/projects')
-      ? [{ name: '-work-shop-api', kind: 'dir' }]
+      ? [{ name: '-work-shop-api', kind: 'dir', size: 0, mtimeMs: 0, isLink: false }]
       : e.path === `${dir}/subagents`
-        ? [{ name: 'agent-aa.meta.json', kind: 'file' }, { name: 'agent-aa.jsonl', kind: 'file' }]
+        ? [{ name: 'agent-aa.meta.json', kind: 'file', size: 0, mtimeMs: 0, isLink: false }, { name: 'agent-aa.jsonl', kind: 'file', size: 0, mtimeMs: 0, isLink: false }]
         : [],
   }))
   for (const [path, text] of Object.entries(files)) if (path.startsWith(dir)) stats[path] = text.length

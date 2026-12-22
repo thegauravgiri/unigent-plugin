@@ -3,8 +3,9 @@
 # (caps, trust, dormant, L3, usage guard), hooks, git guard, replies, push and cleanup.
 # It writes to $HOME (git config, ~/.claude.json, a test home), so run it in a container or a throwaway HOME:
 #   docker run --rm -v "$PWD":/plugin:ro -e UNIGENT_TEST_ALLOW_HOME=1 debian:stable-slim bash -c \
-#     'apt-get update -qq && apt-get install -y -qq git python3 >/dev/null && bash /plugin/tests/e2e.sh'
+#     'apt-get update -qq && apt-get install -y -qq git python3 npm >/dev/null && bash /plugin/tests/e2e.sh'
 #   env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin bash tests/e2e.sh        # macOS or Linux
+# It type-checks the panel: run `bin/unigent typecheck` once first, and keep node on PATH (see README).
 set -u
 # Never run against a real home: fail before anything is written (see tests/home-guard.sh).
 bash "$(dirname "$0")/home-guard.sh" || { echo "e2e: refusing to run" >&2; exit 2; }
@@ -14,6 +15,14 @@ P=${UNIGENT_PLUGIN:-$(cd "$(dirname "$0")/.." && pwd)}; U="$P/bin/unigent"; pass
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 check() { if eval "$2" >/tmp/out 2>&1; then ok "$1"; else bad "$1"; sed 's/^/     /' /tmp/out | head -8; fi; }
+
+# panel type check, before the stub hides the real claude. It fails, never skips, without its tools:
+# Node.js (npx) on PATH and the plugin types that one `bin/unigent typecheck` from your own shell writes.
+check "typecheck: panel has no type errors" 'bash $P/scripts/typecheck.sh'
+planted=$(mktemp -d); cp -R "$P/panel" "$planted/"; cp -R "$P/.claude-plugin" "$planted/"
+echo "export const planted: number = 'not a number'" > "$planted/panel/planted.ts"
+check "typecheck: a planted type error fails" '! bash $P/scripts/typecheck.sh "$planted" > /tmp/tc 2>&1 && grep -q "planted.ts.*TS2322" /tmp/tc'
+rm -rf "$planted"
 
 # stub claude: agents --json -> [], --bg -> backgrounded line, version
 mkdir -p $HOME/stub && cat > $HOME/stub/claude <<'S'

@@ -49,7 +49,7 @@ async function open($: any, on: any) {
   const ui = await $.ui.mount({
     plugin: 'unigent',
     component: 'Pane',
-    requestId: 'unigent-board',
+    requestId: 'unigent-live',
     surface: 'terminal',
     props: { title: 'unigent', isFocused: true, bodyColumns: 70, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
   } as any)

@@ -9,7 +9,7 @@ S="$CODE/scripts"
 [ -n "${UNIGENT_PY:-}" ] || { echo "unigent: needs Python 3.8 or later (python3, python or the py launcher)" >&2; exit 127; }
 cmd=${1:-help}; [ $# -gt 0 ] && shift
 case "$cmd" in
-  status|dispatch|pause|close|release|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage|autoresume)
+  status|dispatch|pause|close|release|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage|autoresume|typecheck)
     exec bash "$S/$cmd.sh" "$@" ;;
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
   reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;
@@ -55,6 +55,7 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent template <name>                print a brief or result template
   unigent setup [home] [--roots <dir>]   one-time setup;  unigent start [--new]  open the orchestrator
   unigent dev-mode on|off|status         run the local plugin checkout (or its shared branch's worktree) instead of the published one
+  unigent typecheck                      type-check the live panel (development; needs Node.js)
   unigent version | path
 
 In a terminal, alias it once:  alias unigent="$(unigent path)/bin/unigent"  (run from Claude Code to print it)

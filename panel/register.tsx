@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import {
   HIGHLIGHT,
@@ -48,7 +48,11 @@ import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Nav, Proj, Row
 
 // ---- constants & state ---------------------------------------------------------
 
-const PANE = 'unigent-board'
+// not 'unigent-board': the panel's old local copy uses that id and draws over whatever has it
+const PANE = 'unigent-live'
+const OLD_PANE = 'unigent-board'
+/** The plugin name of that old local copy. */
+const OLD_COPY = 'unigent-board'
 // the dock width asked for, in body columns; the host caps it at 45% of the terminal, and a width the
 // owner dragged wins. Every open sets it anew, so every open passes it.
 const PANE_COLUMNS = 100
@@ -131,7 +135,7 @@ let home = ''
 let userHome = ''
 
 /** Start the refresh timers once per session: at start for the orchestrator, on first /unigent elsewhere. */
-async function startPolling($: any) {
+async function startPolling($: EngineInterface) {
   if (polling) return
   polling = true
   await refreshBoard($)
@@ -164,19 +168,19 @@ function stopTitle() {
 }
 
 /** Run the timer if a banner is drawn; the next step stops it again when nobody can see it. */
-function startTitle($: any) {
+function startTitle($: EngineInterface) {
   if (titleTimer || !titleDrawn) return
   try {
     titleTimer = $.clock.every(TITLE_STEP_MS, () => void paintTitle($))
   } catch {}
 }
 
-function touchTitle($: any) {
+function touchTitle($: EngineInterface) {
   titleQuiet = 0
   startTitle($)
 }
 
-async function paintTitle($: any) {
+async function paintTitle($: EngineInterface) {
   if (titlePainting) return
   titlePainting = true
   try {
@@ -353,7 +357,7 @@ function parseLive(out: string): { to: string; message: string } {
 
 /** The private home, found the way scripts/paths.py finds it; '' when not set up. Read again on every
  * refresh, so running /unigent:setup needs no reload. */
-async function locate($: any): Promise<string> {
+async function locate($: EngineInterface): Promise<string> {
   userHome = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
   let h: string = (await $.env.get('UNIGENT_HOME')) || ''
   try {
@@ -366,11 +370,11 @@ async function locate($: any): Promise<string> {
 }
 
 /** Run the plugin's own `unigent`. Through bash, so it also starts on Windows (Git Bash). */
-async function unigent($: any, args: string[], timeoutMs: number): Promise<any> {
+async function unigent($: EngineInterface, args: string[], timeoutMs: number): Promise<any> {
   return $.process.run(['bash', `${$.plugin.root}/bin/unigent`, ...args], { cwd: home || undefined, timeoutMs })
 }
 
-async function readResult($: any, path: string, taskId: string): Promise<Partial<Proj>> {
+async function readResult($: EngineInterface, path: string, taskId: string): Promise<Partial<Proj>> {
   if (!path || !taskId || taskId === '-') return {}
   const f = `${path}/.git/unigent/tasks/${taskId}/result.md`
   try {
@@ -392,7 +396,7 @@ async function readResult($: any, path: string, taskId: string): Promise<Partial
   }
 }
 
-async function buildBoard($: any): Promise<Board> {
+async function buildBoard($: EngineInterface): Promise<Board> {
   if (!(await locate($))) return { projects: [], queued: 0, today: 0, at: '', noHome: true }
   const reg: string = await $.fs.read(`${home}/registry.md`)
   let queueTxt = ''
@@ -443,7 +447,7 @@ async function buildBoard($: any): Promise<Board> {
 }
 
 /** The ledger's newest rows and the whole queue, as cells. The files hold counts and times only. */
-async function buildLists($: any): Promise<Lists> {
+async function buildLists($: EngineInterface): Promise<Lists> {
   const out: Lists = { ledger: [], queue: [] }
   if (!home) return out
   const dated = async (file: string): Promise<string[][]> => {
@@ -458,7 +462,7 @@ async function buildLists($: any): Promise<Lists> {
   return out
 }
 
-async function findTranscript($: any, sessionId: string): Promise<string> {
+async function findTranscript($: EngineInterface, sessionId: string): Promise<string> {
   const hit = transcriptPath.get(sessionId)
   if (hit) return hit
   try {
@@ -475,7 +479,7 @@ async function findTranscript($: any, sessionId: string): Promise<string> {
   return ''
 }
 
-async function tailRows($: any, sessionId: string, max: number, want: number): Promise<Row[]> {
+async function tailRows($: EngineInterface, sessionId: string, max: number, want: number): Promise<Row[]> {
   const p = await findTranscript($, sessionId)
   if (!p) return []
   try {
@@ -490,7 +494,7 @@ async function tailRows($: any, sessionId: string, max: number, want: number): P
   }
 }
 
-async function goalOf($: any, projPath: string, taskId: string): Promise<string> {
+async function goalOf($: EngineInterface, projPath: string, taskId: string): Promise<string> {
   const key = `${projPath}|${taskId}`
   const hit = goalCache.get(key)
   if (hit !== undefined) return hit
@@ -518,7 +522,7 @@ function roleOf(type: string): string {
 
 /** Which tasks each session was given, oldest first, from the ledger: a follow-up keeps a session's
  * name but moves it to a new task, and a helper belongs to the task running when it started. */
-async function taskHistory($: any): Promise<Map<string, { at: number; taskId: string }[]>> {
+async function taskHistory($: EngineInterface): Promise<Map<string, { at: number; taskId: string }[]>> {
   const out = new Map<string, { at: number; taskId: string }[]>()
   let rows: string[][] = []
   try {
@@ -537,7 +541,7 @@ async function taskHistory($: any): Promise<Map<string, { at: number; taskId: st
 
 /** The subagents a session started: Claude Code keeps a meta file and a transcript for each beside the
  * session's own transcript. Only read, and nothing is listed that has no such file. */
-async function helpersOf($: any, sessionId: string, leadWorking: boolean): Promise<Helper[]> {
+async function helpersOf($: EngineInterface, sessionId: string, leadWorking: boolean): Promise<Helper[]> {
   const transcript = await findTranscript($, sessionId)
   if (!transcript) return []
   const dir = `${transcript.replace(/\.jsonl$/, '')}/subagents`
@@ -595,7 +599,7 @@ function projectAt(projects: Proj[], cwd: string): Proj | undefined {
     .sort((a, b) => b.path.length - a.path.length)[0]
 }
 
-async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
+async function listAgents($: EngineInterface, projects: Proj[]): Promise<LiveAgent[]> {
   const r = await $.process.run(['claude', 'agents', '--json'], { timeoutMs: 25000 })
   let items: any[] = []
   try {
@@ -681,7 +685,7 @@ async function listAgents($: any, projects: Proj[]): Promise<LiveAgent[]> {
 
 // ---- refreshing -----------------------------------------------------------------------
 
-async function refreshBoard($: any) {
+async function refreshBoard($: EngineInterface) {
   try {
     const b = await buildBoard($)
     await update($, board, () => b)
@@ -692,13 +696,13 @@ async function refreshBoard($: any) {
   } catch {}
 }
 
-function refreshAgents($: any): Promise<void> {
+function refreshAgents($: EngineInterface): Promise<void> {
   return (agentsRun ??= readAgents($).finally(() => {
     agentsRun = undefined
   }))
 }
 
-async function readAgents($: any) {
+async function readAgents($: EngineInterface) {
   try {
     const b = await read($, board)
     const list = await listAgents($, b.projects)
@@ -721,7 +725,7 @@ async function readAgents($: any) {
   } catch {}
 }
 
-async function refreshStreams($: any) {
+async function refreshStreams($: EngineInterface) {
   if (busyStreams) return
   busyStreams = true
   try {
@@ -748,7 +752,7 @@ async function refreshStreams($: any) {
  * Hand this terminal to the agent's own session (`claude attach`): the owner talks to it
  * directly, with everything it shows. Leaving it (← then Esc) lands back in the orchestrator.
  */
-async function attachAgent($: any, a: LiveAgent) {
+async function attachAgent($: EngineInterface, a: LiveAgent) {
   await update($, seen, m => ({ ...m, [a.project]: Date.now() }))
   if (selfBackground) {
     // this orchestrator is itself a background session shown in the agent view: there is
@@ -761,7 +765,7 @@ async function attachAgent($: any, a: LiveAgent) {
 }
 
 /** Hand the window to the agent (after the owner confirmed in the banner). */
-async function openHere($: any, a: LiveAgent) {
+async function openHere($: EngineInterface, a: LiveAgent) {
   ring = '' // the button that had it goes with the banner
   await update($, draft, d => ({ ...d, '#open': '' }))
   try {
@@ -782,25 +786,25 @@ async function openHere($: any, a: LiveAgent) {
 }
 
 /** Show how to switch the main window to this agent through the agent view, and back. */
-async function showSwitch($: any, a: LiveAgent) {
+async function showSwitch($: EngineInterface, a: LiveAgent) {
   await update($, draft, d => ({ ...d, '#switch': a.name }))
   void Promise.resolve($.ui.copy({ text: a.project })).catch(() => {})
   $.ui.toast(`← opens the agent list: pick ${a.project}'s agent · ← again and pick unigent to come back`)
 }
 
-async function openAgent($: any, a: LiveAgent) {
+async function openAgent($: EngineInterface, a: LiveAgent) {
   known.set(a.name, a)
   lastSeen.delete(a.name)
   await update($, seen, m => ({ ...m, [a.project]: Date.now() }))
   await update($, view, () => a.name)
-  await $.ui.open({ id: PANE, columns: PANE_COLUMNS, title: `unigent · ${a.project}`, focus: true })
+  await openPane($, { id: PANE, columns: PANE_COLUMNS, title: `unigent · ${a.project}`, focus: true })
   void refreshStreams($)
 }
 
-export async function backToBoard($: any) {
+export async function backToBoard($: EngineInterface) {
   ring = ''
   await update($, view, () => '')
-  await $.ui.open({ id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true })
+  await openPane($, { id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true })
 }
 
 // ---- talking to agents ------------------------------------------------------------------
@@ -808,7 +812,7 @@ export async function backToBoard($: any) {
 type Delivery = { ok: boolean; how: string; why: string }
 
 /** Answer a project's current session the unigent way (records, ledger, budget stay right). */
-async function replyProject($: any, project: string, text: string, sessionId?: string): Promise<Delivery> {
+async function replyProject($: EngineInterface, project: string, text: string, sessionId?: string): Promise<Delivery> {
   const why: string[] = []
   const deliver = async (to: any, msg: string): Promise<boolean> => {
     try {
@@ -841,7 +845,7 @@ async function replyProject($: any, project: string, text: string, sessionId?: s
   return { ok: false, how: '', why: clip(why.join(' · '), 200) }
 }
 
-async function sendToAgent($: any, a: LiveAgent, text: string) {
+async function sendToAgent($: EngineInterface, a: LiveAgent, text: string) {
   const t = text.trim()
   if (!t) return
   const stamp = Date.now()
@@ -877,7 +881,7 @@ async function sendToAgent($: any, a: LiveAgent, text: string) {
   void refreshStreams($)
 }
 
-async function answerProject($: any, p: Proj, text: string, ag?: LiveAgent) {
+async function answerProject($: EngineInterface, p: Proj, text: string, ag?: LiveAgent) {
   const t = text.trim()
   if (!t) return
   $.ui.toast(`sending to ${p.name}…`)
@@ -892,7 +896,7 @@ async function answerProject($: any, p: Proj, text: string, ag?: LiveAgent) {
   }
 }
 
-async function pauseProject($: any, project: string) {
+async function pauseProject($: EngineInterface, project: string) {
   try {
     const r = await unigent($, ['pause', project], 60000)
     $.ui.toast(r.exitCode === 0 ? `‖ ${project} paused (resume within the hour)` : `couldn't pause ${project}: ${friendly(flat(String(r.stderr || r.stdout)))}`)
@@ -906,7 +910,7 @@ async function pauseProject($: any, project: string) {
 // ---- closing sessions -------------------------------------------------------------------
 
 /** Ask unigent what may be closed, for the project of the open detail. The rules live in close.sh only. */
-async function refreshClosable($: any) {
+async function refreshClosable($: EngineInterface) {
   try {
     const s = await snapshot($)
     if (!s.opened) return
@@ -921,7 +925,7 @@ async function refreshClosable($: any) {
 }
 
 /** x or f was pressed: ask first. `ones` are the sessions x is about; `finished` asks for every finished one. */
-async function askClose($: any, project: string, ones: LiveAgent[], finished: boolean) {
+async function askClose($: EngineInterface, project: string, ones: LiveAgent[], finished: boolean) {
   const [live, answered] = await Promise.all([read($, agents), read($, closable)])
   const verdicts = answered[project] ?? {}
   const queue = finished
@@ -932,7 +936,7 @@ async function askClose($: any, project: string, ones: LiveAgent[], finished: bo
 }
 
 /** "close all agents of this task": show the task, ask unigent what may go, then ask for each session. */
-async function closeTask($: any, item: Item, index: number) {
+async function closeTask($: EngineInterface, item: Item, index: number) {
   ring = ''
   await update($, closing, () => null)
   await choose($, 'projects', item, index, true)
@@ -942,7 +946,7 @@ async function closeTask($: any, item: Item, index: number) {
 }
 
 /** y or n for the session asked about; the next one, if any, is asked for after it. */
-async function answerClose($: any, yes: boolean) {
+async function answerClose($: EngineInterface, yes: boolean) {
   const c = await read($, closing)
   if (!c || c.busy) return
   const [head, ...rest] = c.queue
@@ -974,13 +978,13 @@ const OPEN_HINT = 'Back to unigent: ← then Esc. Don\'t pick “unigent” in t
 const switchHint = (project: string) => `Press ← in the chat, pick ${project} (name copied). ← again and pick unigent to return.`
 
 /** Close a banner; its button had the focus ring, and Enter must not keep pointing at it. */
-export async function dismiss($: any, banner: '#open' | '#switch') {
+export async function dismiss($: EngineInterface, banner: '#open' | '#switch') {
   ring = ''
   await update($, draft, d => ({ ...d, [banner]: '' }))
 }
 
 /** Before the agent takes the window: how to come back, and the button that opens it. */
-function openBanner($: any, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
+function openBanner($: EngineInterface, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
   const name = drafts['#open'] ?? ''
   if (!name) return null
   const { Box, Text, Button } = $.ui.resolve(e)
@@ -1007,7 +1011,7 @@ function openBanner($: any, e: any, drafts: Record<string, string>, live: LiveAg
 }
 
 /** While this orchestrator runs in the background: how to switch the main window. */
-function switchBanner($: any, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
+function switchBanner($: EngineInterface, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
   const name = drafts['#switch'] ?? ''
   if (!name) return null
   const { Box, Text, Button } = $.ui.resolve(e)
@@ -1043,7 +1047,7 @@ function bannerRows(drafts: Record<string, string>, live: LiveAgent[], cols: num
 
 // ---- the board's state, shared by the drawing and the keys ---------------------------------
 
-async function snapshot($: any) {
+async function snapshot($: EngineInterface) {
   const [b, live, drafts, seenAt, lst, saved, at, flags] = await Promise.all([
     read($, board),
     read($, agents),
@@ -1064,7 +1068,7 @@ async function snapshot($: any) {
   return { data, drafts, curTab, items, chosen, opened }
 }
 
-async function choose($: any, curTab: TabId, item: Item, index: number, open: boolean) {
+async function choose($: EngineInterface, curTab: TabId, item: Item, index: number, open: boolean) {
   await update($, nav, n => ({
     sel: { ...n.sel, [curTab]: { id: item.id, index } },
     open: open ? { tab: curTab, id: item.id } : null,
@@ -1072,21 +1076,21 @@ async function choose($: any, curTab: TabId, item: Item, index: number, open: bo
 }
 
 /** "pause now?" and "Close …?" are questions about this moment: leaving the detail withdraws them. */
-async function disarm($: any) {
+async function disarm($: EngineInterface) {
   await update($, closing, () => null)
   if ((await read($, expanded)).some(k => k.startsWith('pause?:')))
     await update($, expanded, l => l.filter(k => !k.startsWith('pause?:')))
 }
 
 /** Opening a finished project, its detail or its agents, is reading its result. */
-async function markRead($: any, item: Item) {
+async function markRead($: EngineInterface, item: Item) {
   if (item.kind !== 'review' || !item.project) return
   const name = item.project.name
   await update($, seen, m => ({ ...m, [name]: Date.now() }))
 }
 
 /** Show or hide what is under a project's or a task's row; the selection lands on that row. */
-async function fold($: any, curTab: TabId, item: Item, show: boolean) {
+async function fold($: EngineInterface, curTab: TabId, item: Item, show: boolean) {
   const flags = item.task ? [`task+:${item.id}`, `task-:${item.id}`] : [`proj:${item.id}`]
   const set = item.task ? flags[show ? 0 : 1]! : show ? flags[0]! : ''
   await update($, expanded, l => [...l.filter(x => !flags.includes(x)), ...(set ? [set] : [])])
@@ -1099,7 +1103,7 @@ async function fold($: any, curTab: TabId, item: Item, show: boolean) {
 }
 
 /** A press or Enter: a row with something under it folds it in or out, any other row opens its detail. */
-async function openRow($: any, curTab: TabId, item: Item, index: number) {
+async function openRow($: EngineInterface, curTab: TabId, item: Item, index: number) {
   if (item.expandable) return fold($, curTab, item, !item.open)
   ring = ''
   // a row that vanished on its own left its detail without withdrawing its question
@@ -1109,21 +1113,21 @@ async function openRow($: any, curTab: TabId, item: Item, index: number) {
   void refreshClosable($)
 }
 
-async function closeDetail($: any) {
+async function closeDetail($: EngineInterface) {
   ring = ''
   await disarm($)
   await update($, nav, n => ({ ...n, open: null }))
 }
 
 /** Move the focus ring, when there is one, so that only one thing is highlighted and Enter means that. */
-function takeRing($: any, key: string) {
+function takeRing($: EngineInterface, key: string) {
   if (!ring || ring === key) return
   ring = key
   // the engine waits for a row that the next drawing brings
   void Promise.resolve($.ui.focus({ requestId: PANE, key })).catch(() => {})
 }
 
-async function setTab($: any, to: TabId) {
+async function setTab($: EngineInterface, to: TabId) {
   // whatever had the ring, the new tab has it now: Enter must never press what the owner has left
   takeRing($, `tab-${to}`)
   await disarm($)
@@ -1132,7 +1136,7 @@ async function setTab($: any, to: TabId) {
 }
 
 /** Move the selection to `to`; false when there is nowhere to go. */
-async function moveTo($: any, curTab: TabId, items: Item[], from: number, to: number): Promise<boolean> {
+async function moveTo($: EngineInterface, curTab: TabId, items: Item[], from: number, to: number): Promise<boolean> {
   const at = Math.max(0, Math.min(items.length - 1, to))
   if (at === from) return false
   const item = items[at]!
@@ -1146,7 +1150,7 @@ async function moveTo($: any, curTab: TabId, items: Item[], from: number, to: nu
 const KEYS = ['up', 'down', 'left', 'right', 'j', 'k', 'pageup', 'pagedown', 'home', 'end', 'return', 'escape', 'b', ...TABS.map(t => t.key)]
 
 /** Whether the panel does something with this key. The engine waits, so it only reads and writes state. */
-async function takeKey($: any, e: any): Promise<boolean> {
+async function takeKey($: EngineInterface, e: any): Promise<boolean> {
   if (e.ctrl || e.meta) return false
   const key = String(e.key)
   const [drafts, live, peeked] = await Promise.all([read($, draft), read($, agents), read($, view)])
@@ -1156,7 +1160,7 @@ async function takeKey($: any, e: any): Promise<boolean> {
     if (key !== 'escape') return false
     ring = ''
     await update($, view, () => '')
-    void Promise.resolve($.ui.open({ id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true })).catch(() => {})
+    void openPane($, { id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true }).catch(() => {})
     return true
   }
   const s = await snapshot($)
@@ -1215,7 +1219,7 @@ async function takeKey($: any, e: any): Promise<boolean> {
 }
 
 /** The wheel moves the selection while a list shows. */
-async function takeScroll($: any, e: any): Promise<boolean> {
+async function takeScroll($: EngineInterface, e: any): Promise<boolean> {
   if (e.origin?.kind !== 'person' || !e.by) return false
   if (await read($, view)) return false
   const s = await snapshot($)
@@ -1225,7 +1229,7 @@ async function takeScroll($: any, e: any): Promise<boolean> {
 
 // ---- the board ---------------------------------------------------------------------------
 
-async function renderBoard($: any, e: any) {
+async function renderBoard($: EngineInterface, e: any) {
   const { Box, Text, Button, Input } = $.ui.resolve(e)
   // one cell of padding on each side: everything below lays out in the inner width
   const cols: number = Math.max(28, (e.props?.bodyColumns ?? 70) - 2)
@@ -1781,7 +1785,7 @@ function isBrief(text: string): boolean {
   return text.length > 400 || /^(#\s*)?(Task|Brief)\b|brief\.md|You are a unigent task session/i.test(text.slice(0, 200))
 }
 
-async function renderAgent($: any, e: any, name: string) {
+async function renderAgent($: EngineInterface, e: any, name: string) {
   const { Box, Text, Button, Input, Markdown, Progress } = $.ui.resolve(e)
   const cols: number = Math.max(30, e.props?.bodyColumns ?? 70)
   const narrow = cols < 60
@@ -2098,10 +2102,68 @@ async function renderAgent($: any, e: any, name: string) {
   )
 }
 
+// ---- another plugin in the panel's place ------------------------------------------------------
+
+/** Plugins already named in a warning: one line each, per load. */
+const warned = new Set<string>()
+
+/** Say once, in the transcript and a toast, that another plugin is in the way, where it is and how to remove it. */
+async function warnClash($: EngineInterface, name: string, why: string) {
+  if (warned.has(name)) return
+  warned.add(name)
+  let found: { id?: string; scope?: string; installPath?: string } | undefined
+  try {
+    const r = await $.process.run(['claude', 'plugin', 'list', '--json'], { timeoutMs: 15000 })
+    found = (JSON.parse(r.stdout) as any[]).find(p => p.enabled && String(p.id).split('@')[0] === name)
+  } catch {}
+  const where = found?.installPath ?? 'path unknown'
+  const fix = !found
+    ? 'remove its --plugin-dir flag or CLAUDE_CODE_PLUGIN_DIRS entry (see claude plugin list)'
+    : found.scope === 'session'
+      ? 'remove that folder from CLAUDE_CODE_PLUGIN_DIRS in ~/.claude/settings.json (or drop --plugin-dir)'
+      : `run claude plugin uninstall ${found.id}`
+  const line = `unigent: panel clash with plugin "${name}" (${where}): ${why}. To remove it, ${fix}, then restart the session.`
+  $.ui.log(line)
+  $.ui.toast(line)
+}
+
+/** Open the panel; if another plugin holds its pane id, say so instead of failing silently. */
+async function openPane($: EngineInterface, pane: Parameters<EngineInterface['ui']['open']>[0]) {
+  try {
+    await $.ui.open(pane)
+    return true
+  } catch (err: any) {
+    const holder = /is held by (.+?): /.exec(String(err?.message ?? err))?.[1]
+    if (!holder) throw err
+    await warnClash($, holder, `it holds the pane "${pane.id}", so the unigent panel cannot open`)
+    return false
+  }
+}
+
+/** Register a command; a plugin that took the name first is named, and the session start goes on. */
+async function registerCommand($: EngineInterface, spec: Parameters<EngineInterface['command']['register']>[0]) {
+  try {
+    await $.command.register(spec)
+  } catch (err: any) {
+    const holder = /the plugin (.+?) registered it already/.exec(String(err?.message ?? err))?.[1]
+    if (!holder) throw err
+    await warnClash($, holder, `it registered /${spec.name} first`)
+  }
+}
+
+/** The old local copy no longer shares the pane id, but still opens a second, outdated board. */
+async function checkOldCopy($: EngineInterface) {
+  try {
+    const r = await $.process.run(['claude', 'plugin', 'list', '--json'], { timeoutMs: 15000 })
+    if ((JSON.parse(r.stdout) as any[]).some(p => p.enabled && String(p.id).split('@')[0] === OLD_COPY))
+      await warnClash($, OLD_COPY, 'this old local copy of the panel is also loaded and shows an outdated board')
+  } catch {}
+}
+
 // ---- the mod ---------------------------------------------------------------------------------
 
 /** Whether this session runs in the unigent home: the orchestrator. */
-async function isOrchestrator($: any): Promise<boolean> {
+async function isOrchestrator($: EngineInterface): Promise<boolean> {
   if (!(await locate($))) return false
   try {
     const real = async (p: string) => (await $.fs.stat(p, { resolve: true })).realPath ?? p
@@ -2116,27 +2178,34 @@ export const register: Register = on => {
     try {
       mySessionId = await $.session.id()
     } catch {}
-    await $.command.register({ name: 'unigent', description: 'Open the live unigent control board' })
-    await $.command.register({
+    await registerCommand($, { name: 'unigent', description: 'Open the live unigent control board' })
+    await registerCommand($, {
       name: 'agent',
       description: "Open a project's live agent and chat with it: /agent <project>",
     })
     // every session loads the plugin: the orchestrator opens the board at once, any other session
     // only offers /unigent and /agent and starts polling when the owner opens it there
+    // a reload from before the pane was renamed leaves the old one open
+    try {
+      if ((await $.ui.panes()).some(p => p.id === OLD_PANE)) await $.ui.close({ id: OLD_PANE })
+    } catch {}
     if (await isOrchestrator($)) {
+      void checkOldCopy($)
       await startPolling($)
-      void $.ui.open({ id: PANE, columns: PANE_COLUMNS, title: 'unigent' })
+      void openPane($, { id: PANE, columns: PANE_COLUMNS, title: 'unigent' })
     }
     return next(e)
   })
 
   on('command.run', { command: 'unigent' }, async $ => {
     titleQuiet = 0
+    void checkOldCopy($)
     await startPolling($)
     await update($, view, () => '')
     await refreshBoard($)
     void refreshAgents($)
-    await $.ui.open({ id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true })
+    if (!(await openPane($, { id: PANE, columns: PANE_COLUMNS, title: 'unigent', focus: true })))
+      return { text: 'unigent board not opened: another plugin holds its pane.' }
     return { text: home ? 'unigent board opened.' : NO_HOME }
   })
 

@@ -1,4 +1,10 @@
 {
   "extends": "../.claude-plugin/types/tsconfig.json",
-  "include": ["./*.tsx", "./types", "./tests"]
+  "compilerOptions": {
+    "jsx": "react",
+    "jsxFactory": "h",
+    "jsxFragmentFactory": "Fragment",
+    "types": ["claude-code"]
+  },
+  "include": ["./*.ts", "./*.tsx", "./types", "./tests"]
 }
