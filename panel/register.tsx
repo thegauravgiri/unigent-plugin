@@ -571,6 +571,30 @@ async function refreshStreams($: any) {
   }
 }
 
+/**
+ * Hand this terminal to the agent's own session (`claude attach`): the owner talks to it
+ * directly, with everything it shows. Leaving it (← then Esc) lands back in the orchestrator.
+ */
+async function attachAgent($: any, a: LiveAgent) {
+  $.ui.toast(`opening ${a.project}'s agent here · ← then Esc brings you back to unigent`)
+  await update($, seen, m => ({ ...m, [a.project]: Date.now() }))
+  try {
+    const r = await $.process.run(['claude', 'attach', a.id], { cwd: home || undefined, terminal: true })
+    $.ui.toast(r.exitCode === 0 || r.exitCode === 130 ? '← back in unigent' : `← back in unigent (attach ended with ${r.exitCode})`)
+  } catch (err: any) {
+    const why = String(err?.message ?? err)
+    // no surface to copy to must not turn a failed attach into a thrown error
+    await Promise.resolve($.ui.copy({ text: `claude attach ${a.id}` })).catch(() => {})
+    $.ui.toast(
+      /question|another program|turn|remote/i.test(why)
+        ? `can't open it while Claude is busy here: try again when the reply ends (attach command copied)`
+        : `couldn't open it here: ${clip(why, 80)} (attach command copied)`,
+    )
+  }
+  void refreshAgents($)
+  void refreshBoard($)
+}
+
 async function openAgent($: any, a: LiveAgent) {
   known.set(a.name, a)
   lastSeen.delete(a.name)
@@ -795,13 +819,15 @@ async function renderBoard($: any, e: any) {
           {k === 'idle' && (p.status === 'stopped' || p.status === 'paused') && <Text dimColor>{p.status}</Text>}
           {when !== '' && <Text dimColor>{when}</Text>}
           {ag && !(narrow && k === 'running') && (
-            <Button
-              key={`chat-${p.name}`}
-              plain
-              hotkey={hotkeyFor(p.name)}
-              onPress={() => openAgent($, ag)}
-            >
-              <Text color="cyan">chat ▸{hotkeyFor(p.name) && !narrow ? ` [${hotkeyFor(p.name)}]` : ''}</Text>
+            <Button key={`att-${p.name}`} plain hotkey={hotkeyFor(p.name)} onPress={() => attachAgent($, ag)}>
+              <Text color="cyan" bold>
+                open ⤢{hotkeyFor(p.name) && !narrow ? ` [${hotkeyFor(p.name)}]` : ''}
+              </Text>
+            </Button>
+          )}
+          {ag && !narrow && (
+            <Button key={`chat-${p.name}`} plain onPress={() => openAgent($, ag)}>
+              <Text dimColor>watch ▸</Text>
             </Button>
           )}
           {k === 'running' && !narrow && (
@@ -861,8 +887,8 @@ async function renderBoard($: any, e: any) {
             <Text dimColor>
               also {o.level} agent · {o.state === 'working' ? 'running' : 'idle'} · started {age(o.startedAt)} ago
             </Text>
-            <Button key={`chat-${o.name}`} plain onPress={() => openAgent($, o)}>
-              <Text color="cyan">chat ▸</Text>
+            <Button key={`att-${o.name}`} plain onPress={() => attachAgent($, o)}>
+              <Text color="cyan">open ⤢</Text>
             </Button>
           </Box>
         ))}
@@ -925,8 +951,10 @@ async function renderBoard($: any, e: any) {
             )
           })()}
           {ag && (
-            <Button key={`nchat-${p.name}`} plain onPress={() => openAgent($, ag)}>
-              <Text color="cyan">chat ▸</Text>
+            <Button key={`natt-${p.name}`} plain onPress={() => attachAgent($, ag)}>
+              <Text color="cyan" bold>
+                open ⤢
+              </Text>
             </Button>
           )}
         </Box>
@@ -1051,7 +1079,7 @@ async function renderBoard($: any, e: any) {
         )}
         {!narrow && (
           <Text dimColor>
-            {keyed.length ? `${keyed.length === 1 ? '1' : `1-${keyed.length}`} open · ` : ''}r refresh ·
+            {keyed.length ? `${keyed.length === 1 ? '1' : `1-${keyed.length}`} open in chat · ` : ''}r refresh ·
           </Text>
         )}
         <Text dimColor>
@@ -1158,9 +1186,7 @@ async function renderAgent($: any, e: any, name: string) {
 
   // local echo only until the transcript has the message
   const inTranscript = (t: string) => youRows.some(r => stripRelay(r.text).includes(t))
-  const pending = (outbox[name] ?? []).filter(
-    s => s.status === 'failed' || s.status === 'sending' || (!inTranscript(s.text) && Date.now() - s.at < 60000),
-  )
+  const pending = (outbox[name] ?? []).filter(s => s.status === 'failed' && !inTranscript(s.text))
   const failed = pending.filter(s => s.status === 'failed').at(-1)
 
   const goalKey = `goal:${name}`
@@ -1422,21 +1448,41 @@ async function renderAgent($: any, e: any, name: string) {
         </Box>
       )}
 
+      {(() => {
+        const last = (outbox[name] ?? []).at(-1)
+        if (!last || last.status === 'failed') return null
+        return (
+          <Box marginTop={1}>
+            <Text dimColor wrap="truncate-end">
+              {clip(
+                `you sent “${flat(last.text)}” · ${last.status === 'sending' ? 'sending…' : `delivered ${hhmm(new Date(last.at).toISOString())}${last.note ? ` (${last.note})` : ''}`}`,
+                cols - 2,
+              )}
+            </Text>
+          </Box>
+        )
+      })()}
       <Box marginTop={1}>
         {working ? (
           <Progress label={clip(`working${lastTool ? ' · ' + lastTool.text : ''}`, cols - 4)} />
         ) : waiting ? (
-          <Text color="yellow">▲ it asked you something: answer below</Text>
+          <Text color="yellow">▲ it asked you something: open it, or answer below</Text>
         ) : (
           <Text dimColor>{k === 'review' ? '✓ finished · a message continues the task' : '◌ idle · a message continues the task'}</Text>
         )}
       </Box>
+      <Box marginTop={1} gap={2}>
+        <Button key="attach-main" variant="primary" hotkey="o" onPress={() => attachAgent($, a)}>
+          ⤢ Open in main chat (o)
+        </Button>
+        <Text dimColor>talk to it directly · ← then Esc returns here</Text>
+      </Box>
       <Input
         key={`msg-${a.id}`}
-        placeholder={`message ${a.project}… (Enter sends)`}
+        label="quick message"
+        placeholder={`one-line message to ${a.project}… (Enter sends)`}
         value={drafts[name] ?? ''}
         submitLabel="send"
-        autoFocus
         onInput={(v: string) => {
           void update($, draft, d => ({ ...d, [name]: v }))
         }}
@@ -1447,10 +1493,10 @@ async function renderAgent($: any, e: any, name: string) {
       <Box gap={2}>
         <Button key="attach" plain onPress={(press: any) => copy(`claude attach ${a.id}`, press)}>
           <Text dimColor underline>
-            copy `claude attach {a.id}`
+            copy attach cmd
           </Text>
         </Button>
-        <Text dimColor>· Esc, then b = board</Text>
+        <Text dimColor>· b = board</Text>
       </Box>
     </Box>
   )

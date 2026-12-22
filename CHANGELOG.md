@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- **Live board: open an agent in the main chat.** `open ⤢` on a board row or a needs-you card (number hotkeys on the rows), and `⤢ Open in main chat (o)` in the chat view, run `claude attach <id>` in this terminal; ← then Esc returns to the orchestrator. If it cannot be opened, the attach command is copied and a toast says why. `watch ▸` shows the conversation in the panel. The message box there is now a "quick message" that no longer takes focus, a line under the conversation says what you last sent and when it was delivered, and only failed sends are echoed.
+
 ## 0.3.0
 
 - **Live board**: a panel beside the chat, shipped in the plugin as a Claude Code mod (`panel/`, loaded through `modules` in `hooks/hooks.json`). `/unigent` opens it, `/agent <project>` opens one agent's chat. It shows who needs you, what is running, what is ready to review; you can answer, message, pause and clean up from it. It finds your home as the scripts do (`$UNIGENT_HOME` or `~/.config/unigent/home`) and runs the plugin's own `bin/unigent`. It opens and refreshes by itself only in the orchestrator session. Without a home it says to run `/unigent:setup`. Approvals still need `unigent approve`. README "Live board".

@@ -12,7 +12,14 @@ const PANE_PROPS = {
 const mount = ($: any, surface: string) =>
   $.ui.mount({ plugin: 'unigent', component: 'Pane', requestId: 'unigent-board', surface, props: PANE_PROPS })
 
-function machine(on: any, files: Record<string, string>, env: Record<string, string> = { HOME: '/home/sample' }, opened: string[] = [], dirs = false) {
+function machine(
+  on: any,
+  files: Record<string, string>,
+  env: Record<string, string> = { HOME: '/home/sample' },
+  opened: string[] = [],
+  dirs = false,
+  agentsOn: { agents?: string; attach?: () => any; attached?: unknown[] } = {},
+) {
   const ran: { argv: string[]; cwd?: string }[] = []
   on('env.get', (_: any, e: any) => ({ value: env[e.name] }))
   on('fs.read', (_: any, e: any) => {
@@ -25,14 +32,18 @@ function machine(on: any, files: Record<string, string>, env: Record<string, str
   )
   on('process.run', (_: any, e: any) => {
     ran.push({ argv: [...e.argv], cwd: e.init?.cwd ?? e.cwd })
-    const stdout = e.argv[0] === 'claude' ? '[]' : ''
+    if (e.argv[1] === 'attach') {
+      agentsOn.attached?.push({ argv: [...e.argv], terminal: e.init?.terminal, cwd: e.init?.cwd })
+      return agentsOn.attach!()
+    }
+    const stdout = e.argv[0] === 'claude' ? (agentsOn.agents ?? '[]') : ''
     return { value: { exitCode: 0, stdout, stderr: '' } }
   })
   on('ui.open', (_: any, e: any) => {
     opened.push(e.id)
     return { value: { isPlaced: true } }
   })
-  on('ui.toast', () => ({ value: undefined }))
+  if (!agentsOn.attach) on('ui.toast', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   return ran
 }
@@ -104,3 +115,64 @@ for (const [where, cwd, opens] of [
     expect(opened.length).toBe(opens)
   })
 }
+
+// attaching to an agent: the Buttons, and a terminal that can't be handed over
+const AGENT = { name: 'shop-api-20260101-0900-sample-task-L1', id: 'aaaa1111' }
+const AGENTS_JSON = JSON.stringify([{ name: AGENT.name, id: AGENT.id, sessionId: 'aaaa1111-0000', state: 'blocked' }])
+
+async function attachSetup($: any, on: any, attach: () => any) {
+  const copied: string[] = []
+  const toasts: string[] = []
+  const attached: { argv: string[]; terminal?: boolean; cwd?: string }[] = []
+  machine(
+    on,
+    {
+      '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
+      '/home/sample/uhome/registry.md':
+        '| Project | Path | Status | Session | Task | Updated | Task ID | Level |\n|---|---|---|---|---|---|---|---|\n' +
+        `| shop-api | /work/shop-api | working | ${AGENT.id} | search | - | 20260101-0900-sample-task | L1 |\n`,
+    },
+    { HOME: '/home/sample' },
+    [],
+    false,
+    { agents: AGENTS_JSON, attach, attached },
+  )
+  on('ui.copy', (_: any, e: any) => {
+    copied.push(e.text)
+    return { value: { isCopied: true } }
+  })
+  on('ui.toast', (_: any, e: any) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  await $.command.run({ command: 'agent', args: 'shop-api' } as any)
+  return { copied, toasts, attached }
+}
+
+const OK = () => ({ value: { exitCode: 0, stdout: '', stderr: '' } })
+
+test('the chat view draws the primary attach Button, the board an open ⤢ Button', async ($, on) => {
+  const { attached } = await attachSetup($, on, OK)
+  const ui = await mount($, 'terminal')
+  const main: any = await ui.find({ key: 'attach-main' })
+  expect(main?.type).toBe('Button')
+  expect(main?.props?.variant).toBe('primary')
+  await ui.press({ key: 'attach-main' })
+  expect(attached).toEqual([{ argv: ['claude', 'attach', AGENT.id], terminal: true, cwd: '/home/sample/uhome' }])
+  await ui.press({ key: 'back' })
+  const row: any = await ui.find({ key: 'att-shop-api' })
+  expect(row?.type).toBe('Button')
+  expect(JSON.stringify(row)).toContain('open ⤢')
+  await ui.unmount()
+})
+
+test('claude attach refused: nothing thrown, the command is copied and a toast says so', async ($, on) => {
+  const { copied, toasts, attached } = await attachSetup($, on, () => ({ deny: 'no terminal to hand over' }))
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  expect(attached.length).toBe(1)
+  expect(copied).toEqual([`claude attach ${AGENT.id}`])
+  expect(toasts.at(-1)).toContain("couldn't open it here")
+  expect(toasts.at(-1)).toContain('attach command copied')
+  await ui.unmount()
+})

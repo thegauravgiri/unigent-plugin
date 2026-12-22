@@ -134,13 +134,15 @@ Sections:
 - **RUNNING**: sessions working now, with run time against the level's budget, what they are doing, and `pause` (press twice).
 - **TO REVIEW**: results done in the last 24 hours, with the next step. A `•` marks one you have not opened.
 - **IDLE** and **OTHER**: folded until opened.
-- **chat ▸** shows one agent's conversation, with a message box to send it a follow-up.
+- **open ⤢** (rows and ▲ cards) hands this terminal to that agent's own session (`claude attach`), so you talk to it directly. Press ← then Esc to return to the orchestrator. Do not use Ctrl+Z there to get back: it suspends instead of returning. If the session cannot be opened here (Claude is busy replying, or the platform cannot hand over the terminal, as on Windows), the `claude attach <id>` command is copied for you.
+- **watch ▸** (rows) shows the conversation inside the panel, with `⤢ Open in main chat` and a one-line quick message for a follow-up. A line under the conversation says what you last sent and when it was delivered.
 
 Hotkeys (with the panel focused):
 
 | Key | Does |
 | --- | --- |
-| `1`-`9` | open the chat of an active project, in the order shown |
+| `1`-`9` | open ⤢ an active project's agent, in the order shown |
+| `o` | in a panel chat view: open that agent in the main chat |
 | `n` | jump to the first answer box |
 | `r` | refresh now (it also refreshes every few seconds) |
 | `i` / `o` | unfold IDLE / OTHER |

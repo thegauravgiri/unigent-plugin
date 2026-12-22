@@ -144,13 +144,13 @@ const agentsWaiting = FIX.agents.map((a: any) =>
 )
 
 const SCENES: (Scene & { shows: string[] })[] = [
-  { title: 'board · docked (70 cols)', cols: 70, rows: 45, state: { board: FIX.board, agents: FIX.agents }, shows: ['TO REVIEW', 'shop-api'] },
+  { title: 'board · docked (70 cols)', cols: 70, rows: 45, state: { board: FIX.board, agents: FIX.agents }, shows: ['TO REVIEW', 'shop-api', 'open ⤢', 'watch ▸'] },
   {
     title: 'board · one agent working + one waiting for you (70 cols)',
     cols: 70,
     rows: 45,
     state: { board: withWaiting, agents: agentsWaiting },
-    shows: ['1 need you', 'RUNNING', 'Should totals'],
+    shows: ['1 need you', 'RUNNING', 'Should totals', 'open ⤢'],
   },
   {
     title: 'board · shop-api expanded (70 cols)',
@@ -184,7 +184,7 @@ const SCENES: (Scene & { shows: string[] })[] = [
       view: shop.name,
       sent: { [shop.name]: [{ text: 'hello', at: Date.now() - 3000, status: 'delivered', note: 'live' }] },
     },
-    shows: ['← board', 'sent · live'],
+    shows: ['← board', 'you sent “hello” · delivered', 'Open in main chat (o)', 'one-line message to shop-api', 'b = board'],
   },
   {
     title: 'agent view · shop-api, send failed (70 cols)',
