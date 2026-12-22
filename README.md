@@ -132,13 +132,15 @@ A panel beside the chat that shows what every project is doing. It comes with th
 - In any other session, including an agent session, it only offers `/unigent` and `/agent <project>` (one project's running agent), and reads nothing until you use one.
 - Without a home folder it says `unigent home not set up: run /unigent:setup`.
 
-The header is a block-letter `unigent` title with the plugin version that is running. Below it, one line per project: a mark, the name, what it is doing or what comes next, and its age.
+The header is a block-letter `UNIGENT` title in rainbow colours (one line of plain letters in a narrow panel), with the running plugin version, how many projects wait for you (▲) and the time. Six tabs sit at the bottom and always stay in view: **Projects**, **Agents**, **Registry**, **Ledger** (the newest 50 rows), **Queue** and **Questions**. Each is a list with aligned columns; long text is cut with `…`, and a long list moves with the selection (`12-28 of 50` says where you are).
 
-- **▲ items** at the top are waiting for you (a question or a failure). Long questions open with `more ▸`. Press an option letter or type an answer, then Enter; it goes through `unigent reply`.
-- **●** rows are running; **✓** rows are results from the last 24 hours, bold until you have opened them.
-- **N idle ▸** folds everything else, most recent first, with today's task count and `cleanup` at the bottom.
+In Projects, what needs you comes first:
 
-Click a row to expand it (one at a time): the summary, `Next:`, the branch, then `chat`, `peek` and, while running, `pause` (press twice).
+- **▲ waiting** and **✕ failed** rows have a question or a failure for you.
+- **● running** rows show what the agent is doing; **✓ done** rows are results from the last 24 hours, bold until you have opened them.
+- Everything else follows, most recent first. The line above the tabs shows today's task count, how much is queued, and `cleanup`.
+
+Press Enter on a row, or click it, to open its detail in place of the list; Esc goes back to the same row. A project's detail shows its question, summary, next step and branch, then `chat`, `peek` and, while running, `pause` (press twice). To answer a question, press an option letter or click the field and type, then Enter; it goes through `unigent reply`. Text that does not fit opens with `more ▸`.
 
 - **chat** takes you to that agent's own session, so you talk to it directly. What happens depends on how the orchestrator runs:
   - **In a terminal:** the board asks first; `Open` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
@@ -150,9 +152,17 @@ Hotkeys (with the panel focused):
 
 | Key | Does |
 | --- | --- |
-| `o` | chat: the expanded row's agent, or the one you are peeking at |
-| `p` | peek at the expanded row's agent |
-| `b` | back to the board (press Esc first if you are typing) |
+| `↑` `↓` or `k` `j` | move the selection (also `PgUp`, `PgDn`, `Home`, `End` and the wheel) |
+| `Enter` | open the selected row |
+| `Esc` | back: from a detail to the list, from peek to where you opened it |
+| `p` `a` `g` `l` `u` `q` | Projects, Agents, Registry, Ledger, Queue, Questions (the underlined letter) |
+| `o` | in a detail or peek: chat with that agent |
+| `v` | in a detail: peek at that agent |
+| `s` | in a detail: pause a running project (press twice) |
+| `c` | in a detail that needs a signed approval: copy the command |
+| `b` | back, the same as `Esc` |
+
+While you type in an answer field, letters and Enter belong to the field; `Esc` still goes back and keeps your text.
 
 The time at the top right refreshes the board when pressed; it also refreshes every few seconds.
 
