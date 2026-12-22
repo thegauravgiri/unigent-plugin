@@ -4,6 +4,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { cells, printFrame, render } from './draw'
+import { optionsOf } from '../model'
 import { FIX, FULL } from './fixtures'
 
 declare const console: { log: (s: string) => void }
@@ -261,6 +262,34 @@ test('a question with four options and an approval fits a short pane, tabs inclu
       expect(lastRow(lines)).toContain('Qu')
       for (const key of ['optb-docs-site-A', 'optb-docs-site-D', 'ans-docs-site', 'approve-docs-site', 'chat-docs-site'])
         expect(await ui.find({ key })).toBeDefined()
+    }
+  await ui.unmount()
+})
+
+test('the last option ends with its line, not with the text below it', async ($, on) => {
+  const question = 'How: (A) count them as broken (B) list them separately\n\nThe report is read by the release checklist'
+  expect(optionsOf(question)).toEqual([
+    { letter: 'A', label: 'count them as broken' },
+    { letter: 'B', label: 'list them separately' },
+  ])
+  expect(optionsOf(`(A) yes, all (B) ${'no '.repeat(120)}`)[1]!.label.endsWith('…')).toBe(true)
+})
+
+test('a banner over a question keeps the tabs in a short pane', async ($, on) => {
+  const question = 'Signed approval needed: (A) keep them all, (B) move them out, (C) drop them, (D) ask later?'
+  const board = {
+    ...FULL.board,
+    projects: FULL.board.projects.map((p: any) => (p.name === 'docs-site' ? { ...p, question } : p)),
+  }
+  const draft = { '#open': FULL.agents[1]!.name }
+  const ui = await mount($, on, { ...FULL, board, draft, tab: 'projects', nav: open('projects', 'docs-site') }, 44, 30)
+  for (const cols of [42, 56, 70, 100])
+    for (const rows of [14, 16, 18, 24, 40]) {
+      await ui.redraw(props(cols, rows) as any)
+      const lines = render(await ui.drawn(), cols)
+      expect(lines.length).toBeLessThanOrEqual(rows)
+      expect(lastRow(lines)).toContain('Qu')
+      expect(await ui.find({ key: 'open-now' })).toBeDefined()
     }
   await ui.unmount()
 })

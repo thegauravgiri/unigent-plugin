@@ -78,7 +78,8 @@ export function taskStart(taskId: string): number {
 
 /** Options a question offers as (A) (B) …, each with a short label taken from the text. */
 export function optionsOf(q: string): { letter: string; label: string }[] {
-  const text = flat(q)
+  // a label ends with its line: what follows the last option is not part of it
+  const text = q.split('\n').map(flat).filter(Boolean).join('\n')
   const out: { letter: string; label: string }[] = []
   const re = /\(([A-E])\)/g
   let m: RegExpExecArray | null
@@ -89,12 +90,12 @@ export function optionsOf(q: string): { letter: string; label: string }[] {
     const after = text.slice(m.index + m[0].length)
     const before = text.slice(prevEnd, m.index)
     // "(A) count all rows" → label after; "count all rows (A) or …" → label before
-    const afterLabel = /^\s*[:\-–]?\s*([^()?.;]{3,200})/.exec(after)?.[1] ?? ''
-    const beforeLabel = (before.split(/[?.;:]|\bor\b|,/).pop() ?? '').trim()
+    const afterLabel = /^\s*[:\-–]?\s*([^()?.;\n]{3,})/.exec(after)?.[1] ?? ''
+    const beforeLabel = (before.split(/[?.;:\n]|\bor\b|,/).pop() ?? '').trim()
     const useBefore = /^\s*(or\b|[?.,;]|$)/.test(after) && beforeLabel.length >= 3
     let label = (useBefore ? beforeLabel : afterLabel || beforeLabel).trim()
     label = label.replace(/^(should|do|does|is|are)\s+/i, '').replace(/\s+(or|and)$/i, '')
-    out.push({ letter, label })
+    out.push({ letter, label: clip(label, 200) })
     prevEnd = m.index + m[0].length
   }
   return out.length >= 2 ? out : []
@@ -492,21 +493,21 @@ export function columnsOf(tab: string, W: number, longest = 0): Col[] {
     case 'agents':
       cols = pick(
         [project(0), state, lv, ageCol],
-        [project(grow(18, 24)), state, lv, col('doing', 'DOING'), ageCol],
+        [project(grow(18, 20)), state, lv, col('doing', 'DOING'), ageCol],
         [project(grow(22, 38)), state, lv, col('doing', 'DOING'), ageCol],
       )
       break
     case 'registry':
       cols = pick(
         [project(0), status, lv],
-        [project(grow(18, 24)), status, lv, col('last', 'LAST TASK')],
+        [project(grow(18, 20)), status, lv, col('last', 'LAST TASK')],
         [project(grow(22, 38)), status, lv, col('last', 'LAST TASK')],
       )
       break
     case 'ledger':
       cols = pick(
         [when, project(0), col('event', 'EVENT', 13)],
-        [when, project(grow(16, 20)), col('event', 'EVENT', 13), col('outcome', 'OUTCOME')],
+        [when, project(grow(16, 18)), col('event', 'EVENT', 13), col('outcome', 'OUTCOME')],
         [when, project(grow(22, 28)), lv, col('event', 'EVENT', 14), col('outcome', 'OUTCOME')],
       )
       break
@@ -521,14 +522,14 @@ export function columnsOf(tab: string, W: number, longest = 0): Col[] {
       // narrow: the question needs the room more than its age does
       cols = pick(
         [project(grow(9, 14)), col('question', 'QUESTION')],
-        [project(grow(18, 24)), col('question', 'QUESTION'), ageCol],
+        [project(grow(18, 20)), col('question', 'QUESTION'), ageCol],
         [project(grow(22, 38)), col('question', 'QUESTION'), ageCol],
       )
       break
     default:
       cols = pick(
         [col('name', 'PROJECT'), state, ageCol],
-        [col('name', 'PROJECT', grow(18, 24)), state, col('note', 'NOTE'), ageCol],
+        [col('name', 'PROJECT', grow(18, 20)), state, col('note', 'NOTE'), ageCol],
         [col('name', 'PROJECT', grow(22, 38)), state, lv, col('note', 'NOTE'), ageCol],
       )
   }

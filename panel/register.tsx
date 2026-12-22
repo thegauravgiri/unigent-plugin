@@ -575,6 +575,7 @@ async function attachAgent($: any, a: LiveAgent) {
 
 /** Hand the window to the agent (after the owner confirmed in the banner). */
 async function openHere($: any, a: LiveAgent) {
+  ring = '' // the button that had it goes with the banner
   await update($, draft, d => ({ ...d, '#open': '' }))
   try {
     const r = await $.process.run(['claude', 'attach', a.id], { cwd: home || undefined, terminal: true })
@@ -609,7 +610,8 @@ async function openAgent($: any, a: LiveAgent) {
   void refreshStreams($)
 }
 
-async function backToBoard($: any) {
+export async function backToBoard($: any) {
+  ring = ''
   await update($, view, () => '')
   await $.ui.open({ id: PANE, title: 'unigent', focus: true })
 }
@@ -719,6 +721,12 @@ async function pauseProject($: any, project: string) {
 const OPEN_HINT = 'Back to unigent: ← then Esc. Don\'t pick “unigent” in that list.'
 const switchHint = (project: string) => `Press ← in the chat, pick ${project} (name copied). ← again and pick unigent to return.`
 
+/** Close a banner; its button had the focus ring, and Enter must not keep pointing at it. */
+export async function dismiss($: any, banner: '#open' | '#switch') {
+  ring = ''
+  await update($, draft, d => ({ ...d, [banner]: '' }))
+}
+
 /** Before the agent takes the window: how to come back, and the button that opens it. */
 function openBanner($: any, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
   const name = drafts['#open'] ?? ''
@@ -738,7 +746,7 @@ function openBanner($: any, e: any, drafts: Record<string, string>, live: LiveAg
           }}>
           Open
         </Button>
-        <Button key="open-cancel" plain onPress={() => update($, draft, d => ({ ...d, '#open': '' }))}>
+        <Button key="open-cancel" plain onPress={() => dismiss($, '#open')}>
           <Text dimColor>cancel</Text>
         </Button>
       </Box>
@@ -759,7 +767,7 @@ function switchBanner($: any, e: any, drafts: Record<string, string>, live: Live
       <Text dimColor wrap="wrap">
         {switchHint(a.project)}
       </Text>
-      <Button key="switch-ok" plain onPress={() => update($, draft, d => ({ ...d, '#switch': '' }))}>
+      <Button key="switch-ok" plain onPress={() => dismiss($, '#switch')}>
         <Text dimColor>got it</Text>
       </Button>
     </Box>
@@ -1009,6 +1017,9 @@ async function renderBoard($: any, e: any) {
       const space = bodyRows - takenRows() - (airy ? 4 : 3)
       const actions = actionRows.length ? actionRows.length + (airy ? 1 : 0) : 0
       const text = layoutDetail(d.parts, cols, space, { ask: askRows, actions }, expandedMore)
+      if (text.rows > space && step === 3 && banner > 0)
+        // a banner waits for its own answer: the detail's body comes back when it closes
+        return { d, ag: d.agent, moreKey, expandedMore, asking, actionRows: [], ask, optionLines, askRows, space, airy, lines: [], more: false, gap: false, rows: 0 }
       if (text.rows <= space || step === 3)
         return { d, ag: d.agent, moreKey, expandedMore, asking, actionRows, ask, optionLines, askRows, space, airy, ...text }
     }

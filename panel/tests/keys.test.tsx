@@ -3,7 +3,7 @@
 // state store with the mounted panel. How the live terminal routes keys is not covered here.
 import { expect, test } from 'claude-code/testing'
 
-import { register } from '../register'
+import { backToBoard, dismiss, register } from '../register'
 import { cells, render } from './draw'
 import { FULL } from './fixtures'
 
@@ -79,6 +79,7 @@ async function panel($: any, on: any, state: Record<string, unknown>, cols = 70,
   const text = async () => (await lines()).join('\n')
   return {
     ui,
+    own,
     seed,
     lines,
     text,
@@ -231,6 +232,27 @@ test('keys: in a question Enter goes to the answer field, and b goes back', asyn
   await p.key('return')
   expect(await p.key('b')).toBe(true)
   expect(await p.selected()).toContain('docs-site')
+  await p.ui.unmount()
+})
+
+// the kit's presses run in the plugin's own copy of the module, so the two closers are called directly, on
+// the copy whose hooks this file drives
+test('closing a banner or the peek view leaves no old button for Enter to press', async ($, on) => {
+  const p = await panel($, on, seeded)
+  for (const [button, close] of [
+    ['open-cancel', () => dismiss(p.own, '#open')],
+    ['switch-ok', () => dismiss(p.own, '#switch')],
+    ['back', () => backToBoard(p.own)],
+  ] as const) {
+    await p.focus(button)
+    expect(await p.key('return')).toBe(false)
+    await close()
+    expect(await p.key('return')).toBe(true)
+    // and in the question it opened, Enter reaches the field
+    expect(await p.key('return')).toBe(true)
+    expect(p.focused.at(-1)).toBe('ans-docs-site')
+    await p.key('escape')
+  }
   await p.ui.unmount()
 })
 
