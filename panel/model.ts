@@ -27,6 +27,28 @@ export function sectionOf(text: string, label: string): string {
   return out.join('\n').trim()
 }
 
+export type Run = { model?: string; effort?: string }
+
+/** The model and effort of the newest reply in a transcript's lines; only what is written there. */
+export function runOf(jsonl: string): Run | undefined {
+  const lines = jsonl.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i]!.includes('"assistant"')) continue
+    try {
+      const o = JSON.parse(lines[i]!)
+      const model = o?.type === 'assistant' ? o.message?.model : undefined
+      // "<synthetic>" is Claude Code's own notice, not a reply from a model
+      if (typeof model !== 'string' || !model || model.startsWith('<')) continue
+      return { model, effort: typeof o.effort === 'string' && o.effort ? o.effort : undefined }
+    } catch {}
+  }
+  return undefined
+}
+
+const modelName = (r: Run) => r.model?.replace(/^claude-/, '') ?? ''
+/** "sonnet-5-6/medium", with "-" for what is not known */
+export const runWords = (r: Run) => `${modelName(r) || '-'}/${r.effort || '-'}`
+
 /** Collapse spaces but keep line breaks (for Markdown). */
 export function tidy(s: string): string {
   return s
@@ -887,6 +909,8 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
     parts.filter(p => (p.t === 'field' ? p.value !== '' && p.value !== '-' : p.t !== 'prose' || p.text !== ''))
   const reach = (ag: LiveAgent | undefined): Detail['actions'] => (ag ? ['chat', 'peek'] : [])
 
+  const runFields = (r: Run): Part[] => [field('MODEL', `${modelName(r) || 'unknown'} · effort ${r.effort || 'unknown'}`)]
+
   // a task's details: what it was asked, where it stands and who is on it
   if (item.task) {
     const g = item.task
@@ -907,11 +931,11 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
     const who = [
       ...g.sessions.map(a => {
         const at = agentState(a)
-        return `${at.mark} ${a.role} ${a.id} · ${at.word}`
+        return `${at.mark} ${a.role} ${a.id} · ${runWords(a)} · ${at.word}`
       }),
       ...g.helpers.map(({ h }) => {
         const at = helperState(h)
-        return `${at.mark} ${h.role} · ${at.word}${h.what ? ` · ${flat(h.what)}` : ''}`
+        return `${at.mark} ${h.role} · ${runWords(h)} · ${at.word}${h.what ? ` · ${flat(h.what)}` : ''}`
       }),
     ]
     return {
@@ -946,6 +970,7 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       actions: ['chat', 'peek'],
       parts: present([
         prosePart('TASK GIVEN', prose(h.what), 3),
+        ...runFields(h),
         field('STARTED', stamp(h.startedAt)),
         field('LAST WRITE', stamp(h.lastAt)),
         field('STARTED BY', labelOf(a, data.agents)),
@@ -970,6 +995,7 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
         prosePart(working ? 'DOING NOW' : 'LAST SAID', working ? activityWords(a.last) : prose(a.last), 3),
         prosePart('RESULT', paragraphs(a.resultSummary), 1),
         prosePart('NEXT STEP', paragraphs(a.resultNext), 2),
+        ...runFields(a),
         field('TASK', a.taskId),
         field('STARTED', stamp(a.startedAt)),
         ...(own
@@ -1044,6 +1070,8 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       prosePart('NOW', running ? activityWords(ag?.state === 'working' ? ag.last : '') || 'working' : '', 2),
       prosePart('SUMMARY', question && p.summary === question ? '' : paragraphs(p.summary) || (asking || running ? '' : 'no result yet'), 1),
       prosePart('NEXT STEP', paragraphs(p.nextStep), 2),
+      // opened from a session's row: that is the session's page too
+      ...(item.agent ? runFields(item.agent) : []),
       field('BRANCH', p.branch),
       field('TURN', running && budget ? `${age(turnAt)} of ${budget}m` : ''),
       ...registryFields(p),

@@ -2,7 +2,7 @@
 // is invented; unigent and the files it reads are stubbed here.
 import { expect, test } from 'claude-code/testing'
 
-import { detailOf, itemsOf, sectionOf } from '../model'
+import { detailOf, itemsOf, runOf, sectionOf } from '../model'
 import type { Data } from '../model'
 import { cells, printFrame, render } from './draw'
 import { FULL } from './fixtures'
@@ -49,6 +49,14 @@ test('a section of a brief runs to the next label', () => {
   expect(sectionOf('', 'Goal')).toBe('')
 })
 
+test('model and effort come from the newest real reply in a transcript', () => {
+  const reply = (model: string, effort?: string) => JSON.stringify({ type: 'assistant', effort, message: { model } })
+  const log = [reply('claude-opus-5-5', 'high'), reply('claude-sonnet-5-6', 'medium'), reply('<synthetic>'), '{"type":"user"}', '{"type":"assis'].join('\n')
+  expect(runOf(log)).toEqual({ model: 'claude-sonnet-5-6', effort: 'medium' })
+  expect(runOf(reply('claude-haiku-5-5'))).toEqual({ model: 'claude-haiku-5-5', effort: undefined })
+  expect(runOf('{"type":"user"}')).toBeUndefined()
+})
+
 test('the task detail has the brief, the result, the question and every session', () => {
   const data: Data = {
     board: FULL.board as any,
@@ -80,8 +88,14 @@ test('the task detail has the brief, the result, the question and every session'
   expect(of('RESULT').text).toContain('Status: needs input')
   expect(of('RESULT').text).toContain('Added an index')
   expect(of('QUESTION').text).toContain('keep the old index?')
-  expect(of('AGENTS').text).toContain('lead aaaa1111')
-  expect(of('AGENTS').text).toContain('builder · done · Add the sample index')
+  // nothing was read for these two: no guess from the level
+  expect(of('AGENTS').text).toContain('lead aaaa1111 · -/- · ')
+  expect(of('AGENTS').text).toContain('builder · -/- · done · Add the sample index')
+  const known = { ...lead, model: 'claude-sonnet-5-6', effort: 'medium', helpers: [{ ...lead.helpers[0]!, model: 'claude-opus-5-5' }] }
+  const run = detailOf('projects', itemsOf('projects', { ...data, agents: [known as any] }, {}, ['proj:shop-api']).find(x => x.id === ID)!, data)
+  const who = (run.parts.find(p => 'label' in p && p.label === 'AGENTS') as any).text
+  expect(who).toContain('lead aaaa1111 · sonnet-5-6/medium')
+  expect(who).toContain('builder · opus-5-5/- · done')
   // with no files at all the sessions still show, and there is no empty heading
   const bare = detailOf('projects', item, { ...data, docs: {} }).parts.map(p => ('label' in p ? p.label : ''))
   expect(bare).toContain('AGENTS')

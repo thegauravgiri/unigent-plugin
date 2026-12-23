@@ -36,11 +36,12 @@ import {
   wordClip,
   layoutDetail,
   prose,
+  runOf,
   sectionOf,
   tidy,
   wrapLines,
 } from './model'
-import type { Col, Data, Item, Kind, TabId } from './model'
+import type { Col, Data, Item, Kind, Run, TabId } from './model'
 import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Nav, Proj, Row, Sent, TaskDoc } from './types'
 
 // The live board: a pane over unigent's registry, task results and running sessions. It reads the
@@ -119,6 +120,8 @@ const TITLE_IDLE_STEPS = (5 * 60000) / TITLE_STEP_MS
 const transcriptPath = new Map<string, string>()
 /** when each transcript was last written, epoch ms */
 const writtenAt = new Map<string, number>()
+/** what each transcript's latest reply ran on */
+const ran = new Map<string, Run>()
 const QUIET_MS = 120000
 const goalCache = new Map<string, string>()
 const prevState = new Map<string, string>()
@@ -545,6 +548,9 @@ async function tailRows($: EngineInterface, sessionId: string, max: number, want
     const offset = Math.max(0, size - want)
     const txt: string = await $.fs.read(p, { offset, length: size - offset })
     const body = offset > 0 ? txt.slice(txt.indexOf('\n') + 1) : txt
+    // a tail with no reply in it keeps what an earlier read found
+    const run = runOf(body)
+    if (run) ran.set(sessionId, run)
     return parseRows(body, max)
   } catch {
     return []
@@ -632,6 +638,12 @@ async function helpersOf($: EngineInterface, sessionId: string, leadWorking: boo
           if (startedAt) helperStart.set(log, startedAt)
         }
       } catch {}
+      try {
+        const { size } = await $.fs.stat(log)
+        const from = Math.max(0, size - 120000)
+        const run = runOf(String(await $.fs.read(log, { offset: from, length: size - from })))
+        if (run) ran.set(log, run)
+      } catch {}
       const quiet = Date.now() - lastAt
       const working = quiet < QUIET_MS || (leadWorking && quiet < HELPER_QUIET_MS)
       out.push({
@@ -641,6 +653,7 @@ async function helpersOf($: EngineInterface, sessionId: string, leadWorking: boo
         state: meta.finished === true ? 'done' : working ? 'working' : 'idle',
         startedAt: startedAt || lastAt,
         lastAt,
+        ...ran.get(log),
       })
     } catch {}
   }
@@ -716,6 +729,7 @@ async function listAgents($: EngineInterface, projects: Proj[]): Promise<LiveAge
       helpers,
       taskId,
       level,
+      ...ran.get(String(e.sessionId)),
       state,
       startedAt: Number(e.startedAt) || 0,
       goal,

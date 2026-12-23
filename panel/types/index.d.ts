@@ -48,6 +48,9 @@ export type Helper = {
   startedAt: number
   /** when its transcript was last written, epoch ms */
   lastAt: number
+  /** what its latest reply ran on, from its transcript; absent when not written there */
+  model?: string
+  effort?: string
   /** the task it was started for and that task's goal, when its session has since moved to another */
   taskId?: string
   goal?: string
@@ -67,6 +70,9 @@ export type LiveAgent = {
   helpers: Helper[]
   taskId: string
   level: string
+  /** what its latest reply ran on, from its transcript; absent when not written there */
+  model?: string
+  effort?: string
   /** working | blocked | ... */
   state: string
   startedAt: number
