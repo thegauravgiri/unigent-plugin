@@ -1,8 +1,8 @@
-// A task's detail view, the wrapping of long names, and the message for a stale session's close. All data
+// A task's detail view, one-line rows for long names, and the message for a stale session's close. All data
 // is invented; unigent and the files it reads are stubbed here.
 import { expect, test } from 'claude-code/testing'
 
-import { detailOf, itemsOf, sectionOf, windowOf, wrapRow } from '../model'
+import { detailOf, itemsOf, sectionOf } from '../model'
 import type { Data } from '../model'
 import { cells, printFrame, render } from './draw'
 import { FULL } from './fixtures'
@@ -89,35 +89,6 @@ test('the task detail has the brief, the result, the question and every session'
   expect(bare).not.toContain('QUESTION')
 })
 
-test('a long name keeps every word, on indented lines', () => {
-  const data: Data = {
-    board: FULL.board as any,
-    agents: [{ ...lead, goal: 'Let the owner sort the rows of every view by the column they pick and keep that choice' } as any],
-    lists: FULL.lists,
-  }
-  const item = itemsOf('projects', data, {}, ['proj:shop-api']).find(x => x.id === ID)!
-  const title = 'Let the owner sort the rows of every view by the column they pick and keep that choice'
-  for (const W of [44, 68, 90]) {
-    const w = wrapRow(item, W, 24, true)
-    const said = [w.first.replace(/^[▾▸] /, ''), ...w.rest.map(l => l.text).filter(Boolean)].join(' ')
-    expect(said).toBe(title)
-    for (const l of w.rest) expect(cells(l.guide + l.text)).toBeLessThanOrEqual(W)
-    expect(w.marker).toBeGreaterThanOrEqual(0)
-    expect(wrapRow(item, W, 24, false).marker).toBe(-1)
-  }
-  // a name that fits stays on its one line
-  expect(wrapRow(item, 200, 120, false).rest).toEqual([])
-})
-
-test('the list window keeps the selected row, however many lines rows take', () => {
-  expect(windowOf([1, 1, 1], 0, 0, 10)).toEqual([0, 3])
-  expect(windowOf([1, 3, 3, 1], 3, 0, 5)).toEqual([2, 4])
-  expect(windowOf([1, 3, 3, 1], 0, 2, 5)).toEqual([0, 2])
-  // a row taller than the whole list still shows
-  expect(windowOf([1, 8], 1, 0, 3)).toEqual([1, 2])
-  expect(windowOf([], -1, 0, 3)).toEqual([0, 0])
-})
-
 async function open($: any, on: any, cols: number, closeOut: string) {
   const toasts: string[] = []
   const state: Record<string, unknown> = {
@@ -165,9 +136,13 @@ async function open($: any, on: any, cols: number, closeOut: string) {
 
 test('the details marker opens the task and back returns to the same row', async ($, on) => {
   const p = await open($, on, 70, '')
-  // a press on the task row folds it and selects it: its marker shows
+  // a press on the task row folds it and selects it: the footer offers its details
   await p.ui.press({ key: `row-${ID}` })
-  expect(await p.text('selected task row (70 cols)')).toContain('d: [details]')
+  const list = await p.text('selected task row (70 cols)')
+  expect(list).toContain('d: [details]')
+  // a long name is cut on its own line, never carried to a second one
+  expect(list).toMatch(/storefront-checkout-\S*… +failed/)
+  expect(list).not.toMatch(/^ +ce-rewrite/m)
   await p.ui.press({ key: `details-${ID}` })
   const detail = await p.text('task detail (70 cols)')
   for (const want of ['TASK ID', 'STARTED', 'GOAL', 'DONE WHEN', 'less than 50 ms', 'QUESTION', 'keep the old index?', 'AGENTS', 'lead aaaa1111', 'builder'])

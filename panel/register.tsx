@@ -37,8 +37,6 @@ import {
   layoutDetail,
   prose,
   sectionOf,
-  windowOf,
-  wrapRow,
   tidy,
   wrapLines,
 } from './model'
@@ -1691,16 +1689,13 @@ async function renderBoard($: EngineInterface, e: any) {
   const columns = columnsOf(curTab, W, longest, items.some(x => x.depth))
   const header = bodyRows >= 5
   const rows = Math.max(1, bodyRows - taken - (header ? 1 : 0) - 2)
-  // the tree's long names go on to further lines; the other views keep one line a row
-  const nameW = columns.find(c => c.key === 'name')?.width
-  const wraps = items.map((x, i) => (nameW === undefined ? undefined : wrapRow(x, W, nameW, i === chosen)))
-  const heights = wraps.map(w => 1 + (w?.rest.length ?? 0))
+  pageRows = rows
   // the window moves only when the selection would leave it
-  const [top, end] = windowOf(heights, chosen, tops.get(curTab) ?? 0, rows)
+  let top = Math.min(tops.get(curTab) ?? 0, Math.max(0, chosen))
+  top = Math.max(top, chosen - rows + 1)
+  top = Math.max(0, Math.min(top, items.length - rows))
   tops.set(curTab, top)
-  const shown = items.slice(top, end)
-  pageRows = Math.max(1, shown.length)
-  const used = heights.slice(top, end).reduce((n, h) => n + h, 0)
+  const shown = items.slice(top, top + rows)
 
   const cellText = (text: string, c: Col, tail = '', words = false) => {
     if (tail) {
@@ -1718,10 +1713,8 @@ async function renderBoard($: EngineInterface, e: any) {
     const tint = (colour: string | undefined) =>
       selected ? (HIGHLIGHT.colours[colour ?? ''] ?? HIGHLIGHT.text) : colour
     const tree = treeOf(item, W)
-    const wrapped = wraps[index]
-    // a row on several lines is highlighted as one block
-    const main = (
-      <Box key={`r-${item.id}`} width={W} backgroundColor={wrapped?.rest.length ? undefined : bg}>
+    return (
+      <Box key={`r-${item.id}`} width={W} backgroundColor={bg}>
         <Button key={`row-${item.id}`} plain onPress={() => openRow($, curTab, item, index)}>
           <Text key="bar" color={tint('cyan')} backgroundColor={bg}>
             {selected ? '▌' : ' '}
@@ -1734,7 +1727,6 @@ async function renderBoard($: EngineInterface, e: any) {
             const cell = c.key === 'count' && W < 60 && item.narrowCount ? { text: item.narrowCount } : item.cells[c.key]
             const first = c.key === 'name' || c.key === 'project'
             const width = i ? c.width : c.width - (tree.length - 1)
-            const text = c.key === 'name' && wrapped ? wrapped.first : (cell?.text ?? '')
             return (
               <Text
                 key={c.key}
@@ -1743,37 +1735,11 @@ async function renderBoard($: EngineInterface, e: any) {
                 bold={first && (selected || !!item.bold)}
                 dimColor={dim}
               >
-                {(i ? '  ' : '') + cellText(text, { ...c, width }, cell?.tail, item.words)}
+                {(i ? '  ' : '') + cellText(cell?.text ?? '', { ...c, width }, cell?.tail, item.words)}
               </Text>
             )
           })}
         </Button>
-      </Box>
-    )
-    if (!wrapped?.rest.length) return main
-    return (
-      <Box key={`w-${item.id}`} flexDirection="column" width={W} backgroundColor={bg}>
-        {main}
-        {wrapped.rest.map((l, n) => (
-          <Box key={`more-${item.id}-${n}`} width={W}>
-            <Text key="bar" backgroundColor={bg} color={tint(undefined)}>
-              {' '}
-            </Text>
-            <Text key="guide" color={tint('gray')} backgroundColor={bg} dimColor={!selected}>
-              {l.guide.slice(1)}
-            </Text>
-            <Text key="text" backgroundColor={bg} color={tint(undefined)} bold={selected || !!item.bold} dimColor={dim}>
-              {l.text + (n === wrapped.marker && l.text ? '  ' : '')}
-            </Text>
-            {n === wrapped.marker && (
-              <Button key={`details-${item.id}`} plain hotkey="d" onPress={() => showDetail($, curTab, item, index)}>
-                <Text color={tint('cyan')} backgroundColor={bg}>
-                  [details]
-                </Text>
-              </Button>
-            )}
-          </Box>
-        ))}
       </Box>
     )
   }
@@ -1797,16 +1763,31 @@ async function renderBoard($: EngineInterface, e: any) {
     const lead = wide ? '── ' : ''
     const end = wide && position ? ' ──' : ''
     const at = items[chosen]
-    if (at?.task?.sessions.length) {
-      const label = wide ? 'close all agents of this task' : 'close task'
+    if (at?.task?.taskId || at?.task?.sessions.length) {
+      const details = !!at.task.taskId
+      const closable = at.task.sessions.length > 0
+      // "d: [details]" and the space after it
+      const marker = details ? 13 : 0
+      const full = 'close all agents of this task'
+      const fits = wide && lead.length + marker + full.length + 4 + tail.length + end.length <= W
+      const label = closable ? (fits ? full : 'close task') : ''
+      const used = lead.length + marker + (label ? label.length + 4 : 0) + tail.length + end.length
       return (
         <Box>
           <Text color="gray">{lead}</Text>
-          <Button key="close-task" plain hotkey="x" onPress={() => closeTask($, at, chosen)}>
-            <Text color="cyan">{label}</Text>
-          </Button>
-          <Text> </Text>
-          {dashes(W - lead.length - label.length - 4 - tail.length - end.length)}
+          {details && (
+            <Button key={`details-${at.id}`} plain hotkey="d" onPress={() => showDetail($, curTab, at, chosen)}>
+              <Text color="cyan">[details]</Text>
+            </Button>
+          )}
+          {details && <Text> </Text>}
+          {closable && (
+            <Button key="close-task" plain hotkey="x" onPress={() => closeTask($, at, chosen)}>
+              <Text color="cyan">{label}</Text>
+            </Button>
+          )}
+          {closable && <Text> </Text>}
+          {dashes(W - used)}
           <Text dimColor>{tail}</Text>
           <Text color="gray">{end}</Text>
         </Box>
@@ -1849,7 +1830,7 @@ async function renderBoard($: EngineInterface, e: any) {
       ) : (
         shown.map((item, i) => row(item, top + i))
       )}
-      {!inline && blanks('pad', rows - Math.max(1, used))}
+      {!inline && blanks('pad', rows - Math.max(1, shown.length))}
       {footer()}
     </Box>,
   )

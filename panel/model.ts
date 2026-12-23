@@ -667,60 +667,6 @@ export function indexOf(items: Item[], sel: Sel | undefined): number {
   return i >= 0 ? i : Math.min(sel.index, items.length - 1)
 }
 
-// ---- wrapped rows ---------------------------------------------------------------------
-
-/** What the marker takes on a row, as the terminal draws it: "d: [details]". */
-export const DETAILS_W = 12
-const NAME_LINES = 3
-
-/** A tree row too long for its name column: the words that fit stay in the column, the rest goes on
- * indented lines under it, so nothing is cut at a narrow width. */
-export type Wrapped = {
-  /** the name cell's text on the first line */
-  first: string
-  /** what hangs below: the tree's lines and the indent, then the text */
-  rest: { guide: string; text: string }[]
-  /** where the details marker goes: after the text of rest[marker]; -1 when the row has none */
-  marker: number
-}
-
-export function wrapRow(item: Item, W: number, nameW: number, selected: boolean): Wrapped {
-  const tree = treeOf(item, W)
-  const name = item.cells['name']?.text ?? ''
-  const lead = /^(▾ |▸ |  )?/.exec(name)![0]
-  const body = name.slice(lead.length).replace(/\s+/g, ' ').trim()
-  const width = nameW - (tree.length - 1) - lead.length
-  const fits = [...body].length <= width
-  const head = fits || width < 1 ? body : wrapLines(body, width)[0]!
-  // bar, tree, mark and the fold sign: the text continues under the name's first letter
-  const hang = (item.depth ? tree.replace('├─', '│ ').replace('└─', '  ') : tree) + ' '.repeat(2 + lead.length)
-  const guide = ` ${hang}`
-  const room = Math.max(8, W - [...guide].length)
-  let more = fits ? [] : wrapLines(body.slice(head.length).trim(), room)
-  if (more.length > NAME_LINES) more = [...more.slice(0, NAME_LINES - 1), cutCell(more.slice(NAME_LINES - 1).join(' '), room)]
-  const rest = more.map(text => ({ guide, text }))
-  let marker = -1
-  if (selected && item.task?.taskId) {
-    const last = rest.at(-1)
-    if (!last || [...last.text].length + 2 + DETAILS_W > room) rest.push({ guide, text: '' })
-    marker = rest.length - 1
-  }
-  return { first: fits ? name : lead + head, rest, marker }
-}
-
-/** The first and past-last row to draw, so that the selection shows inside `rows` lines. */
-export function windowOf(heights: number[], chosen: number, before: number, rows: number): [number, number] {
-  const sum = (from: number, to: number) => heights.slice(from, to).reduce((n, h) => n + h, 0)
-  const at = Math.max(0, chosen)
-  let top = Math.max(0, Math.min(before, at, heights.length - 1))
-  while (top < at && sum(top, at + 1) > rows) top++
-  // no empty lines at the end while rows above would fill them
-  while (top > 0 && sum(top - 1, heights.length) <= rows) top--
-  let end = top
-  while (end < heights.length && (end === top || sum(top, end + 1) <= rows)) end++
-  return [top, end]
-}
-
 // ---- columns -------------------------------------------------------------------------
 
 /** `width` 0 takes what is left. */

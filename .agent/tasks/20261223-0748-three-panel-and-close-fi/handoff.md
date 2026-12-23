@@ -2,8 +2,8 @@
 Goal: Close stale sessions without error, add a task detail view to the live panel, and stop long names being cut at the pane's width.
 Done:
 - `close.sh`: on a failed `claude stop`, `session_gone` (lib.sh) checks for a process; none: `already stopped (stale entry): <id>`, ledger `closed`, exit 0. The panel toasts that line.
-- Task detail: the existing task detail now holds ids, level, status, started, updated, waiting question, brief Goal and Done when, result status and summary, and every lead session and subagent; its close button is unchanged. Open with `d` or `[details]` on the selected task row; Esc, Backspace or `b` back.
-- Tree names too long for their column wrap onto indented lines (at most 3 more).
+- Task detail: the existing task detail now holds ids, level, status, started, updated, waiting question, brief Goal and Done when, result status and summary, and every lead session and subagent; its close button is unchanged. Open with `d` or the footer's `[details]` while a task row is selected; Esc, Backspace or `b` back.
+- Follow-up (owner): every tree row is one line, long names cut with `…` to keep columns aligned; wrapping is only in the detail view.
 - `PANE_COLUMNS` 100 -> 500, so only Claude Code's ceiling limits the opening width. README and docs/spec.md updated.
 - Fetched and merged origin/main (already up to date); checks run after it.
 Next: `/reload-plugins`, then drag the pane wider once (see below).
@@ -17,12 +17,11 @@ Decisions:
   - Measured with a throwaway plugin in a pseudo-terminal: dragging reached 90 columns at 200 and 105 at 235 (45%), while asking for 100. At 300 a request for 999 gave 135. So our request does not limit dragging.
   - The kept width is one value for all panes (`pluginPanes.dockColumns` in `~/.claude.json`). Yours was 82, which is 35% of a 235-column terminal. Why your drag stops there was not reproduced.
 - Side effect of that measurement: it overwrote your kept width. I set it back to 82 and removed the probe plugin's entries from `~/.claude.json`. 82 is inferred from the first probe's width before any drag; there was no backup to confirm it.
-- `[details]` shows on the selected task row only, to keep the other rows' columns and height. Enter on a task row still folds it.
+- `[details]` is in the footer next to `close task`, not on the row, so rows stay one line and aligned. Enter on a task row still folds it.
 - Anything that cannot be seen (`ps` unreadable, session not listed) counts as running, so the stop failure stays loud. On Git Bash `ps -A -o` is not available, so stale entries still fail there.
 Limits:
 - A stale entry stays in `claude agents` after "closing", so it is still listed as closeable; `close --finished` records it again each time. Removing it would need `claude rm`, which this command never does.
-- A row's note (result summary, question) is still cut with `…`; the detail shows the text whole. Ledger, Queue and Questions tabs are unchanged.
-- Continuation lines of a wrapped name are not clickable.
+- Names and notes are cut with `…`; the detail shows the text whole. Ledger, Queue and Questions tabs are unchanged.
 - The panel was checked by its tests and drawn frames, not watched in your live session.
 Open questions:
 - none
