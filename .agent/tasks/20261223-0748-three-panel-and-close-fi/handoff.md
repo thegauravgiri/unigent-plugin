@@ -7,7 +7,8 @@ Done:
 - `PANE_COLUMNS` 100 -> 500, so only Claude Code's ceiling limits the opening width. README and docs/spec.md updated.
 - Fetched and merged origin/main (already up to date); checks run after it.
 - Follow-up (owner): the task detail lists model/effort per agent and subagent, and an agent's own detail has a MODEL row. Read from the newest reply in each transcript (`model`, `effort` fields), so it is what ran, not what dispatch planned; `-`/`unknown` when not written there. The peek view does not show it.
-Next: `/reload-plugins`, then drag the pane wider once (see below).
+- Follow-up (owner): 0.3.5 prepared on dev. The CHANGELOG entry was written from the commit list and task results; `unigent release --dry-run` was not run (the guard reserves it for the owner and orchestrator). marketplace.json records no version. The validate warnings are its notes about the marketplace folder and the hooks module.
+Next: release, push main, `claude plugin update unigent@unigent`; then `/reload-plugins`, then drag the pane wider once (see below).
 Files touched: scripts/close.sh, scripts/lib.sh, panel/model.ts, panel/register.tsx, panel/types/index.d.ts, panel/tests/{details,home,render}.test.tsx, tests/e2e.sh, README.md, docs/spec.md
 How to verify: `claude plugin test .`; `bin/unigent typecheck`; `env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin:/opt/homebrew/bin bash tests/e2e.sh`. Negative tests: the two "negative: close:" checks (stop fails while a process runs, by pid or by session id).
 Deploy (live changes only): not a live change.

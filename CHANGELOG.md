@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.5 (2026-12-23)
+
+- **Live board: agents grouped by task.** A project opens into its tasks, each with a readable title, its state and how many agents are working; agents under a task are named by role (`lead`, `builder`, `verifier`, …) and their notes are words, never commands.
+- **Live board: task details.** With a task row selected, `d` or the footer's `[details]` shows its id, level, state, start and last update, the brief's Goal and Done when, the latest result, a waiting question and every session on it, subagents included. Each agent's model and effort are read from its latest reply (`-` or `unknown` when not written there). `Esc` or `Backspace` goes back.
+- **Live board: one line per row, and all the width allowed.** Long names are cut with `…` so the columns stay aligned. The panel now asks for as much width as Claude Code gives (45% of the terminal); a width you dragged it to is still kept and wins.
+- **Close task sessions.** `unigent close <project> [session] [--finished]`, and `x` or `f` in the live board, which asks y/n for every session. Only unigent's own task sessions, never one that is working, waiting for input or paused; the conversation, worktree and branch stay. A session still listed with no process left counts as already stopped instead of failing.
+- **Animated title colours** in the live board (`UNIGENT_TITLE_ANIMATE=0` keeps them still).
+- **Another plugin in the panel's place is named.** The panel says which plugin holds its pane or command, where it is and how to remove it. The pane is now `unigent-live`, so the old `unigent-board` local copy no longer draws over it.
+- **One shared working branch per project** (opt-in: `unigent reg set <project> Work dev`). Every task commits on it in one persistent worktree, dev mode runs that branch, and `unigent release <project>` fast-forwards the base branch from it locally; `--dry-run` looks first, nothing is pushed.
+- **Personal preferences** (`unigent prefs`, kept in `prefs.md` in your home): `push` and `pr` select or check the preferred git-host account per project, group or remote owner, and push nothing when they cannot.
+- **Auto-resume covers sleep and cut-off replies.** A new StopFailure hook catches API errors, a retry missed during sleep runs on wake, and an error that will not be retried marks the project `failed`.
+- **`status` no longer hangs, and the watchdog spares working subagents.** Merge checks and cleanup run detached and `status` says what it skipped; a session the watchdog does stop leaves an interim `result.md`.
+- **`unigent typecheck`** type-checks the live board (needs Node.js and a logged-in `claude`).
+
 ## 0.3.4 (2026-12-22)
 
 - **Live board: aligned lists, padding and a 100-column dock.** The panel is padded on every side. Docked beside the chat it asks for 100 columns (a wider terminal is what makes it wider; a width you dragged it to still wins). The board is now aligned lists with a selection: Enter opens a row, Esc goes back, and long text is cut with `…`. The tab row stays pinned at the bottom. Tabs are now **Projects**, **Ledger**, **Queue** and **Questions**; Agents and Registry are removed.

@@ -130,7 +130,7 @@ export const FULL = {
     queued: 3,
     today: 7,
     at: '10:30',
-    version: '0.3.4',
+    version: '0.3.5',
     projects: [
       proj('docs-site', {
         session: 'bbbb2222',

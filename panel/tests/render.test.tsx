@@ -22,7 +22,7 @@ const SHAPES: Record<string, string> = {
   nav: 'nav-1',
 }
 
-const EMPTY = { board: { projects: [], queued: 0, today: 0, at: '10:30', version: '0.3.4' }, agents: [], lists: { ledger: [], queue: [] } }
+const EMPTY = { board: { projects: [], queued: 0, today: 0, at: '10:30', version: '0.3.5' }, agents: [], lists: { ledger: [], queue: [] } }
 
 const props = (cols: number, bodyRows: number, placement = 'dock') => ({
   title: 'unigent',

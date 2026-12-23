@@ -1,9 +1,9 @@
 # Task result
 Status: done
-Summary: Stale sessions close cleanly, `d` or `[details]` opens a task detail view that now shows each agent's and subagent's model and effort, and tree rows are one aligned line. Claude Code caps the pane at 45% of the terminal; testing that overwrote your saved pane width, restored to 82 (inferred).
-Evidence: follow-up (light check): merged origin/main (already up to date); claude plugin test 109 pass, 0 fail; typecheck ok. Full e2e (503 passed) ran before these panel-only follow-ups.
-Files changed: scripts/close.sh, scripts/lib.sh, panel/model.ts, panel/register.tsx, panel/types/index.d.ts, panel/tests/details.test.tsx, panel/tests/home.test.tsx, panel/tests/render.test.tsx, tests/e2e.sh, README.md, docs/spec.md
+Summary: dev is prepared as 0.3.5 (version bumped, CHANGELOG entry added); it is not released or pushed, and main is untouched.
+Evidence: merged origin/main (already up to date); claude plugin validate passed with warnings; claude plugin test 109 pass, 0 fail; typecheck ok.
+Files changed: .claude-plugin/plugin.json, CHANGELOG.md, panel/tests/fixtures.ts, panel/tests/render.test.tsx (release commit; earlier commits hold the panel and close changes)
 Branch: dev
 Open questions: none
-Next step: Run `/reload-plugins`, then drag the pane wider (it can reach 45% of the terminal).
+Next step: The orchestrator runs `unigent release unigent-plugin`, then main is pushed and unigent updated.
 Lesson candidate: Claude Code keeps one dock width for all plugin panes in ~/.claude.json, so driving a real session to test pane sizes overwrites the owner's setting.
