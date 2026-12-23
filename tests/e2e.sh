@@ -32,7 +32,8 @@ case "$*" in
   *"agents --json"*) cat "$HOME/stub/agents.json" 2>/dev/null || echo '[]' ;;
   *--version*) echo "2.1.346 (Claude Code)" ;;
   *--bg*) printf '%s\n' "$@" > "$HOME/stub/bg-args"; echo "backgrounded · deadbeef · stub"; ;;
-  "stop "*) echo "$2" >> "$HOME/stub/stop.log"; echo "stopped $2" ;;
+  "stop "*) if [ -f "$HOME/stub/stop.fail" ]; then echo "couldn't confirm $2 was stopped — the background service may be restarting" >&2; exit 1; fi
+     echo "$2" >> "$HOME/stub/stop.log"; echo "stopped $2" ;;
   "rm "*) echo "$2" >> "$HOME/stub/rm.log"; echo "removed $2" ;;
   *) echo "stub: $*" ;;
 esac
@@ -1199,6 +1200,20 @@ check "close: uncommitted worktree survives, session stops" "$U close closer ddd
 T6=20260103-0006-noresult; task $T6 ""; fresh; agents "$(sess dddd0007 done idle closer-$T6-L1 $C 27)"
 check "close: idle without a result: --finished keeps it, by name it closes" "$U close closer --finished | grep -q 'closed 0 finished' && ! $U close closer dddd0007 --finished && ! grep -q . ~/stub/stop.log && $U close closer dddd0007 | grep -q '^closed:'"
 check "close: unknown session and project are refused" "! $U close closer ffff9999 && ! $U close nosuch --finished"
+# claude stop fails: a listed session with no process left is closed all the same, a running one is not
+T7=20260103-0007-stale; task $T7 done; T8=20260103-0008-alive; task $T8 done; : > ~/stub/stop.fail; rm -f ~/stub/agents-all.json
+fresh; agents "$(sess eeee0001 blocked "" closer-$T7-L1 $C)"
+check "close: a stale entry counts as already stopped and is recorded" "$U close closer eeee0001 > /tmp/cl && grep -qx 'already stopped (stale entry): eeee0001' /tmp/cl && grep -q '| $T7 | closer | L1 | - | closed | eeee0001 |' ~/uhome/ledger.md"
+sleep 60 & LIVE=$!
+fresh; agents "$(sess eeee0002 blocked idle closer-$T8-L1 $C $LIVE)"
+check "negative: close: a failed stop of a running session still fails" "! $U close closer eeee0002 > /tmp/cl 2>&1 && grep -q 'claude stop eeee0002 failed' /tmp/cl && ! grep -q '| closed | eeee0002 |' ~/uhome/ledger.md"
+kill $LIVE 2>/dev/null
+# no pid in the listing, but a process still carries the session id
+bash -c 'sleep 60; :' holder eeee0003-0000 & LIVE=$!
+fresh; agents "$(sess eeee0003 blocked "" closer-$T8-L1 $C)"
+check "negative: close: a process holding the session id counts as running" "! $U close closer eeee0003 && ! grep -q '| closed | eeee0003 |' ~/uhome/ledger.md"
+pkill -P $LIVE 2>/dev/null; kill $LIVE 2>/dev/null
+rm -f ~/stub/stop.fail
 rm -f ~/stub/agents.json
 
 # ---- personal preferences: <home>/prefs.md and the git-host account push and pr use. Placeholder accounts only ----

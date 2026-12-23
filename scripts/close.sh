@@ -79,7 +79,13 @@ judge() {
 close_one() { # close_one <id> <level>; uses TID from judge
   local kids
   kids=$(session_children "$1")
-  claude stop "$1" >/dev/null 2>&1 || die "claude stop $1 failed"
+  if ! claude stop "$1" >/dev/null 2>&1; then
+    # a listed session with no process left cannot be stopped, and does not need to be
+    session_gone "$1" || die "claude stop $1 failed"
+    ledger "$TID" "$PROJECT" "$2" "-" closed "$1"
+    echo "already stopped (stale entry): $1"
+    return 0
+  fi
   ledger "$TID" "$PROJECT" "$2" "-" closed "$1"
   echo "closed: $PROJECT session $1 (task $TID). Conversation kept; its worktree and branch are untouched."
   [ -z "$kids" ] || echo "note: that also stopped its long-running processes: $kids"

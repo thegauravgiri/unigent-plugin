@@ -91,6 +91,17 @@ export type LiveAgent = {
   turnAt?: number
 }
 
+/** What a task's folder says about it: its brief and its newest result.md. */
+export type TaskDoc = {
+  goal: string
+  doneWhen: string
+  resultStatus: string
+  resultSummary: string
+  question: string
+  /** when that result.md was written, epoch ms; 0 when there is none */
+  resultAt: number
+}
+
 /** unigent's verdict on closing one task session. */
 export type Closable = { ok: boolean; done: boolean; why: string }
 
@@ -130,6 +141,8 @@ declare module 'claude-code' {
       nav: Shaped<Nav>
       /** what may be closed, by project and session id */
       closable: Shaped<Record<string, Record<string, Closable>>>
+      /** briefs and results of the tasks whose details were opened, by `<project>/<task id>` */
+      taskdocs: Shaped<Record<string, TaskDoc>>
       /** the close being confirmed, or null */
       closing: Shaped<Closing | null>
     }

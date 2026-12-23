@@ -328,7 +328,7 @@ test('every open of the panel asks for the wide dock', async ($, on) => {
   machine(on, {})
   widths.length = 0
   await $.command.run({ command: 'unigent', args: '' } as any)
-  expect(widths).toEqual([100])
+  expect(widths).toEqual([500])
 })
 
 test('helpers and other sessions are read from disk and listed under their project', async ($, on) => {

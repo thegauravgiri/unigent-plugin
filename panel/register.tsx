@@ -36,11 +36,14 @@ import {
   wordClip,
   layoutDetail,
   prose,
+  sectionOf,
+  windowOf,
+  wrapRow,
   tidy,
   wrapLines,
 } from './model'
 import type { Col, Data, Item, Kind, TabId } from './model'
-import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Nav, Proj, Row, Sent } from './types'
+import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Nav, Proj, Row, Sent, TaskDoc } from './types'
 
 // The live board: a pane over unigent's registry, task results and running sessions. It reads the
 // owner's home and acts only through the plugin's own `unigent` command; approvals stay with
@@ -53,9 +56,10 @@ const PANE = 'unigent-live'
 const OLD_PANE = 'unigent-board'
 /** The plugin name of that old local copy. */
 const OLD_COPY = 'unigent-board'
-// the dock width asked for, in body columns; the host caps it at 45% of the terminal, and a width the
-// owner dragged wins. Every open sets it anew, so every open passes it.
-const PANE_COLUMNS = 100
+// the dock width asked for, in body columns. The host caps it at 45% of the terminal, and a width the
+// owner dragged wins and is kept: asking for more than any terminal has leaves only the host's ceiling.
+// Every open sets it anew, so every open passes it.
+const PANE_COLUMNS = 500
 const AGENT_PREFIX = 'ag-'
 const NO_HOME = 'unigent home not set up: run /unigent:setup'
 
@@ -102,6 +106,9 @@ const closable = atom(
   {} as Record<string, Record<string, Closable>>,
   { shape: 'closable-1' },
 )
+const taskdocs = atom({ plugin: 'unigent', key: 'taskdocs' } as const, {} as Record<string, TaskDoc>, {
+  shape: 'taskdocs-1',
+})
 const closing = atom({ plugin: 'unigent', key: 'closing' } as const, null as Closing | null, { shape: 'closing-1' })
 /** "unigent" in two rows of half blocks */
 const BANNER = ['█ █ █▄ █ █ █▀▀ █▀▀ █▄ █ ▀█▀', '█▄█ █ ▀█ █ █▄█ ██▄ █ ▀█  █ ']
@@ -144,6 +151,7 @@ async function startPolling($: EngineInterface) {
     await refreshBoard($)
     await refreshAgents($)
     await refreshClosable($)
+    await refreshTaskDoc($)
     // a panel that was hidden and shows again moves again
     startTitle($)
   })
@@ -394,6 +402,57 @@ async function readResult($: EngineInterface, path: string, taskId: string): Pro
   } catch {
     return {}
   }
+}
+
+/** A task's brief, and the newest result.md: a running task writes it in its worktree first. */
+async function readTaskDoc($: EngineInterface, path: string, taskId: string): Promise<TaskDoc> {
+  const folders = [`${path}/.git/unigent/tasks/${taskId}`, `${path}/.agent/tasks/${taskId}`]
+  try {
+    for (const w of await $.fs.list(`${path}/.claude/worktrees`))
+      if (w.kind === 'dir') folders.push(`${path}/.claude/worktrees/${w.name}/.agent/tasks/${taskId}`)
+  } catch {}
+  let brief = ''
+  let result = ''
+  let resultAt = 0
+  for (const dir of folders) {
+    if (!brief)
+      try {
+        brief = String(await $.fs.read(`${dir}/brief.md`))
+      } catch {}
+    try {
+      const at = (await $.fs.stat(`${dir}/result.md`)).mtimeMs
+      if (at > resultAt || !result) {
+        result = String(await $.fs.read(`${dir}/result.md`))
+        resultAt = at
+      }
+    } catch {}
+  }
+  return {
+    goal: sectionOf(brief, 'Goal').slice(0, 2000),
+    doneWhen: sectionOf(brief, 'Done when').slice(0, 4000),
+    resultStatus: block(result, 'Status').toLowerCase(),
+    resultSummary: sectionOf(result, 'Summary').slice(0, 1500),
+    question: sectionOf(result, 'Question').slice(0, 1500),
+    resultAt,
+  }
+}
+
+async function loadTaskDoc($: EngineInterface, item: Item) {
+  const g = item.task
+  const p = item.project
+  if (!g?.taskId || !p?.path) return
+  try {
+    const doc = await readTaskDoc($, p.path, g.taskId)
+    await update($, taskdocs, m => ({ ...m, [`${p.name}/${g.taskId}`]: doc }))
+  } catch {}
+}
+
+/** The open task detail's files, read again: its result may have arrived. */
+async function refreshTaskDoc($: EngineInterface) {
+  try {
+    const { opened } = await snapshot($)
+    if (opened?.task) await loadTaskDoc($, opened)
+  } catch {}
 }
 
 async function buildBoard($: EngineInterface): Promise<Board> {
@@ -939,6 +998,7 @@ async function askClose($: EngineInterface, project: string, ones: LiveAgent[], 
 async function closeTask($: EngineInterface, item: Item, index: number) {
   ring = ''
   await update($, closing, () => null)
+  await loadTaskDoc($, item)
   await choose($, 'projects', item, index, true)
   await refreshClosable($)
   const { opened } = await snapshot($)
@@ -958,7 +1018,9 @@ async function answerClose($: EngineInterface, yes: boolean) {
       const args = ['close', c.project, head!.id, ...(c.finished ? ['--finished'] : [])]
       const r = await unigent($, args, 60000)
       const why = flat(String(r.stderr || r.stdout)).replace(/^unigent: /, '')
-      $.ui.toast(r.exitCode === 0 ? `■ closed ${head!.label}` : friendly(why))
+      // a session with no process left: unigent says so, and that is not an error
+      const stale = /^already stopped \(stale entry\): .*$/m.exec(String(r.stdout ?? ''))?.[0]
+      $.ui.toast(r.exitCode !== 0 ? friendly(why) : stale ? `■ ${stale}` : `■ closed ${head!.label}`)
     } catch (err: any) {
       $.ui.toast(`couldn't close ${head!.label}: ${friendly(String(err?.message ?? err))}`)
     }
@@ -1048,7 +1110,7 @@ function bannerRows(drafts: Record<string, string>, live: LiveAgent[], cols: num
 // ---- the board's state, shared by the drawing and the keys ---------------------------------
 
 async function snapshot($: EngineInterface) {
-  const [b, live, drafts, seenAt, lst, saved, at, flags] = await Promise.all([
+  const [b, live, drafts, seenAt, lst, saved, at, flags, docs] = await Promise.all([
     read($, board),
     read($, agents),
     read($, draft),
@@ -1057,10 +1119,11 @@ async function snapshot($: EngineInterface) {
     read($, tab),
     read($, nav),
     read($, expanded),
+    read($, taskdocs),
   ])
   // a tab saved by an earlier version may be gone
   const curTab: TabId = TABS.find(t => t.k === saved)?.k ?? 'projects'
-  const data: Data = { board: b, agents: live, lists: lst }
+  const data: Data = { board: b, agents: live, lists: lst, docs }
   const items = itemsOf(curTab, data, seenAt, flags)
   const chosen = indexOf(items, at.sel[curTab])
   // a detail whose row has gone falls back to the list
@@ -1105,9 +1168,15 @@ async function fold($: EngineInterface, curTab: TabId, item: Item, show: boolean
 /** A press or Enter: a row with something under it folds it in or out, any other row opens its detail. */
 async function openRow($: EngineInterface, curTab: TabId, item: Item, index: number) {
   if (item.expandable) return fold($, curTab, item, !item.open)
+  await showDetail($, curTab, item, index)
+}
+
+/** Open a row's detail; a task row, which folds on Enter, gets here by `d` or its [details] marker. */
+async function showDetail($: EngineInterface, curTab: TabId, item: Item, index: number) {
   ring = ''
   // a row that vanished on its own left its detail without withdrawing its question
   await update($, closing, () => null)
+  await loadTaskDoc($, item)
   await choose($, curTab, item, index, true)
   await markRead($, item)
   void refreshClosable($)
@@ -1147,7 +1216,7 @@ async function moveTo($: EngineInterface, curTab: TabId, items: Item[], from: nu
 
 // ---- keys --------------------------------------------------------------------------------
 
-const KEYS = ['up', 'down', 'left', 'right', 'j', 'k', 'pageup', 'pagedown', 'home', 'end', 'return', 'escape', 'b', ...TABS.map(t => t.key)]
+const KEYS = ['up', 'down', 'left', 'right', 'j', 'k', 'pageup', 'pagedown', 'home', 'end', 'return', 'escape', 'backspace', 'b', ...TABS.map(t => t.key)]
 
 /** Whether the panel does something with this key. The engine waits, so it only reads and writes state. */
 async function takeKey($: EngineInterface, e: any): Promise<boolean> {
@@ -1181,7 +1250,7 @@ async function takeKey($: EngineInterface, e: any): Promise<boolean> {
       void Promise.resolve($.ui.focus({ requestId: PANE, key: ring })).catch(() => {})
       return true
     }
-    if (key !== 'escape' && key !== 'b') return false
+    if (key !== 'escape' && key !== 'backspace' && key !== 'b') return false
     await closeDetail($)
     return true
   }
@@ -1622,13 +1691,16 @@ async function renderBoard($: EngineInterface, e: any) {
   const columns = columnsOf(curTab, W, longest, items.some(x => x.depth))
   const header = bodyRows >= 5
   const rows = Math.max(1, bodyRows - taken - (header ? 1 : 0) - 2)
-  pageRows = rows
+  // the tree's long names go on to further lines; the other views keep one line a row
+  const nameW = columns.find(c => c.key === 'name')?.width
+  const wraps = items.map((x, i) => (nameW === undefined ? undefined : wrapRow(x, W, nameW, i === chosen)))
+  const heights = wraps.map(w => 1 + (w?.rest.length ?? 0))
   // the window moves only when the selection would leave it
-  let top = Math.min(tops.get(curTab) ?? 0, Math.max(0, chosen))
-  top = Math.max(top, chosen - rows + 1)
-  top = Math.max(0, Math.min(top, items.length - rows))
+  const [top, end] = windowOf(heights, chosen, tops.get(curTab) ?? 0, rows)
   tops.set(curTab, top)
-  const shown = items.slice(top, top + rows)
+  const shown = items.slice(top, end)
+  pageRows = Math.max(1, shown.length)
+  const used = heights.slice(top, end).reduce((n, h) => n + h, 0)
 
   const cellText = (text: string, c: Col, tail = '', words = false) => {
     if (tail) {
@@ -1646,8 +1718,10 @@ async function renderBoard($: EngineInterface, e: any) {
     const tint = (colour: string | undefined) =>
       selected ? (HIGHLIGHT.colours[colour ?? ''] ?? HIGHLIGHT.text) : colour
     const tree = treeOf(item, W)
-    return (
-      <Box key={`r-${item.id}`} width={W} backgroundColor={bg}>
+    const wrapped = wraps[index]
+    // a row on several lines is highlighted as one block
+    const main = (
+      <Box key={`r-${item.id}`} width={W} backgroundColor={wrapped?.rest.length ? undefined : bg}>
         <Button key={`row-${item.id}`} plain onPress={() => openRow($, curTab, item, index)}>
           <Text key="bar" color={tint('cyan')} backgroundColor={bg}>
             {selected ? '▌' : ' '}
@@ -1660,6 +1734,7 @@ async function renderBoard($: EngineInterface, e: any) {
             const cell = c.key === 'count' && W < 60 && item.narrowCount ? { text: item.narrowCount } : item.cells[c.key]
             const first = c.key === 'name' || c.key === 'project'
             const width = i ? c.width : c.width - (tree.length - 1)
+            const text = c.key === 'name' && wrapped ? wrapped.first : (cell?.text ?? '')
             return (
               <Text
                 key={c.key}
@@ -1668,11 +1743,37 @@ async function renderBoard($: EngineInterface, e: any) {
                 bold={first && (selected || !!item.bold)}
                 dimColor={dim}
               >
-                {(i ? '  ' : '') + cellText(cell?.text ?? '', { ...c, width }, cell?.tail, item.words)}
+                {(i ? '  ' : '') + cellText(text, { ...c, width }, cell?.tail, item.words)}
               </Text>
             )
           })}
         </Button>
+      </Box>
+    )
+    if (!wrapped?.rest.length) return main
+    return (
+      <Box key={`w-${item.id}`} flexDirection="column" width={W} backgroundColor={bg}>
+        {main}
+        {wrapped.rest.map((l, n) => (
+          <Box key={`more-${item.id}-${n}`} width={W}>
+            <Text key="bar" backgroundColor={bg} color={tint(undefined)}>
+              {' '}
+            </Text>
+            <Text key="guide" color={tint('gray')} backgroundColor={bg} dimColor={!selected}>
+              {l.guide.slice(1)}
+            </Text>
+            <Text key="text" backgroundColor={bg} color={tint(undefined)} bold={selected || !!item.bold} dimColor={dim}>
+              {l.text + (n === wrapped.marker && l.text ? '  ' : '')}
+            </Text>
+            {n === wrapped.marker && (
+              <Button key={`details-${item.id}`} plain hotkey="d" onPress={() => showDetail($, curTab, item, index)}>
+                <Text color={tint('cyan')} backgroundColor={bg}>
+                  [details]
+                </Text>
+              </Button>
+            )}
+          </Box>
+        ))}
       </Box>
     )
   }
@@ -1748,7 +1849,7 @@ async function renderBoard($: EngineInterface, e: any) {
       ) : (
         shown.map((item, i) => row(item, top + i))
       )}
-      {!inline && blanks('pad', rows - Math.max(1, shown.length))}
+      {!inline && blanks('pad', rows - Math.max(1, used))}
       {footer()}
     </Box>,
   )

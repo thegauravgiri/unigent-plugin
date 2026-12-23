@@ -362,6 +362,25 @@ while todo:
 print(" ".join(out))' "$pid" "${UNIGENT_CHILD_MIN_SECONDS:-60}" 2>/dev/null || true
 }
 
+# session_gone <short-id>: success only when that session is listed but certainly has no process: the listing gives
+# no live pid and no process's arguments hold its session id. `claude agents` can list such a stale entry, and
+# `claude stop` then fails. Anything that cannot be seen (no listing, no entry, no `ps`) counts as running.
+session_gone() {
+  local ps_out
+  ps_out=$(ps -A -o pid=,args= 2>/dev/null) || return 1
+  [ -n "$ps_out" ] || return 1
+  # the listing (one line) and the processes go in on stdin: either can be too long for an argument or the
+  # environment, and the session's full id must not show in this check's own command line
+  { agents_json --all; printf '%s\n' "$ps_out"; } | pyx -I -c '
+import json, sys
+entry = next((s for s in json.loads(sys.stdin.readline()) if s.get("id") == sys.argv[1]), None)
+if not entry or not entry.get("sessionId"):
+    sys.exit(1)
+pid, full = str(entry.get("pid") or ""), entry["sessionId"]
+alive = [f for f in (l.split(None, 1) for l in sys.stdin) if f and (f[0] == pid or (len(f) > 1 and full in f[1]))]
+sys.exit(1 if alive else 0)' "$1"
+}
+
 # idle_done_session <short-id>: prints "<idle minutes>" when that session is finished but still open: its
 # process is alive and idle, and its state is neither working, waiting for input nor stopped. The idle time is
 # the age of its transcript; "?" when no transcript is found. Prints nothing otherwise.

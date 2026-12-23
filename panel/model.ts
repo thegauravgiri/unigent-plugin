@@ -1,6 +1,6 @@
 // The panel's pure half: text helpers, the rows of each view and the column and height arithmetic.
 // Nothing here touches the engine, so the drawing and the key hooks can share one answer.
-import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Proj } from './types'
+import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Proj, TaskDoc } from './types'
 
 export const REVIEW_WINDOW_MS = 24 * 3600 * 1000
 
@@ -12,6 +12,19 @@ export function block(text: string, label: string): string {
     }
   }
   return ''
+}
+
+/** A brief's or result's section: the text after `Label:` and the lines below it, up to the next one. */
+export function sectionOf(text: string, label: string): string {
+  const lines = text.replace(/\r/g, '').split('\n')
+  const at = lines.findIndex(l => l.toLowerCase().startsWith(`${label.toLowerCase()}:`))
+  if (at < 0) return ''
+  const out = [lines[at]!.slice(label.length + 1)]
+  for (const l of lines.slice(at + 1)) {
+    if (/^(#{1,6}\s|[A-Z][A-Za-z -]{1,30}:(\s|$))/.test(l)) break
+    out.push(l)
+  }
+  return out.join('\n').trim()
 }
 
 /** Collapse spaces but keep line breaks (for Markdown). */
@@ -249,7 +262,7 @@ export const TABS: { k: TabId; key: string; long: string; short: string; empty: 
   { k: 'questions', key: 'q', long: 'Questions', short: 'Qs', empty: 'No questions waiting for you.' },
 ]
 
-export type Data = { board: Board; agents: LiveAgent[]; lists: Lists }
+export type Data = { board: Board; agents: LiveAgent[]; lists: Lists; docs?: Record<string, TaskDoc> }
 
 /** The task session that speaks for a project; other open sessions never change its state. */
 export function mainAgent(agents: LiveAgent[], project: string): LiveAgent | undefined {
@@ -654,6 +667,60 @@ export function indexOf(items: Item[], sel: Sel | undefined): number {
   return i >= 0 ? i : Math.min(sel.index, items.length - 1)
 }
 
+// ---- wrapped rows ---------------------------------------------------------------------
+
+/** What the marker takes on a row, as the terminal draws it: "d: [details]". */
+export const DETAILS_W = 12
+const NAME_LINES = 3
+
+/** A tree row too long for its name column: the words that fit stay in the column, the rest goes on
+ * indented lines under it, so nothing is cut at a narrow width. */
+export type Wrapped = {
+  /** the name cell's text on the first line */
+  first: string
+  /** what hangs below: the tree's lines and the indent, then the text */
+  rest: { guide: string; text: string }[]
+  /** where the details marker goes: after the text of rest[marker]; -1 when the row has none */
+  marker: number
+}
+
+export function wrapRow(item: Item, W: number, nameW: number, selected: boolean): Wrapped {
+  const tree = treeOf(item, W)
+  const name = item.cells['name']?.text ?? ''
+  const lead = /^(▾ |▸ |  )?/.exec(name)![0]
+  const body = name.slice(lead.length).replace(/\s+/g, ' ').trim()
+  const width = nameW - (tree.length - 1) - lead.length
+  const fits = [...body].length <= width
+  const head = fits || width < 1 ? body : wrapLines(body, width)[0]!
+  // bar, tree, mark and the fold sign: the text continues under the name's first letter
+  const hang = (item.depth ? tree.replace('├─', '│ ').replace('└─', '  ') : tree) + ' '.repeat(2 + lead.length)
+  const guide = ` ${hang}`
+  const room = Math.max(8, W - [...guide].length)
+  let more = fits ? [] : wrapLines(body.slice(head.length).trim(), room)
+  if (more.length > NAME_LINES) more = [...more.slice(0, NAME_LINES - 1), cutCell(more.slice(NAME_LINES - 1).join(' '), room)]
+  const rest = more.map(text => ({ guide, text }))
+  let marker = -1
+  if (selected && item.task?.taskId) {
+    const last = rest.at(-1)
+    if (!last || [...last.text].length + 2 + DETAILS_W > room) rest.push({ guide, text: '' })
+    marker = rest.length - 1
+  }
+  return { first: fits ? name : lead + head, rest, marker }
+}
+
+/** The first and past-last row to draw, so that the selection shows inside `rows` lines. */
+export function windowOf(heights: number[], chosen: number, before: number, rows: number): [number, number] {
+  const sum = (from: number, to: number) => heights.slice(from, to).reduce((n, h) => n + h, 0)
+  const at = Math.max(0, chosen)
+  let top = Math.max(0, Math.min(before, at, heights.length - 1))
+  while (top < at && sum(top, at + 1) > rows) top++
+  // no empty lines at the end while rows above would fill them
+  while (top > 0 && sum(top - 1, heights.length) <= rows) top--
+  let end = top
+  while (end < heights.length && (end === top || sum(top, end + 1) <= rows)) end++
+  return [top, end]
+}
+
 // ---- columns -------------------------------------------------------------------------
 
 /** `width` 0 takes what is left. */
@@ -819,8 +886,8 @@ export function wrapLines(text: string, width: number): string[] {
 }
 
 export type Part =
-  /** text under a heading; `cut` 1 is shortened first, 3 last */
-  | { t: 'prose'; label: string; text: string; cut: 1 | 2 | 3 }
+  /** text under a heading; `cut` 1 is shortened first, 3 last, 0 never */
+  | { t: 'prose'; label: string; text: string; cut: 0 | 1 | 2 | 3 }
   /** a short value beside its label */
   | { t: 'field'; label: string; value: string; color?: string }
   /** the options, the answer field and the approval copy: never cut */
@@ -852,33 +919,71 @@ function verbatim(s: string): string {
     .replace(/\*\*|`/g, '')
 }
 const paragraphs = (s: string) => basenames(verbatim(s))
+/** Files are hard-wrapped: join the lines of a paragraph, so it wraps to the pane instead. */
+const reflow = (s: string) => paragraphs(s.replace(/(?<!\n)\n(?!\n|\s*(?:[-*•|]|\d+[.)])\s)[ \t]*/g, ' '))
 
 const stamp = (ms: number) => {
   const d = new Date(ms)
   return ms ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} · ${age(ms)} ago` : ''
 }
 
+const stampDay = (ms: number) => {
+  if (!ms) return ''
+  const d = new Date(ms)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())} · ${age(ms)} ago`
+}
+
 export function detailOf(tab: string, item: Item, data: Data): Detail {
   const field = (label: string, value: string, color?: string): Part => ({ t: 'field', label, value, color })
-  const prosePart = (label: string, text: string, cut: 1 | 2 | 3): Part => ({ t: 'prose', label, text, cut })
+  const prosePart = (label: string, text: string, cut: 0 | 1 | 2 | 3): Part => ({ t: 'prose', label, text, cut })
   const present = (parts: Part[]) =>
     parts.filter(p => (p.t === 'field' ? p.value !== '' && p.value !== '-' : p.t !== 'prose' || p.text !== ''))
   const reach = (ag: LiveAgent | undefined): Detail['actions'] => (ag ? ['chat', 'peek'] : [])
 
-  // a task, opened to close its agents
+  // a task's details: what it was asked, where it stands and who is on it
   if (item.task) {
     const g = item.task
     const st = taskState(g)
     const lead = g.sessions[0]
+    const doc = data.docs?.[`${item.project!.name}/${g.taskId}`]
+    // a follow-up turn answers in the transcript without rewriting result.md: the newer one counts
+    const said = !!lead?.resultSummary && lead.lastAt > (doc?.resultAt ?? 0)
+    const status = (said ? lead!.resultStatus : doc?.resultStatus) || lead?.resultStatus || ''
+    const summary = (said ? lead!.resultSummary : doc?.resultSummary) || lead?.resultSummary || ''
+    const started = taskStart(g.taskId) || Math.min(...g.sessions.map(a => a.startedAt))
+    const updated = Math.max(
+      doc?.resultAt ?? 0,
+      ...g.sessions.map(a => a.lastAt || a.startedAt),
+      ...g.helpers.map(x => x.h.lastAt),
+    )
+    const level = lead?.level || data.lists.ledger.find(c => c[2] === g.taskId && c[3] === item.project!.name)?.[4] || ''
+    const who = [
+      ...g.sessions.map(a => {
+        const at = agentState(a)
+        return `${at.mark} ${a.role} ${a.id} · ${at.word}`
+      }),
+      ...g.helpers.map(({ h }) => {
+        const at = helperState(h)
+        return `${at.mark} ${h.role} · ${at.word}${h.what ? ` · ${flat(h.what)}` : ''}`
+      }),
+    ]
     return {
       title: item.project!.name,
       status: { text: `${st.mark} ${st.word}`, color: st.color },
       actions: [],
-      closeTask: { project: item.project!.name, sessions: g.sessions },
+      closeTask: g.sessions.length ? { project: item.project!.name, sessions: g.sessions } : undefined,
       parts: present([
-        prosePart('TASK', g.title, 3),
-        prosePart('RESULT', paragraphs(lead?.resultSummary ?? ''), 1),
         field('TASK ID', g.taskId),
+        field('LEVEL', level),
+        field('STATUS', st.word, st.color),
+        field('STARTED', stampDay(started)),
+        field('UPDATED', stampDay(updated)),
+        prosePart('QUESTION', status.startsWith('needs') ? reflow(doc?.question || summary) : '', 3),
+        prosePart('GOAL', reflow(doc?.goal || lead?.goal || g.title), 3),
+        prosePart('DONE WHEN', reflow(doc?.doneWhen ?? ''), 1),
+        prosePart('RESULT', [status && `Status: ${status}`, reflow(summary)].filter(Boolean).join('\n'), 2),
+        prosePart('AGENTS', who.join('\n'), 0),
       ]),
     }
   }
