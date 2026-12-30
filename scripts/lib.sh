@@ -57,7 +57,7 @@ for s in json.load(sys.stdin):
 task_sessions() {
   # A paused session takes no slot, even if it still shows. Neither does one the registry calls idle (its result is
   # in; it only lingers, idle, until cleanup): it would otherwise hold a slot for hours.
-  local paused; paused=$(reg list | awk -F'\t' '$3 == "paused" || $3 == "idle" {print $4}')
+  local paused; paused=$(reg records | awk -F'\t' '$3 == "paused" || $3 == "idle" {print $4}')
   agents_json | pyx -I -c '
 import json, os, re, sys
 home = os.path.realpath(sys.argv[1])
@@ -145,6 +145,40 @@ task_home() {
   fi
 }
 
+# Records (opt-out per project: `unigent reg set <project> Records local`): task records stay on the owner's
+# machine instead of being committed with the work, for a repository other people share.
+records_local() { [ "$(reg get "$1" Records 2>/dev/null || true)" = local ]; }
+
+exclude_file() { # exclude_file <path>: the clone's shared info/exclude
+  local top; top=$(git -C "$1" rev-parse --show-toplevel)
+  echo "$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd -P)/info/exclude"
+}
+
+# records_exclude <path> <on:0|1>: with Records local, .agent/ is hidden through info/exclude (never .gitignore).
+# Back on commit, only the entry unigent marked is removed, or sessions could not add their task folder.
+records_exclude() {
+  local ex mark="# unigent: Records local"
+  ex=$(exclude_file "$1") || return 0
+  if [ "$2" = 1 ]; then
+    grep -qxF "$mark" "$ex" 2>/dev/null && return 0
+    mkdir -p "$(dirname "$ex")"
+    if [ -s "$ex" ] && [ -n "$(tail -c1 "$ex")" ]; then echo >> "$ex"; fi
+    printf '%s\n.agent/\n' "$mark" >> "$ex"
+  elif grep -qxF "$mark" "$ex" 2>/dev/null; then
+    awk -v m="$mark" '$0 == m {skip=1; next} skip && $0 == ".agent/" {skip=0; next} {skip=0; print}' "$ex" > "$ex.tmp" && mv "$ex.tmp" "$ex"
+  fi
+}
+
+# proof_exclude <path>: capture files (.agent/tasks/<id>/proof/) are never committed, in either Records mode.
+proof_exclude() {
+  local ex line='**/.agent/tasks/*/proof/'
+  ex=$(exclude_file "$1") || return 0
+  grep -qxF "$line" "$ex" 2>/dev/null && return 0
+  mkdir -p "$(dirname "$ex")"
+  if [ -s "$ex" ] && [ -n "$(tail -c1 "$ex")" ]; then echo >> "$ex"; fi
+  printf '# unigent: proof of output\n%s\n' "$line" >> "$ex"
+}
+
 # nested_repos <path>: git repositories directly inside (or one level below) a folder that is not itself in
 # a repo, one per line. Such a folder is a workspace, not a project: a session there would edit each repo
 # in place with no worktree, branch or commit, so each repo is registered as its own project instead.
@@ -153,14 +187,45 @@ nested_repos() {
   find "$1" -mindepth 2 -maxdepth 3 -name .git -not -path '*/node_modules/*' 2>/dev/null | sed 's#/\.git$##' | sort
 }
 
-# has_rules <path>: the project has a CLAUDE.md or AGENTS.md, either its own or in the folder directly above
-# when that folder is not a repo (a workspace such as app/ holding backend/ and frontend/). Claude Code
-# loads parent folders' CLAUDE.md at launch, so that counts.
+# has_rules <path>: the project has a CLAUDE.md, AGENTS.md or CLAUDE.local.md, either its own or in the folder
+# directly above when that folder is not a repo (a workspace such as app/ holding backend/ and frontend/). Claude
+# Code loads parent folders' files at launch, so that counts, also for a session in a worktree under the project.
 has_rules() {
   local p=$1 up; up=$(dirname "$p")
-  [ -f "$p/CLAUDE.md" ] || [ -f "$p/AGENTS.md" ] && return 0
+  rules_in "$p" && return 0
   [ -d "$up/.git" ] && return 1
-  [ -f "$up/CLAUDE.md" ] || [ -f "$up/AGENTS.md" ]
+  rules_in "$up"
+}
+
+rules_in() { [ -f "$1/CLAUDE.md" ] || [ -f "$1/AGENTS.md" ] || local_rules "$1"; }
+
+# local_rules <folder>: its CLAUDE.local.md says something of its own. Unigent writes a group's @import there
+# itself, so a file holding only that line is not the project's rules.
+local_rules() {
+  [ -f "$1/CLAUDE.local.md" ] && tr -d '\r' < "$1/CLAUDE.local.md" | grep -qvE '^[[:space:]]*$|^@.*/groups/[^/]+/CLAUDE\.md$'
+}
+
+# local_only_rules <path>: when CLAUDE.local.md is the only rules file has_rules found, print its path.
+local_only_rules() {
+  local d up; up=$(dirname "$1")
+  [ -d "$up/.git" ] && up=$1
+  for d in "$1" "$up"; do if [ -f "$d/CLAUDE.md" ] || [ -f "$d/AGENTS.md" ]; then return 0; fi; done
+  for d in "$1" "$up"; do if local_rules "$d"; then echo "$d/CLAUDE.local.md"; return 0; fi; done
+}
+
+# local_guide_exclude <path>: hide the project's CLAUDE.local.md through info/exclude, so it is never committed.
+local_guide_exclude() {
+  local ex rel line=/CLAUDE.local.md
+  git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  rel=$(git -C "$1" rev-parse --show-prefix)
+  ex=$(exclude_file "$1") || return 0
+  line="/${rel}CLAUDE.local.md"
+  grep -qxF "$line" "$ex" 2>/dev/null && return 0
+  mkdir -p "$(dirname "$ex")"
+  if [ -s "$ex" ] && [ -n "$(tail -c1 "$ex")" ]; then echo >> "$ex"; fi
+  printf '# unigent: local guide\n%s\n' "$line" >> "$ex"
+  # worktrees under the project: the session writes its copy at the worktree's root
+  grep -qxF "**/.claude/worktrees/*/${rel}CLAUDE.local.md" "$ex" || echo "**/.claude/worktrees/*/${rel}CLAUDE.local.md" >> "$ex"
 }
 
 # default_branch <repo>: the local default branch: the one origin/HEAD names if it exists locally, else main,
@@ -272,7 +337,7 @@ ahead_of_remote() {
   if [ "${n:-0}" -gt 0 ]; then echo "$n $up"; fi
 }
 
-# session_args <level> [<project>]: sets the array SESSION_ARGS with the settings every unigent session runs with.
+# session_args <level> [<project>] [<brief file>...]: sets the array SESSION_ARGS with the settings every unigent session runs with.
 # - Idle-burn limits: no prompt suggestions, away summaries, goal check-ins or auto-continue at the usage
 #   limit; subagents cannot spawn subagents; no co-author trailer. Messages from the owner's other sessions are
 #   accepted, so the orchestrator can answer a waiting session in place (SendMessage) without restarting it.
@@ -282,31 +347,96 @@ ahead_of_remote() {
 #   can be behind unpushed local commits (the prompt also makes the session check this).
 # - No AskUserQuestion: nobody watches a background terminal; questions end the turn instead (rule 6b).
 # - Subagents: none at L0/L1, one at L2, three at L3, and only the unigent roles.
+# - Smaller context, to save tokens: compact at 250k, keep 12000 characters of a command's output in context (the
+#   rest goes to a file the session can read), and turn Claude Code's bundled skills off, except one a brief
+#   names. Plugin, user and project skills stay. Not disableBundledSkills, and workflow-authoring stays on:
+#   without that skill its whole text moves into a tool's description, which costs more than all the others save.
 session_args() {
-  local n=0 work=""
-  case "$1" in L2) n=1 ;; L3) n=3 ;; esac
-  [ -z "${2:-}" ] || work=$(work_branch "$2")
+  local n=0 work="" local_records="" level=$1 project=${2:-}
+  shift; [ $# -eq 0 ] || shift   # what is left: the brief files
+  case "$level" in L2) n=1 ;; L3) n=3 ;; esac
+  [ -z "$project" ] || work=$(work_branch "$project")
+  if [ -n "$project" ] && records_local "$project"; then local_records=1; fi
   local settings
   settings=$(pyx -I -c '
-import json, sys
+import json, re, sys
 n, guard = int(sys.argv[1]), sys.argv[2]
 cmd = "bash \"" + guard + "\""
 if sys.argv[3]:
     cmd += " \"--shared=" + sys.argv[3] + "\""   # reg.py limits branch names to safe characters
+if sys.argv[4]:
+    cmd += " --records-local"
+# Claude Code 2.1.358 bundled skills but workflow-authoring (see above). A newer one stays on until added here.
+bundled = ("batch claude-api claude-approvals claude-in-chrome code-review dataviz debug deep-research design-sync "
+           "eval-builder fewer-permission-prompts init keybindings-help loop plugin-authoring run run-skill-generator "
+           "schedule security-review ship simplify steward update-config verify").split()
+text = ""
+for f in sys.argv[5:]:
+    try:
+        text += open(f, encoding="utf-8", errors="replace").read() + "\n"
+    except OSError:
+        pass
+def named(s):
+    e = re.escape(s)
+    # a name with a hyphen (or dataviz) is unmistakable; an everyday word needs to be written as a skill
+    if ("-" in s or s == "dataviz") and re.search(r"(?<![\w-])" + e + r"(?![\w-])", text):
+        return True
+    return bool(re.search(r"(?<![\w./-])/" + e + r"(?![\w/-])|(?<![\w-])`?" + e + r"`? skill(?![\w-])|(?<![\w-])(?i:skill)(?::[ \t]*`?| +`)/?" + e + r"(?![\w/-])", text))
 print(json.dumps({
+  "skillOverrides": {s: "off" for s in bundled if not named(s)},
+  "autoCompactWindow": 250000, "bashOutputMaxChars": 12000,
   "env": {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": str(max(n, 1)), "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
           "CLAUDE_CODE_GOAL_CHECKIN_MINUTES": "0"},
   "promptSuggestionEnabled": False, "awaySummaryEnabled": False, "autoContinueAtUsageLimit": False,
   "crossSessionInbound": "accept", "includeCoAuthoredBy": False,
   "worktree": {"baseRef": "head"},
   "hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]}]},
-}))' "$n" "$CODE/scripts/hooks/guard.sh" "$work")
+}))' "$n" "$CODE/scripts/hooks/guard.sh" "$work" "$local_records" "$@")
   SESSION_ARGS=(--settings "$settings")
   if [ $n = 0 ]; then
     SESSION_ARGS+=(--disallowedTools Agent AskUserQuestion)
   else
     SESSION_ARGS+=(--disallowedTools AskUserQuestion "Agent(general-purpose)" "Agent(Explore)" "Agent(Plan)" "Agent(fork)" "Agent(claude)" "Agent(statusline-setup)" "Agent(claude-code-guide)" "Agent(web-fetch)")
   fi
+}
+
+# Dispatch slots. The lock is a folder (mkdir is atomic everywhere) holding its owner's pid; a lock or a
+# reservation whose process is gone, or that is over 30 minutes old, is left over from a crash and dropped.
+SLOT_DIR="$UNIGENT/.unigent/slots" SLOT_LOCKED=0
+slot_stale() { # slot_stale <file holding a pid on its first line>
+  local pid; pid=$(head -1 "$1" 2>/dev/null | cut -f1)
+  [ -n "$(find "$1" -mmin +30 2>/dev/null)" ] && return 0
+  [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null
+}
+slot_lock() {
+  local i=0 lock="$SLOT_DIR/lock"
+  mkdir -p "$SLOT_DIR"
+  while ! mkdir "$lock" 2>/dev/null; do
+    # only one waiter at a time may remove a dead owner's lock, or it could remove the next owner's
+    if mkdir "$lock.steal" 2>/dev/null; then
+      if { [ -f "$lock/pid" ] && slot_stale "$lock/pid"; } || { [ ! -f "$lock/pid" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]; }; then rm -rf "$lock"; fi
+      rmdir "$lock.steal" 2>/dev/null
+    elif [ -n "$(find "$lock.steal" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then rmdir "$lock.steal" 2>/dev/null || true
+    fi
+    i=$((i+1)); [ $i -lt 300 ] || return 1
+    sleep 0.2
+  done
+  echo $$ > "$lock/pid"; SLOT_LOCKED=1
+  trap slot_release EXIT
+}
+slot_unlock() { if [ "$SLOT_LOCKED" = 1 ]; then rm -rf "$SLOT_DIR/lock"; SLOT_LOCKED=0; fi; }
+slot_reserve() { # slot_reserve <project> <level> <session-name|-> <reused session ids>
+  mkdir -p "$SLOT_DIR"; printf '%s\t%s\t%s\t%s\t%s\n' "$$" "$1" "$2" "$3" "$4" > "$SLOT_DIR/$$.tmp" && mv -f "$SLOT_DIR/$$.tmp" "$SLOT_DIR/$$.slot"
+}
+slot_release() { rm -f "$SLOT_DIR/$$.slot"; slot_unlock; }
+# slot_reservations: other live dispatches, "<project> TAB <level> TAB <pid> TAB <name> TAB <reused ids>"
+slot_reservations() {
+  local f
+  for f in "$SLOT_DIR"/*.slot; do
+    [ -f "$f" ] && [ "$f" != "$SLOT_DIR/$$.slot" ] || continue
+    if slot_stale "$f"; then rm -f "$f"; continue; fi
+    awk -F'\t' -v OFS='\t' '{print $2, $3, $1, $4, $5}' "$f"
+  done
 }
 
 # Session reuse is a per-user setting in the home folder: `session-reuse` holds on or off (default on). A finished
@@ -321,12 +451,49 @@ reuse_idle_minutes() { # prints the owner's wait in minutes, or nothing when non
 # Signed approval is a per-user setting in the home folder: `approval` holds signed or off (default off, so
 # today's behaviour stays). Signed: a high-risk step needs a record made by the owner's own `unigent approve`.
 approval_signed() { [ "$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/approval" | tr '[:upper:]' '[:lower:]')" = signed ]; }
-# l3_slots: how many L3 tasks may work at once (home setting `l3-slots`, default 1, at most 2). Different projects
-# only: one session per project already holds. The total working cap still applies.
+# l3_slots: how many L3 tasks may work at once (home setting `l3-slots`, default 1, at most 2). On different
+# projects, or on one project when project-slots allows it. The total working cap still applies.
 l3_slots() {
   local n; n=$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/l3-slots" || true)
   case "$n" in 2) echo 2 ;; *) echo 1 ;; esac
 }
+# max_working: how many task sessions may work at once across projects (home setting `max-working`, default 2,
+# at most 4). project_slots: how many on one project (`project-slots`, default 1, at most 3). Any other value
+# means the default. Both are the owner's to set.
+max_working() {
+  local n; n=$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/max-working" || true)
+  case "$n" in [1-4]) echo "$n" ;; *) echo 2 ;; esac
+}
+project_slots() {
+  local n; n=$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/project-slots" || true)
+  case "$n" in [1-3]) echo "$n" ;; *) echo 1 ;; esac
+}
+# slots_ignored <project> <path>: why project-slots cannot apply to this project (it then stays at 1), or
+# nothing. Each extra session needs its own task worktree.
+slots_ignored() {
+  if [ -n "$(work_branch "$1")" ]; then echo "shared working branch, one worktree"
+  elif ! git -C "$2" rev-parse --verify -q HEAD >/dev/null 2>&1; then echo "not a git repository with a commit, so no task worktrees"; fi
+}
+# pick_session <project> <selector> <states>: the session a command acts on. With a selector (session ID, task
+# ID or session name), that one. Without: the only session whose status is one of <states>; when there is none,
+# the registry's (so messages stay as they were); several is an error that names them, never a guess.
+pick_session() {
+  local all hit n
+  if [ -n "$2" ]; then
+    reg sget "$1" "$2" Session || die "$1 has no session or task '$2' (unigent reg sessions $1)"
+    return 0
+  fi
+  all=$(reg sessions "$1")
+  hit=$(printf '%s\n' "$all" | awk -F'\t' -v want=" $3 " 'index(want, " " $4 " ")')
+  n=$(printf '%s\n' "$hit" | grep -c . || true)
+  if [ "$n" -gt 1 ]; then
+    die "$1 has $n such sessions; say which one by session or task ID:
+$(printf '%s\n' "$hit" | awk -F'\t' '{printf "  %s  %s  %s  %s\n", $1, $2, $3, $4}')"
+  elif [ "$n" = 1 ]; then printf '%s\n' "$hit" | cut -f1
+  else reg get "$1" Session; fi
+}
+# many_sessions <project>: success when the project has more than one open session.
+many_sessions() { [ "$(reg sessions "$1" | grep -c .)" -gt 1 ]; }
 
 # session_children <short-id>: long-running processes below that session's process (dev servers and the like), which
 # stopping the session also stops. Prints "name(pid)" words, nothing when none or when they cannot be seen.
@@ -405,9 +572,10 @@ else:
 # what was found; it does not mean the session finished, so status and auto-resume look past it.
 interim_result() { grep -q '^Interim: written by the watchdog' "$1" 2>/dev/null; }
 
-# autoresume_pending <project>: success while an auto-resume worker (scripts/autoresume.sh) is waiting to retry.
+# autoresume_pending <project> <session>: success while an auto-resume worker (scripts/autoresume.sh) is waiting
+# to retry that session.
 autoresume_pending() {
-  local f="$UNIGENT/.unigent/autoresume/$1.pid"
+  local f="$UNIGENT/.unigent/autoresume/$1.$2.pid"
   [ -f "$f" ] && kill -0 "$(cat "$f" 2>/dev/null)" 2>/dev/null
 }
 

@@ -9,7 +9,8 @@
 
 A task is a live change when its brief says `Live change: yes`. After its branch is merged, it stays "merged, not
 confirmed" until `unigent confirm <task>`. How to check the app itself comes from the task's handoff.md, never
-from the plugin. A squash or rebase merge is not seen as merged (same limit as cleanup); confirm still works.
+from the plugin. A rebase merge counts (`git cherry` finds every commit on the base); a squash merge of several commits is not
+seen as merged (same limit as cleanup), and confirm still works.
 The hook receives: task id, project, branch, pull request id (or -), result.md path. It runs from the project
 folder with a 60 second limit; its failure only goes to the ledger. Run with `python3 -I`.
 """
@@ -128,23 +129,79 @@ def run_hook(root, path, tid, project, branch, task):
     return ok
 
 
+def untouched(path, common, branch, ref):
+    """True when the reflog shows only the branch's creation (renames, and fast-forwards from the base, add no
+    work of its own). Such a branch is an ancestor of the base without ever having been merged."""
+    try:
+        with open(os.path.join(common, "logs", "refs", "heads", *branch.split("/")), encoding="utf-8",
+                  errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+    base = ref[len("origin/"):] if ref.startswith("origin/") else ref
+    pulled = re.compile(r"^(merge|pull)\b.*(origin[ /]|\b)" + re.escape(base) + r"\b.*: Fast-forward$")
+    for line in lines:
+        head, _, message = line.partition("\t")
+        old, new = (head.split(" ") + ["", ""])[:2]
+        if not (set(old) == {"0"} or old == new or pulled.match(message)):
+            return False
+    return bool(lines)
+
+
+def rebased(path, tip, ref):
+    """Every commit of the branch is on the base under another hash. Merge commits are invisible to `git cherry`,
+    so a branch that has any is not judged: its conflict resolutions could be lost."""
+    out = git(path, "cherry", ref, tip)
+    if not out or any(line.startswith("+") for line in out.split("\n")):
+        return False
+    if git(path, "rev-list", "--merges", "--count", f"{ref}..{tip}") != "0":
+        return False
+    # patch ids ignore whitespace and reverts, so merging must also leave the base exactly as it is (git 2.38+)
+    tree = git(path, "merge-tree", "--write-tree", ref, tip)
+    return tree is not None and tree == git(path, "rev-parse", ref + "^{tree}")
+
+
+def refs(path, *extra):
+    out = git(path, "for-each-ref", "--format=%(refname:short) %(objectname)", *extra, "refs/heads") or ""
+    return dict(line.rsplit(" ", 1) for line in out.split("\n") if line)
+
+
 def scan(root):
     for name, path, base in projects(root):
         td, ref = tasks_dir(path), base_ref(path, base)
         if not td or not ref or not os.path.isdir(td):
             continue
+        common = os.path.dirname(os.path.dirname(td))
+        tips, merged = refs(path), refs(path, "--merged", ref)   # one call each, not two per task
         for tid in sorted(os.listdir(td)):
             task = os.path.join(td, tid)
             branch = read1(os.path.join(task, "branch.txt"))
-            if not branch or os.path.exists(os.path.join(task, "merged.txt")):
+            tip = tips.get(branch)
+            if not tip:
                 continue
-            # only finished work counts: a fresh branch with no commits also looks merged
+            start = read1(os.path.join(task, "start.txt"))   # written by dispatch
+            marker = os.path.join(task, "merged.txt")
+            if os.path.exists(marker):
+                # an earlier version marked branches that never got a commit: take that back, so a real merge is seen
+                if (start in ("", tip) and not os.path.exists(os.path.join(task, "confirmed.txt"))
+                        and untouched(path, common, branch, ref)):
+                    os.remove(marker)
+                    ledger(root, tid, name, "unmerged", "no commits")
+                continue
+            # only finished work counts
             if not field(os.path.join(task, "result.md"), "Status").lower().startswith("done"):
                 continue
-            tip = git(path, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)
-            if not tip or subprocess.run(["git", "-C", path, "merge-base", "--is-ancestor", tip, ref]).returncode != 0:
+            if tip == start or untouched(path, common, branch, ref):
                 continue
-            sha = merge_commit(path, tip, ref)
+            if branch in merged:
+                sha = merge_commit(path, tip, ref)
+            elif rebased(path, tip, ref):
+                # the copy on the base carries the same subject; the base's head will do when it cannot be found
+                subject = git(path, "log", "-1", "--format=%s", tip) or ""
+                sha = (git(path, "log", "-1", "--format=%H", "--fixed-strings", f"--grep={subject}", f"{tip}..{ref}")
+                       or git(path, "rev-parse", ref))
+            else:
+                continue
             # marker first, so a failing hook cannot make the hook run again on every status
             # Created exclusively: status and cleanup may scan at the same time, and only one may run the hook.
             try:

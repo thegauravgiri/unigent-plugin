@@ -86,7 +86,10 @@ def resolve(root, ident):
     import reg
     for r in reg.load()[3]:
         if r["Project"] == ident:
-            tid = r["Task ID"]
+            waiting = sorted({x["Task ID"] for x in reg.records(r) if x["Status"] == "needs-input"} - {"-"})
+            if len(waiting) > 1:   # signing the wrong one of two would approve something the owner did not read
+                raise SystemExit(f"unigent: {ident} has several waiting tasks; approve by task ID: {', '.join(waiting)}")
+            tid = waiting[0] if waiting else r["Task ID"]
             if tid in ("", "-"):
                 raise SystemExit(f"unigent: {ident} has no task yet")
             hits = [h for h in task_folders(root) if h[0] == ident and h[1] == tid]

@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.3.6 (2026-12-30)
+
+More than one session per project, task records kept out of git, proof of visible output, less token use and reliability fixes.
+
+- **More than one working session per project** (opt-in: `project-slots` and `max-working` in your home; defaults unchanged). `pause`, `reply` and `dispatch --resume` take the session or task to act on.
+- **Task records can stay out of git**: `unigent reg set <project> Records local`.
+- **A git-ignored `CLAUDE.local.md` counts as a project's rules**; `unigent dispatch <project> L1 - --bootstrap --local` writes one.
+- **Proof of output.** A task that changes something visible captures it: a PDF stays on your machine, `unigent pr` posts GIFs in one comment, and the result has a `Verify:` line. The brief's `Proof:` line or the home file `proof` controls it.
+- **Live board:** notices are boxed and close with `×` or `Esc`; from a background orchestrator, `o: chat` switches to the agent directly and shows the manual steps only if that fails.
+
+Faster status.
+
+- `unigent status` does all its Python work in one process instead of starting one or more per project and session: on a fixture with 16 projects, 38 open sessions and 200 tasks, 4.3 s before and 0.65 s now, with the same output.
+
+Less token use for the same work (design: `docs/spec.md`, "Token use").
+
+- The orchestrator compacts at 150,000 tokens; the setting is added to an existing home only when missing.
+- Task sessions compact at 250,000, keep 12,000 characters of command output and turn Claude Code's bundled skills off unless the brief names one.
+- `unigent result <project> [task]` prints a result's report lines and the proof PDF path.
+- Orchestrator rules: delegate longer investigations, stay quiet on a still-working notice, suggest `/compact` before long breaks, compact instructions; rare procedures moved to `.unigent/procedures.md`.
+- The questions hook prints nothing when there is no new question.
+- `unigent report --tokens [--since DATE]`: cost per orchestrator and task level.
+
+Reliability fixes from an audit on 28 Dec 2026.
+
+- A task whose branch has no commit of its own is no longer marked merged; wrong records correct themselves. Dispatch writes the start commit (`start.txt`).
+- A rebased merge is recognised (`git cherry`, and merging it changes nothing; git 2.38+), by the merge check and by cleanup. A squash of several commits still is not.
+- The watchdog survives a failed `claude agents` listing, and is told its task, so a stop is logged against the right one.
+- Two dispatches at the same moment can no longer both pass the caps (lock and slot reservation).
+- Cleanup removes a blocked session that has no process, unless its question is unanswered.
+- A reused pid no longer blocks housekeeping.
+- A missing setup command is named once on its own line in the dispatch output.
+- `status` no longer waits for housekeeping; it prints each finished result with its time. Cleanup lists sessions once per run and reads merged branches in one call. Hooks skip the Python version probe once python3 has passed it.
+- The end-to-end suite runs as parallel parts (`tests/e2e/`), still through `bash tests/e2e.sh`.
+
 ## 0.3.5 (2026-12-23)
 
 - **Live board: agents grouped by task.** A project opens into its tasks, each with a readable title, its state and how many agents are working; agents under a task are named by role (`lead`, `builder`, `verifier`, …) and their notes are words, never commands.

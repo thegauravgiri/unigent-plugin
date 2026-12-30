@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pr.sh <project> [<branch>] [--dry-run] [--title <text>] [--body-file <file>]
+# pr.sh <project> [<branch>] [--dry-run] [--title <text>] [--body-file <file>] [--no-proof]
 # Pushes a task branch and opens a pull request into the project's base branch (registry Base; unset = the
 # remote's default branch), on any git host: GitHub and GitHub Enterprise (gh), Azure DevOps (az repos), GitLab
 # (glab), chosen from the remote URL. With no CLI for the host, or an unknown host, it pushes and prints the web
@@ -8,14 +8,17 @@
 # Never force-pushes, refuses shared branches like `unigent push`, and reports an open PR for the branch instead
 # of opening a second one. After creating it, reports the PR id/URL and whether it merges cleanly, or the
 # conflicting files. --dry-run shows branch, remote, target, title and commits and changes nothing.
+# When the branch's task captured visible output, one "Screenshots for review" comment with its GIFs is posted
+# (proof.py; the screenshot PDF stays local). That step never fails the command; --no-proof skips it.
 # With an account preference for the project (`unigent prefs`), that account is selected first, or nothing is pushed.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 PROJECT=${1:?usage: pr.sh <project> [<branch>] [--dry-run] [--title <text>] [--body-file <file>]}; shift
-BRANCH="" DRY=0 TITLE="" BODYFILE=""
+BRANCH="" DRY=0 TITLE="" BODYFILE="" NOPROOF=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
+    --no-proof) NOPROOF=1 ;;
     --title) TITLE=${2:?--title needs a value}; shift ;;
     --body-file) BODYFILE=${2:?--body-file needs a file}; shift ;;
     -*) die "unknown option $1" ;;
@@ -77,12 +80,28 @@ kind=$(printf '%s\n' "$INFO" | sed -n 's/^kind=//p'); WEB=$(printf '%s\n' "$INFO
 COMPARE=$(printf '%s\n' "$INFO" | sed -n 's/^compare=//p')
 case $kind in github) CLI=gh ;; azure) CLI=az ;; gitlab) CLI=glab ;; *) CLI="" ;; esac
 
+# the project's preview link pattern, if set ({pr} and {branch}); unigent never deploys and does not wait for it
+preview_url() { # preview_url <pr id>
+  local u; u=$(reg get "$PROJECT" Preview 2>/dev/null || true)
+  case $u in ''|-) return 0 ;; esac
+  case $u in *'{pr}'*) [ -n "$1" ] || return 0 ;; esac
+  local slug; slug=$(printf '%s' "$BRANCH" | tr -c 'A-Za-z0-9' '-')
+  u=${u//\{pr\}/$1}; printf '%s' "${u//\{branch\}/$slug}"
+}
+proof_step() { # proof_step <pr id> [--dry-run]
+  [ $NOPROOF = 0 ] || return 0
+  pyx -I "$CODE/scripts/proof.py" publish --repo "$P" --branch "$BRANCH" --target "$REMOTE/$TARGET" --kind "$kind" \
+    --web "$WEB" --pr "$1" --preview "$(preview_url "$1")" ${2:+"$2"} \
+    || echo "note: could not post the screenshots; the pull request itself is not affected"
+}
+
 echo "$PROJECT: $BRANCH -> $REMOTE ($SAFE_URL), pull request into $TARGET"
 echo "host: $kind${CLI:+ (via $CLI)}"
 echo "title: $TITLE"
 echo "$COMMITS"
 if [ $DRY = 1 ]; then
   [ $PUSHED = 1 ] && echo "$BRANCH is already on $REMOTE" || echo "would push $BRANCH to $REMOTE"
+  proof_step "" --dry-run
   echo "(dry run: nothing pushed, no pull request opened)"; exit 0
 fi
 
@@ -95,6 +114,7 @@ if [ -z "$CLI" ] || ! command -v "$CLI" >/dev/null 2>&1; then
   if [ -z "$CLI" ]; then echo "unknown git host: pushed only. Open the pull request into $TARGET yourself:"
   else echo "$CLI is not installed: pushed only. Open the pull request into $TARGET at:"; fi
   echo "${COMPARE:-${WEB:-$SAFE_URL}}"
+  proof_step ""
   exit 0
 fi
 
@@ -144,6 +164,8 @@ if [ -n "$EX" ]; then
   IFS=$'\t' read -r id purl state <<< "$EX"
   echo "an open pull request for $BRANCH already exists; not opening another"
   report "$id" "$purl" "$state"
+  U=$(preview_url "$id"); [ -z "$U" ] || echo "preview: $U"
+  proof_step "$id"
   exit 0
 fi
 
@@ -160,6 +182,11 @@ while :; do
   n=$((n+1)); { [ "$state" != unknown ] || [ $n -ge "${UNIGENT_PR_POLLS:-5}" ]; } && break
   sleep "${UNIGENT_PR_WAIT:-2}"
 done
-if [ -z "$id" ]; then echo "pull request opened: $(grep -Eo 'https?://[^ ]+' "$TMP/created" | head -1)"; echo "merge status: not known yet"; exit 0; fi
+if [ -z "$id" ]; then
+  echo "pull request opened: $(grep -Eo 'https?://[^ ]+' "$TMP/created" | head -1)"; echo "merge status: not known yet"
+  echo "note: run unigent pr again to post any screenshots"; exit 0
+fi
 echo "opened a pull request into $TARGET"
 report "$id" "$purl" "$state"
+U=$(preview_url "$id"); [ -z "$U" ] || echo "preview: $U"
+proof_step "$id"

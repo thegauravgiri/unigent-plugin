@@ -16,6 +16,20 @@ export type Proj = {
   branch: string
   /** the registry's Base column: the branch task branches are cut from */
   base: string
+  /** the project's other open sessions (`project-slots`): the row above holds only the latest dispatched one */
+  others?: OtherSession[]
+}
+export type OtherSession = {
+  session: string
+  taskId: string
+  level: string
+  status: string
+  summary?: string
+  question?: string
+  nextStep?: string
+  resultStatus?: string
+  resultAt?: number
+  branch?: string
 }
 export type Board = {
   projects: Proj[]

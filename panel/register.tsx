@@ -42,7 +42,7 @@ import {
   wrapLines,
 } from './model'
 import type { Col, Data, Item, Kind, Run, TabId } from './model'
-import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Nav, Proj, Row, Sent, TaskDoc } from './types'
+import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Nav, Proj, OtherSession, Row, Sent, TaskDoc } from './types'
 
 // The live board: a pane over unigent's registry, task results and running sessions. It reads the
 // owner's home and acts only through the plugin's own `unigent` command; approvals stay with
@@ -153,6 +153,7 @@ async function startPolling($: EngineInterface) {
     await refreshAgents($)
     await refreshClosable($)
     await refreshTaskDoc($)
+    await retireSwitch($)
     // a panel that was hidden and shows again moves again
     startTitle($)
   })
@@ -405,6 +406,23 @@ async function readResult($: EngineInterface, path: string, taskId: string): Pro
   }
 }
 
+/** unigent's record of a project's other open sessions (projects/<name>/sessions, written by reg.py). */
+async function readOthers($: EngineInterface, p: Proj): Promise<OtherSession[]> {
+  let text = ''
+  try {
+    text = String(await $.fs.read(`${home}/projects/${p.name}/sessions`))
+  } catch {
+    return []
+  }
+  const out: OtherSession[] = []
+  for (const line of text.split('\n')) {
+    const [session = '', taskId = '', level = '', status = ''] = line.split('\t').map(s => s.trim())
+    if (!session || session === '-' || session === p.session) continue
+    out.push({ ...(await readResult($, p.path, taskId)), session, taskId, level, status })
+  }
+  return out
+}
+
 /** A task's brief, and the newest result.md: a running task writes it in its worktree first. */
 async function readTaskDoc($: EngineInterface, path: string, taskId: string): Promise<TaskDoc> {
   const folders = [`${path}/.git/unigent/tasks/${taskId}`, `${path}/.agent/tasks/${taskId}`]
@@ -491,7 +509,11 @@ async function buildBoard($: EngineInterface): Promise<Board> {
       base: c[12] === '-' ? '' : (c[12] ?? ''),
     })
   }
-  for (const p of rows) Object.assign(p, await readResult($, p.path, p.taskId))
+  for (const p of rows) {
+    Object.assign(p, await readResult($, p.path, p.taskId))
+    const others = await readOthers($, p)
+    if (others.length) p.others = others
+  }
 
   const queued = queueTxt.split('\n').filter(l => /^\|\s*20\d\d/.test(l)).length
   const today = new Date().toISOString().slice(0, 10)
@@ -693,11 +715,13 @@ async function listAgents($: EngineInterface, projects: Proj[]): Promise<LiveAge
     const project = m?.[1] ?? proj!.name
     const level = m?.[3] ?? ''
     const shortId = String(e.id ?? String(e.sessionId).slice(0, 8))
-    const isCurrent = !!m && !!proj && proj.session === shortId
+    // unigent's record of this session: the project's row, or one of its other open sessions
+    const rec = !m || !proj ? undefined : proj.session === shortId ? proj : proj.others?.find(o => o.session === shortId)
+    const isCurrent = !!rec
     const given = m ? (history.get(`${project}/${shortId}`) ?? []) : []
     // the task it is on now; a follow-up keeps the session's name, so the ledger and registry know better
     const named = m?.[2] ?? ''
-    const registered = isCurrent && /^\d{8}-\d{4}-/.test(proj!.taskId) ? proj!.taskId : ''
+    const registered = rec && /^\d{8}-\d{4}-/.test(rec.taskId) ? rec.taskId : ''
     const taskId = given.at(-1)?.taskId ?? (registered || named)
     const goal = proj && taskId ? await goalOf($, proj.path, taskId) : ''
     const rows = await tailRows($, String(e.sessionId), 40, 120000)
@@ -736,7 +760,7 @@ async function listAgents($: EngineInterface, projects: Proj[]): Promise<LiveAge
       last: state === 'working' ? doingOf(rows) : activityOf(rows),
       said,
       isCurrent,
-      regStatus: m ? (proj?.status ?? '') : '',
+      regStatus: m ? (rec?.status ?? proj?.status ?? '') : '',
       lastAt: writtenAt.get(String(e.sessionId)) ?? 0,
       resultStatus: res ? block(res.text, 'Status').toLowerCase() : '',
       resultSummary: res ? tidy(block(res.text, 'Summary')).slice(0, 700) : '',
@@ -826,25 +850,30 @@ async function refreshStreams($: EngineInterface) {
 async function attachAgent($: EngineInterface, a: LiveAgent) {
   await update($, seen, m => ({ ...m, [a.project]: Date.now() }))
   if (selfBackground) {
-    // this orchestrator is itself a background session shown in the agent view: there is
-    // no terminal to hand over, but the agent view switches sessions natively
-    await showSwitch($, a)
+    // shown in the agent view, the owner asked for a switch at once: no confirmation first,
+    // and the steps to do it by hand only if the direct switch fails
+    void openHere($, a)
     return
   }
   // the dashboard is hidden while the agent has the window, so say how to come back first
   await update($, draft, d => ({ ...d, '#open': a.name }))
 }
 
-/** Hand the window to the agent (after the owner confirmed in the banner). */
+/** Hand the window to the agent: at once in the background, else after the owner confirmed in the banner. */
 async function openHere($: EngineInterface, a: LiveAgent) {
   ring = '' // the button that had it goes with the banner
-  await update($, draft, d => ({ ...d, '#open': '' }))
+  await update($, draft, d => ({ ...d, '#open': '', '#switch': '' }))
   try {
     const r = await $.process.run(['claude', 'attach', a.id], { cwd: home || undefined, terminal: true })
-    $.ui.toast(r.exitCode === 0 || r.exitCode === 130 ? '← back in unigent' : `← back in unigent (the agent view closed with ${r.exitCode})`)
+    const left = r.exitCode === 0 || r.exitCode === 130
+    // in the background a failed attach is only an exit code (its output went to the terminal)
+    if (!left && selfBackground) await showSwitch($, a, `claude attach exited with ${r.exitCode}`)
+    else $.ui.toast(left ? '← back in unigent' : `← back in unigent (the agent view closed with ${r.exitCode})`)
   } catch (err: any) {
     const why = String(err?.message ?? err)
-    if (/question|another program|turn/i.test(why)) {
+    if (selfBackground) {
+      await showSwitch($, a, why)
+    } else if (/question|another program|turn/i.test(why)) {
       // no surface to copy to must not turn a refused attach into a thrown error
       await Promise.resolve($.ui.copy({ text: `claude attach ${a.id}` })).catch(() => {})
       $.ui.toast(`can't open it while Claude is busy here: try again when the reply ends (attach command copied)`)
@@ -857,8 +886,9 @@ async function openHere($: EngineInterface, a: LiveAgent) {
 }
 
 /** Show how to switch the main window to this agent through the agent view, and back. */
-async function showSwitch($: EngineInterface, a: LiveAgent) {
-  await update($, draft, d => ({ ...d, '#switch': a.name }))
+async function showSwitch($: EngineInterface, a: LiveAgent, why = '') {
+  const at = await selectionNow($)
+  await update($, draft, d => ({ ...d, '#switch': a.name, '#switch-at': at, '#switch-turn': String(a.turnAt), '#switch-why': why }))
   void Promise.resolve($.ui.copy({ text: a.project })).catch(() => {})
   $.ui.toast(`← opens the agent list: pick ${a.project}'s agent · ← again and pick unigent to come back`)
 }
@@ -883,7 +913,13 @@ export async function backToBoard($: EngineInterface) {
 type Delivery = { ok: boolean; how: string; why: string }
 
 /** Answer a project's current session the unigent way (records, ledger, budget stay right). */
-async function replyProject($: EngineInterface, project: string, text: string, sessionId?: string): Promise<Delivery> {
+/** The session to name to unigent: only when the project has more than one open, else it needs none. */
+async function namedSession($: EngineInterface, project: string, session?: string): Promise<string | undefined> {
+  const p = (await read($, board)).projects.find(x => x.name === project)
+  return p?.others?.length ? session : undefined
+}
+
+async function replyProject($: EngineInterface, project: string, text: string, sessionId?: string, session?: string): Promise<Delivery> {
   const why: string[] = []
   const deliver = async (to: any, msg: string): Promise<boolean> => {
     try {
@@ -896,7 +932,8 @@ async function replyProject($: EngineInterface, project: string, text: string, s
     return false
   }
   try {
-    const r = await unigent($, ['reply', project, text], 90000)
+    const named = await namedSession($, project, session)
+    const r = await unigent($, ['reply', project, text, ...(named ? ['--session', named] : [])], 90000)
     if (r.exitCode === 0) return { ok: true, how: 'resumed', why: '' }
     if (r.exitCode === 3) {
       const live = parseLive(String(r.stdout ?? ''))
@@ -904,7 +941,7 @@ async function replyProject($: EngineInterface, project: string, text: string, s
       const ok =
         (live.to && (await deliver(live.to, msg))) || (sessionId ? await deliver({ sessionId }, msg) : false)
       if (ok) {
-        await unigent($, ['reply', '--sent', project], 60000)
+        await unigent($, ['reply', '--sent', project, ...(named ? [named] : [])], 60000)
         return { ok: true, how: 'live', why: '' }
       }
     } else {
@@ -926,7 +963,7 @@ async function sendToAgent($: EngineInterface, a: LiveAgent, text: string) {
   }))
 
   let res: Delivery = { ok: false, how: '', why: '' }
-  if (a.isCurrent) res = await replyProject($, a.project, t, a.sessionId)
+  if (a.isCurrent) res = await replyProject($, a.project, t, a.sessionId, a.id)
   if (!res.ok) {
     // an older parked session, or unigent could not reach it: message it directly
     try {
@@ -956,7 +993,10 @@ async function answerProject($: EngineInterface, p: Proj, text: string, ag?: Liv
   const t = text.trim()
   if (!t) return
   $.ui.toast(`sending to ${p.name}…`)
-  const res = await replyProject($, p.name, t, ag?.sessionId)
+  // with several open sessions the question is one session's: answer that one, not the one that speaks
+  const named = await namedSession($, p.name, p.session)
+  const to = named ? (await read($, agents)).find(a => a.project === p.name && a.id === named) : ag
+  const res = await replyProject($, p.name, t, to?.sessionId, p.session)
   if (res.ok) {
     await update($, draft, d => ({ ...d, [`answer:${p.name}`]: '' }))
     $.ui.toast(`✓ answered ${p.name} (${res.how})`)
@@ -967,9 +1007,10 @@ async function answerProject($: EngineInterface, p: Proj, text: string, ag?: Liv
   }
 }
 
-async function pauseProject($: EngineInterface, project: string) {
+async function pauseProject($: EngineInterface, project: string, session?: string) {
   try {
-    const r = await unigent($, ['pause', project], 60000)
+    const named = await namedSession($, project, session)
+    const r = await unigent($, ['pause', project, ...(named ? [named] : [])], 60000)
     $.ui.toast(r.exitCode === 0 ? `‖ ${project} paused (resume within the hour)` : `couldn't pause ${project}: ${friendly(flat(String(r.stderr || r.stdout)))}`)
   } catch (err: any) {
     $.ui.toast(`couldn't pause ${project}: ${friendly(String(err?.message ?? err))}`)
@@ -1049,7 +1090,10 @@ async function answerClose($: EngineInterface, yes: boolean) {
 // ---- banners ----------------------------------------------------------------------------
 
 const OPEN_HINT = 'Back to unigent: ← then Esc. Don\'t pick “unigent” in that list.'
+const backgroundWhy = (why: string) => `Couldn't switch from here: ${clip(why, 80)}. Do it through the agent view:`
 const switchHint = (project: string) => `Press ← in the chat, pick ${project} (name copied). ← again and pick unigent to return.`
+/** the × of each banner: its key, which the focus ring reports */
+const CLOSE_KEY = { '#open': 'open-cancel', '#switch': 'switch-ok' } as const
 
 /** Close a banner; its button had the focus ring, and Enter must not keep pointing at it. */
 export async function dismiss($: EngineInterface, banner: '#open' | '#switch') {
@@ -1057,66 +1101,109 @@ export async function dismiss($: EngineInterface, banner: '#open' | '#switch') {
   await update($, draft, d => ({ ...d, [banner]: '' }))
 }
 
-/** Before the agent takes the window: how to come back, and the button that opens it. */
-function openBanner($: EngineInterface, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
-  const name = drafts['#open'] ?? ''
-  if (!name) return null
+/** What the panel has selected: the peeked agent, the tab, the selected row and the open detail. */
+async function selectionNow($: EngineInterface): Promise<string> {
+  const [peeked, curTab, at] = await Promise.all([read($, view), read($, tab), read($, nav)])
+  return JSON.stringify([peeked, curTab, at.sel[curTab as TabId]?.id ?? '', at.open?.id ?? ''])
+}
+
+/**
+ * Take the switch banner down once it has served. Claude Code does not say which session the owner is
+ * looking at, so two signs stand in: the panel's selection has moved off the agent, or the agent got a
+ * message since (the owner reached it).
+ */
+async function retireSwitch($: EngineInterface) {
+  try {
+    const [drafts, live] = await Promise.all([read($, draft), read($, agents)])
+    const name = drafts['#switch']
+    if (!name) return
+    const turn = live.find(x => x.name === name)?.turnAt ?? 0
+    if (drafts['#switch-at'] === (await selectionNow($)) && turn <= Number(drafts['#switch-turn'])) return
+    // the ring stays where the owner has it, unless it was on the × that goes
+    if (ring === CLOSE_KEY['#switch']) ring = ''
+    await update($, draft, d => ({ ...d, '#switch': '' }))
+  } catch {}
+}
+
+/** A banner's text as the lines its box draws, so the rows counted are the rows drawn. */
+function bannerText(banner: '#open' | '#switch', project: string, cols: number, why = ''): { head: string[]; body: string[] } {
+  // two cells of border and two of padding; the heading also leaves room for " ×"
+  const inner = cols - 4
+  const title = banner === '#open' ? `Open ${project}'s chat in this window?` : `Switch the main window to ${project}`
+  const paragraphs = banner === '#open' ? [OPEN_HINT] : [...(selfBackground && why ? [backgroundWhy(why)] : []), switchHint(project)]
+  return { head: wrapLines(title, inner - 2), body: paragraphs.flatMap(p => wrapLines(p, inner)) }
+}
+
+/** A bordered notice with × at its top right; `actions` is the row of buttons under the text. */
+function bannerBox($: EngineInterface, e: any, banner: '#open' | '#switch', project: string, cols: number, actions?: any, why?: string) {
   const { Box, Text, Button } = $.ui.resolve(e)
-  const a = live.find(x => x.name === name) ?? known.get(name)
-  if (!a) return null
+  const { head, body } = bannerText(banner, project, cols, why)
   return (
-    <Box key="open-banner" flexDirection="column" marginBottom={1}>
-      <Text bold>Open {a.project}'s chat in this window?</Text>
-      <Text dimColor wrap="wrap">
-        {OPEN_HINT}
-      </Text>
-      <Box gap={2}>
-        <Button key="open-now" variant="primary" autoFocus onPress={() => {
-            void openHere($, a)
-          }}>
-          Open
-        </Button>
-        <Button key="open-cancel" plain onPress={() => dismiss($, '#open')}>
-          <Text dimColor>cancel</Text>
+    <Box key={`${banner.slice(1)}-banner`} flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} marginBottom={1}>
+      <Box>
+        <Text bold>{fit(head[0] ?? '', cols - 5)}</Text>
+        <Button key={CLOSE_KEY[banner]} plain onPress={() => dismiss($, banner)}>
+          <Text color="cyan" bold>×</Text>
         </Button>
       </Box>
+      {head.slice(1).map((l, i) => (
+        <Text key={`h-${i}`} bold>
+          {l}
+        </Text>
+      ))}
+      {body.map((l, i) => (
+        <Text key={`l-${i}`} dimColor>
+          {l}
+        </Text>
+      ))}
+      {actions}
     </Box>
   )
 }
 
-/** While this orchestrator runs in the background: how to switch the main window. */
-function switchBanner($: EngineInterface, e: any, drafts: Record<string, string>, live: LiveAgent[]) {
-  const name = drafts['#switch'] ?? ''
+/** Before the agent takes the window: how to come back, and the button that opens it. */
+function openBanner($: EngineInterface, e: any, drafts: Record<string, string>, live: LiveAgent[], cols: number) {
+  const name = drafts['#open'] ?? ''
   if (!name) return null
-  const { Box, Text, Button } = $.ui.resolve(e)
+  const { Box, Button } = $.ui.resolve(e)
   const a = live.find(x => x.name === name) ?? known.get(name)
   if (!a) return null
-  return (
-    <Box key="switch-banner" flexDirection="column" marginBottom={1}>
-      <Text bold>Switch the main window to {a.project}</Text>
-      <Text dimColor wrap="wrap">
-        {switchHint(a.project)}
-      </Text>
-      <Button key="switch-ok" plain onPress={() => dismiss($, '#switch')}>
-        <Text dimColor>got it</Text>
+  return bannerBox(
+    $,
+    e,
+    '#open',
+    a.project,
+    cols,
+    <Box>
+      <Button key="open-now" variant="primary" autoFocus onPress={() => {
+          void openHere($, a)
+        }}>
+        Open
       </Button>
-    </Box>
+    </Box>,
   )
+}
+
+/** While the window cannot be handed over: how to switch it to the agent. */
+function switchBanner($: EngineInterface, e: any, drafts: Record<string, string>, live: LiveAgent[], cols: number) {
+  const name = drafts['#switch'] ?? ''
+  if (!name) return null
+  const a = live.find(x => x.name === name) ?? known.get(name)
+  return a ? bannerBox($, e, '#switch', a.project, cols, undefined, drafts['#switch-why']) : null
 }
 
 /** The rows the banners take, so the list below them shrinks by as much; 0 when none shows. */
 function bannerRows(drafts: Record<string, string>, live: LiveAgent[], cols: number): number {
-  const agentAt = (key: string) => {
-    const name = drafts[key] ?? ''
-    return name ? (live.find(x => x.name === name) ?? known.get(name)) : undefined
+  let rows = 0
+  for (const banner of ['#open', '#switch'] as const) {
+    const name = drafts[banner] ?? ''
+    const a = name ? (live.find(x => x.name === name) ?? known.get(name)) : undefined
+    if (!a) continue
+    const { head, body } = bannerText(banner, a.project, cols, drafts['#switch-why'])
+    // two borders and the blank row under the box; the open banner also has its button
+    rows += head.length + body.length + 3 + (banner === '#open' ? 1 : 0)
   }
-  const lines = (s: string) => wrapLines(s, cols).length
-  const opening = agentAt('#open')
-  const switching = agentAt('#switch')
-  return (
-    (opening ? lines(`Open ${opening.project}'s chat in this window?`) + lines(OPEN_HINT) + 2 : 0) +
-    (switching ? lines(`Switch the main window to ${switching.project}`) + lines(switchHint(switching.project)) + 2 : 0)
-  )
+  return rows
 }
 
 // ---- the board's state, shared by the drawing and the keys ---------------------------------
@@ -1235,8 +1322,13 @@ async function takeKey($: EngineInterface, e: any): Promise<boolean> {
   if (e.ctrl || e.meta) return false
   const key = String(e.key)
   const [drafts, live, peeked] = await Promise.all([read($, draft), read($, agents), read($, view)])
-  // a banner waits for its own buttons
-  if (bannerRows(drafts, live, 80) > 0) return false
+  // a banner waits for its own buttons; Esc closes it, and only the next Esc goes back
+  if (bannerRows(drafts, live, 80) > 0) {
+    if (key !== 'escape') return false
+    ring = ''
+    await update($, draft, d => ({ ...d, '#open': '', '#switch': '' }))
+    return true
+  }
   if (peeked) {
     if (key !== 'escape') return false
     ring = ''
@@ -1498,8 +1590,8 @@ async function renderBoard($: EngineInterface, e: any) {
   const frame = (body: any) => (
     <Box flexDirection="column">
       <Box flexDirection="column" marginLeft={1} marginTop={pad} marginBottom={pad}>
-        {openBanner($, e, drafts, data.agents)}
-        {switchBanner($, e, drafts, data.agents)}
+        {openBanner($, e, drafts, data.agents, cols)}
+        {switchBanner($, e, drafts, data.agents, cols)}
         <Box flexDirection="column" marginBottom={pad}>
           {title}
         </Box>
@@ -1641,7 +1733,7 @@ async function renderBoard($: EngineInterface, e: any) {
                   if (x.a === 'chat') return void attachAgent($, ag!)
                   if (x.a === 'peek') return openAgent($, ag!)
                   await flag(`pause?:${d.title}`)
-                  if (asking) void pauseProject($, d.title)
+                  if (asking) void pauseProject($, d.title, d.agent?.id)
                 }}
               >
                 <Text color={x.a !== 'pause' ? 'cyan' : asking ? 'yellow' : undefined}>{x.text}</Text>
@@ -2099,8 +2191,8 @@ async function renderAgent($: EngineInterface, e: any, name: string) {
 
   return (
     <Box flexDirection="column">
-      {openBanner($, e, drafts, list)}
-      {switchBanner($, e, drafts, list)}
+      {openBanner($, e, drafts, list, cols)}
+      {switchBanner($, e, drafts, list, cols)}
       <Box>
         <Button key="back" plain hotkey="b" onPress={() => backToBoard($)}>
           <Text bold>{fit(`← ${a.project}`, cols - (narrow ? 12 : 18) - 3)}</Text>
@@ -2183,7 +2275,7 @@ async function renderAgent($: EngineInterface, e: any, name: string) {
               plain
               onPress={async () => {
                 await toggle(`pause?:${a.project}`)
-                if (pauseAsk) void pauseProject($, a.project)
+                if (pauseAsk) void pauseProject($, a.project, a.id)
               }}
             >
               <Text color={pauseAsk ? 'yellow' : undefined} dimColor={!pauseAsk}>

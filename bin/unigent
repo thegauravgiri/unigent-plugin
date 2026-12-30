@@ -13,6 +13,8 @@ case "$cmd" in
     exec bash "$S/$cmd.sh" "$@" ;;
   prefs)      exec $UNIGENT_PY -I "$S/prefs.py" "$@" ;;
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
+  proof)      [ "${1:-}" = build ] || { echo "unigent: usage: unigent proof build <proof dir>" >&2; exit 2; }
+              exec $UNIGENT_PY -I "$S/proof.py" "$@" ;;
   reg)        exec $UNIGENT_PY -I "$S/reg.py" "$@" ;;
   project)    exec $UNIGENT_PY -I "$S/projcfg.py" "$@" ;;
   baseline)   exec $UNIGENT_PY -I "$S/projcfg.py" baseline "$@" ;;
@@ -22,6 +24,7 @@ case "$cmd" in
   lessons)    exec $UNIGENT_PY -I "$S/lessons.py" "$@" ;;
   report)     exec $UNIGENT_PY -I "$S/report.py" "$@" ;;
   trial-report) exec $UNIGENT_PY -I "$S/trial_report.py" "$@" ;;
+  result)     exec $UNIGENT_PY -I "$S/result.py" "$@" ;;
   home)       exec $UNIGENT_PY -I "$S/hooks/hook.py" home "$@" ;;
   sync)       exec $UNIGENT_PY -I "$S/hooks/hook.py" sync "$@" ;;
   template)   f="$CODE/templates/${1:?usage: unigent template <task-brief|task-result|handoff|bootstrap-brief>}.md"
@@ -33,15 +36,16 @@ case "$cmd" in
 unigent: route work to background Claude Code sessions, one per project.
 
   unigent status                         every project's state, usage, queue
-  unigent dispatch <project> <L0-L3> <brief> [--resume] [--approved] [--bootstrap] [--dry-run]
-  unigent dispatch --sent <project> <level>   record a follow-up sent in place to a live session
-  unigent pause <project>                stop its live session on purpose (Status=paused); resume within the hour
+  unigent dispatch <project> <L0-L3> <brief> [--resume] [--approved] [--bootstrap [--local]] [--dry-run]
+  unigent dispatch --sent <project> <level> [session]   record a follow-up sent in place to a live session
+  unigent pause <project> [session]      stop its live session on purpose (Status=paused); resume within the hour
   unigent close <project> [session] [--finished]   stop finished task sessions (keeps conversation and worktree); no session: list them
   unigent questions                      what waiting sessions are asking
-  unigent reply <project> "<answer>"     continue a waiting session with your words
+  unigent reply <project> "<answer>" [--session ID]   continue a waiting session with your words
   unigent push <project> [branch] [--dry-run]
   unigent release <project> [--dry-run]  fast-forward the base branch from the shared working branch; pushes nothing
-  unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F]   push and open a pull request into Base
+  unigent pr <project> [branch] [--dry-run] [--title T] [--body-file F] [--no-proof]   push and open a pull request into Base
+  unigent proof build <dir>              (task sessions) the review PDF and the comment's GIF from captured files
   unigent prefs [set <key> project=|group=|owner=<name> <value> | unset <key> <scope>=<name>]
                                          your preferences, e.g. which gh account to push with
   unigent onboard ... | discover | cleanup [project] [--dry-run]
@@ -50,11 +54,13 @@ unigent: route work to background Claude Code sessions, one per project.
   unigent confirm <task> [note]          confirm that a merged live change works on the live system
   unigent lessons [--dry-run]            review knowledge/inbox.md: dedupe, group, write draft proposals (applies nothing)
   unigent report [--since DATE]          your usage from the ledger and inbox: counts, times, suggestions
+  unigent report --tokens [--since DATE]   cost per orchestrator and task level, at list prices
   unigent trial-report [--since DATE]    plan-critic trial: metrics and the keep/drop rule
-  unigent reg get|set|list|rm ...        registry rows
+  unigent reg get|set|list|rm|sessions ...   registry rows and each project's open sessions
   unigent project show|detect|write ...  worktree setup commands and test command of a project (onboard --setup sets them)
   unigent baseline record|diff|status [project] [--commit SHA]   known test failures of a base commit
   unigent home <project>                 folder of the project's latest task
+  unigent result <project> [task]        the lines of that task's result a report needs
   unigent template <name>                print a brief or result template
   unigent setup [home] [--roots <dir>]   one-time setup;  unigent start [--new]  open the orchestrator
   unigent dev-mode on|off|status         run the local plugin checkout (or its shared branch's worktree) instead of the published one

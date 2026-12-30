@@ -311,7 +311,7 @@ def missing_tool(text, code):
         or re.search(r"(?m)^(?:env: |sh: \d+: )?'?([A-Za-z0-9_.+-]+)'?: No such file or directory$", text or "")
     if not m and code != 127:
         return None
-    tool = m.group(1) if m else "a command"
+    tool = m.group(1) if m else "a command (exit 127)"
     if tool in ("pnpm", "yarn"):
         hint = "run `corepack enable` once (it ships with Node), or add the directory holding it to PATH"
     elif tool in ("uv", "poetry", "pipx"):
@@ -401,7 +401,7 @@ def run_setup(row, wt, log, status):
         lines.append(scrub(s))
     f.write(f"# worktree setup {datetime.datetime.now().isoformat(timespec='seconds')} in {wt}\n")
     do_copies(cfg, row["Path"], wt, say)
-    start, result, failed = time.time(), "ok", ""
+    start, result, failed, missing = time.time(), "ok", "", None
     for i, cmd in enumerate(cfg["setup"]):
         left = total - (time.time() - start)
         if left <= 0:
@@ -430,6 +430,7 @@ def run_setup(row, wt, log, status):
             if mt:
                 result = f"failed (exit {code}; {mt[0]}: command not found. Fix: {mt[1]})"
                 say(f"missing tool: {mt[0]}. Fix: {mt[1]}")
+                missing = mt
             lines.extend(tail)
             break
     f.close()
@@ -442,6 +443,29 @@ def run_setup(row, wt, log, status):
     else:
         print(f"setup: {result} at `{scrub(failed)}`; not run or incomplete: " + "; ".join(scrub(c) for c in left_cmds)
               + f"; log {log}. Last output: " + " | ".join(lines[-6:]))
+    say_missing(row["Project"], missing, result == "ok")
+
+
+def say_missing(name, missing, ok):
+    """A missing command fails every dispatch the same way: say so on a line of its own, once, until setup works
+    again or another command is missing."""
+    seen = os.path.join(home(), "projects", name, "setup-missing")
+    if ok:
+        if os.path.exists(seen):
+            os.remove(seen)
+        return
+    if not missing:
+        return
+    try:
+        if open(seen, encoding="utf-8").read().strip() == missing[0]:
+            return
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(seen), exist_ok=True)
+    with open(seen, "w", encoding="utf-8", newline="\n") as f:
+        f.write(missing[0] + "\n")
+    print(f"ATTENTION: {name} setup needs '{missing[0]}', which is not installed here; every dispatch will fail the "
+          f"same way until it is. Fix: {missing[1]}")
 
 
 # ---- test output -> failing ids -----------------------------------------------------------------------------------

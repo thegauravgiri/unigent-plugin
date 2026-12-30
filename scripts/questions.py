@@ -3,8 +3,9 @@
 
   questions.py                 every unigent session that is waiting for input, with its question
   questions.py --hook          for the orchestrator's UserPromptSubmit hook: prints hook JSON with the
-                               questions as context, full text the first time a question is seen and a
-                               one-line reminder after that; prints nothing when no session is waiting
+                               questions as context: full text the first time a question is seen, with a
+                               one-line reminder of the older ones beside it; prints nothing when nothing
+                               is new, because the context is paid for again on every later turn
 
 A session counts as waiting when `claude agents` shows it blocked (needs input) or done with a question
 pending. The question is read from the session's transcript: a pending AskUserQuestion (questions and
@@ -88,7 +89,8 @@ def pending(path):
 
 def waiting():
     _, _, _, rows = reg.load()
-    by_session = {r["Session"]: r for r in rows if r["Session"] not in ("-", "")}
+    by_session = {x["Session"]: x for r in rows for x in reg.records(r) if x["Session"] not in ("-", "")}
+    many = {r["Project"] for r in rows if sum(x["Session"] not in ("-", "") for x in reg.records(r)) > 1}
     out = []
     for s in agents():
         if s.get("kind") != "background" or s.get("id") not in by_session:
@@ -108,7 +110,7 @@ def waiting():
             word = re.sub(r"[ -]", "", m.group(1).lower()) if m else ""
             if word.startswith("done"):
                 continue  # a finished result is reported through status and result.md, never shown as a question
-            q = re.search(r"^[ \t>*_-]*Question[*_]*\s*:[*_]*\s*([\s\S]*?)(?=^[ \t>*_-]*(?:Lesson candidate|Next step|Evidence|Files changed|Branch|Open questions)[*_]*\s*:|\Z)",
+            q = re.search(r"^[ \t>*_-]*Question[*_]*\s*:[*_]*\s*([\s\S]*?)(?=^[ \t>*_-]*(?:Lesson candidate|Next step|Evidence|Files changed|Branch|Verify|Open questions)[*_]*\s*:|\Z)",
                           text, re.M | re.I)
             if word.startswith(("needsinput", "blocked")):
                 kind = "question"
@@ -121,7 +123,9 @@ def waiting():
                 continue  # ended normally without asking anything
         live = bool(s.get("pid")) and s.get("status") == "idle"
         out.append({"project": row["Project"], "id": s["id"], "task": row["Task ID"], "kind": kind,
-                    "key": f"{s['id']}:{key}", "text": text, "name": s.get("name", ""), "live": live})
+                    "key": f"{s['id']}:{key}", "text": text, "name": s.get("name", ""), "live": live,
+                    "pick": f" --session {s['id']}" if row["Project"] in many else "",
+                    "sent": f" {s['id']}" if row["Project"] in many else ""})
     return out
 
 
@@ -139,13 +143,13 @@ def main():
             print("No session is waiting for you.")
         for x in items:
             label = {"question": "asks", "permission": "needs permission", "message": "is waiting"}[x["kind"]]
-            how = (f"answer: SendMessage to {x['name']}" if x["live"] else f"answer: unigent reply {x['project']} \"<answer>\"")
+            how = (f"answer: SendMessage to {x['name']}" if x["live"] else f"answer: unigent reply {x['project']} \"<answer>\"{x['pick']}")
             print(f"## {x['project']} (session {x['id']}, task {x['task']}) {label} [{how}]:\n{x['text']}\n")
         return
     if not items:
         return
     seen = set(open(SEEN).read().split()) if os.path.isfile(SEEN) else set()
-    parts = []
+    parts, new = [], False
     for x in items:
         if x["key"] in seen:
             parts.append(f"- Still waiting: {x['project']} (session {x['id']}).")
@@ -153,6 +157,9 @@ def main():
             tag = f" [live: {x['name']}]" if x["live"] else ""
             parts.append(f"- NEW from {x['project']} (session {x['id']}, task {x['task']}){tag}, {x['kind']}:\n{x['text']}")
             seen.add(x["key"])
+            new = True
+    if not new:
+        return
     os.makedirs(os.path.dirname(SEEN), exist_ok=True)
     with open(SEEN, "w") as f:
         f.write("\n".join(sorted(seen)))
@@ -161,7 +168,9 @@ def main():
            "after the owner does, with their words, never for them: for a [live] session call SendMessage to its "
            "name with the message 'Reply from the owner (relayed by the orchestrator): <their words, verbatim>', then run "
            "unigent reply --sent <project>; "
-           "otherwise run unigent reply <project> \"<their words>\". A permission prompt is approved with "
+           "otherwise run unigent reply <project> \"<their words>\". When a project has several sessions, add the "
+           "session ID: unigent reply --sent <project> <session>, or unigent reply <project> \"<their words>\" "
+           "--session <session>. A permission prompt is approved with "
            "`claude attach <id>`.\n" + "\n".join(parts))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}))
 

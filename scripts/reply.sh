@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# reply.sh <project> "<answer>" [--context "<facts>" | --context-file F] [--checks light|full]
+# reply.sh <project> "<answer>" [--session <session|task>] [--context "<facts>" | --context-file F] [--checks light|full]
 # Passes the owner's answer, verbatim, to the project's waiting session, which continues in the background
 # from its saved conversation (same session ID where Claude Code allows; a new ID is recorded if not).
 # A fresh watchdog covers it. The answer is only ever the owner's own words. Facts the orchestrator has
@@ -7,27 +7,30 @@
 # the task folder (replies.md), so owner words and orchestrator facts can be told apart later.
 # --checks light adds one line asking for proportionate verification of a small follow-up; without it (or with
 # full) the message is exactly as before.
+# With several open sessions, the one that is waiting is answered; if more than one waits, --session names it.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
-# reply.sh --sent <project>: record an answer the orchestrator delivered in place with SendMessage.
+# reply.sh --sent <project> [session]: record an answer the orchestrator delivered in place with SendMessage.
 if [ "${1:-}" = --sent ]; then
-  PROJECT=${2:?usage: reply.sh --sent <project>}
-  SHORT=$(reg get "$PROJECT" Session); LEVEL=$(reg get "$PROJECT" Level); TASK_ID=$(reg get "$PROJECT" "Task ID")
+  PROJECT=${2:?usage: reply.sh --sent <project> [session]}
+  SHORT=$(pick_session "$PROJECT" "${3:-}" "needs-input failed")
+  LEVEL=$(reg sget "$PROJECT" "$SHORT" Level || reg get "$PROJECT" Level); TASK_ID=$(reg sget "$PROJECT" "$SHORT" "Task ID" || reg get "$PROJECT" "Task ID")
   read -r _ _ BUDGET < <(level_defaults "$LEVEL") || die "registry level for $PROJECT is '$LEVEL'"
-  reg set "$PROJECT" Status=working Paused=-
+  if [ "$SHORT" = "-" ]; then reg set "$PROJECT" Status=working Paused=-; else reg sset "$PROJECT" "$SHORT" Status=working Paused=-; fi
   ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" replied "$SHORT (message, in place)"
-  nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT" "$BUDGET" >/dev/null 2>&1 &
+  nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT" "$BUDGET" "$TASK_ID" >/dev/null 2>&1 &
   disown || true
   echo "recorded: $PROJECT session $SHORT working again in place (budget ${BUDGET}m)"
   exit 0
 fi
-USAGE='usage: reply.sh <project> "<answer>" [--context "<facts>" | --context-file F] [--checks light|full]   |   reply.sh --sent <project>'
-ARGS=() CONTEXT="" HAVE_CTX=0 CHECKS=full
+USAGE='usage: reply.sh <project> "<answer>" [--context "<facts>" | --context-file F] [--checks light|full] [--session <session|task>]   |   reply.sh --sent <project> [session]'
+ARGS=() CONTEXT="" HAVE_CTX=0 CHECKS=full SEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --context) [ $# -ge 2 ] || die "$USAGE"; CONTEXT=$2; HAVE_CTX=1; shift 2 ;;
     --context-file) [ $# -ge 2 ] || die "$USAGE"; [ -f "$2" ] || die "no such context file: $2"; CONTEXT=$(cat "$2"); HAVE_CTX=1; shift 2 ;;
     --checks) [ $# -ge 2 ] || die "$USAGE"; case "$2" in light|full) CHECKS=$2 ;; *) die "--checks takes light or full, not '$2'" ;; esac; shift 2 ;;
+    --session) [ $# -ge 2 ] || die "$USAGE"; SEL=$2; shift 2 ;;
     *) ARGS+=("$1"); shift ;;
   esac
 done
@@ -35,8 +38,9 @@ done
 PROJECT=${ARGS[0]} ANSWER=${ARGS[1]}
 [ "$HAVE_CTX" = 0 ] || [ -n "${CONTEXT//[[:space:]]/}" ] || HAVE_CTX=0
 P=$(reg get "$PROJECT" Path) || die "unknown project: $PROJECT"
-SHORT=$(reg get "$PROJECT" Session); LEVEL=$(reg get "$PROJECT" Level); TASK_ID=$(reg get "$PROJECT" "Task ID")
+SHORT=$(pick_session "$PROJECT" "$SEL" "needs-input failed")
 [ "$SHORT" != "-" ] || die "$PROJECT has no session"
+LEVEL=$(reg sget "$PROJECT" "$SHORT" Level); TASK_ID=$(reg sget "$PROJECT" "$SHORT" "Task ID")
 STATE=$(state_of "$SHORT")
 case "$STATE" in
   blocked|done|stopped) ;;
@@ -76,7 +80,7 @@ if [ -n "$LIVE" ] && [ "${UNIGENT_REPLY_RESTART:-0}" != 1 ]; then
   echo "  message: Reply from the owner (relayed by the orchestrator): $ANSWER"
   [ -z "$CTX_PART" ] || { echo; echo "  $CTX_PART"; }
   [ -z "$CHK_PART" ] || { echo; echo "  $CHK_PART"; }
-  echo "then, once SendMessage succeeded: unigent reply --sent $PROJECT"
+  echo "then, once SendMessage succeeded: unigent reply --sent $PROJECT$(many_sessions "$PROJECT" && echo " $SHORT" || true)"
   echo "(or rerun with UNIGENT_REPLY_RESTART=1 to stop and resume it instead)"
   exit 3
 fi
@@ -84,7 +88,8 @@ fi
 # A session that ended its turn with a question has exited (state done): `--resume <id> --bg` continues it
 # under the same ID. One still holding a dialog open (blocked) is stopped first, or resume would fork a copy.
 if [ "$STATE" = blocked ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
-session_args "$LEVEL" "$PROJECT"
+TH=$(task_home "$P" "$TASK_ID")
+session_args "$LEVEL" "$PROJECT" "$TH"/brief*.md   # a skill the brief names stays available
 MSG="Reply from the owner (relayed by the orchestrator) to your last question or request:
 
 $ANSWER
@@ -106,8 +111,8 @@ print(ss[0]["id"] if ss else "")' "$PROJECT-$TASK_ID-$LEVEL")
 fi
 [ -n "$NEW" ] || { echo "$OUT" >&2; die "resumed, but could not find the session again; check claude agents"; }
 
-reg set "$PROJECT" Status=working Paused=- "Session=$NEW"
+reg sset "$PROJECT" "$SHORT" Status=working Paused=- "Session=$NEW"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" replied "$SHORT->$NEW${CTX_PART:+ (with orchestrator context)}${CHK_PART:+ (checks light)}"
-nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$NEW" "$BUDGET" >/dev/null 2>&1 &
+nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$NEW" "$BUDGET" "$TASK_ID" >/dev/null 2>&1 &
 disown || true
 echo "answered $PROJECT: session $SHORT resumed as $NEW, working again (budget ${BUDGET}m)"

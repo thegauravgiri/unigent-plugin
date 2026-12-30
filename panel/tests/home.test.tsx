@@ -112,6 +112,26 @@ test('home from ~/.config/unigent/home, binary from the plugin', async ($, on) =
   await ui.unmount()
 })
 
+test('a second open session that waits is the one answered, by name', async ($, on) => {
+  const ran = machine(on, {
+    '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
+    '/home/sample/uhome/registry.md':
+      '| Project | Path | Status | Session | Task | Updated | Task ID | Level |\n|---|---|---|---|---|---|---|---|\n' +
+      '| shop-api | /work/shop-api | working | bbbb2222 | export | - | 20260101-1000-export | L2 |\n',
+    '/home/sample/uhome/projects/shop-api/sessions': 'aaaa1111\t20260101-0900-sample-task\tL3\tneeds-input\t-\n',
+    '/work/shop-api/.git/unigent/tasks/20260101-0900-sample-task/result.md':
+      '# Task result\nStatus: needs input\nQuestion: Count all rows (A) or only the shown ones (B)?\n',
+  })
+  await $.command.run({ command: 'unigent', args: '' } as any)
+  const ui = await mount($, 'terminal')
+  expect(JSON.stringify(await ui.drawn())).toContain('Count all rows')
+  await ui.press({ key: 'row-shop-api' })
+  await ui.input({ key: 'ans-shop-api', text: 'A' })
+  const reply = ran.find(r => r.argv.includes('reply'))!
+  expect(reply.argv.slice(2)).toEqual(['reply', 'shop-api', 'A', '--session', 'aaaa1111'])
+  await ui.unmount()
+})
+
 // every session loads the plugin: nothing opens or polls anywhere but the orchestrator
 function sessionStubs(on: any, cwd: string) {
   on('session.cwd', () => ({ value: cwd }))
@@ -147,23 +167,25 @@ test('in an agent session /unigent starts polling, once', async ($, on) => {
   expect(timers).toEqual([6000, 2500])
 })
 
-// opening an agent: confirm first, then the terminal handover
+// opening an agent: in a terminal confirm first, in the background switch at once
 const AGENT = { name: 'shop-api-20260101-0900-sample-task-L1', id: 'aaaa1111' }
 const agentRow = { name: AGENT.name, id: AGENT.id, sessionId: 'aaaa1111-0000', state: 'blocked' }
 
-async function attachSetup($: any, on: any, attach: () => any, self?: 'background' | 'interactive', ownClock = false) {
+async function attachSetup($: any, on: any, attach: () => any, self?: 'background' | 'interactive', ownClock = false, files: Record<string, string> = {}) {
   const copied: string[] = []
   const toasts: string[] = []
   const attached: { argv: string[]; terminal?: boolean; cwd?: string }[] = []
   const agents = [agentRow, ...(self ? [{ sessionId: 'cccc3333', kind: self }] : [])]
+  // one object, so a test can add files while the panel runs
+  Object.assign(files, {
+    '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
+    '/home/sample/uhome/registry.md':
+      '| Project | Path | Status | Session | Task | Updated | Task ID | Level |\n|---|---|---|---|---|---|---|---|\n' +
+      `| shop-api | /work/shop-api | working | ${AGENT.id} | search | - | 20260101-0900-sample-task | L1 |\n`,
+  })
   machine(
     on,
-    {
-      '/home/sample/.config/unigent/home': '/home/sample/uhome\n',
-      '/home/sample/uhome/registry.md':
-        '| Project | Path | Status | Session | Task | Updated | Task ID | Level |\n|---|---|---|---|---|---|---|---|\n' +
-        `| shop-api | /work/shop-api | working | ${AGENT.id} | search | - | 20260101-0900-sample-task | L1 |\n`,
-    },
+    files,
     { HOME: '/home/sample' },
     [],
     false,
@@ -232,15 +254,105 @@ test('open-now resolves although claude attach never returns', async ($, on) => 
   await ui.unmount()
 })
 
-test('background orchestrator: chat shows the switch banner and hands over nothing', async ($, on) => {
+test('background orchestrator: chat tries the direct switch first, with no banner', async ($, on) => {
   const { attached, copied } = await attachSetup($, on, OK, 'background')
   const ui = await mount($, 'terminal')
   await ui.press({ key: 'attach-main' })
+  expect(attached).toEqual([{ argv: ['claude', 'attach', AGENT.id], terminal: true, cwd: '/home/sample/uhome' }])
+  for (const key of ['open-now', 'switch-ok']) expect(await ui.find({ key })).toBeUndefined()
+  expect(copied).toEqual([])
+  await ui.unmount()
+})
+
+for (const [how, attach, why] of [
+  ['refused', () => ({ deny: 'no terminal to hand over' }), 'no terminal to hand over'],
+  ['refused while busy', () => ({ deny: 'a question is open' }), 'a question is open'],
+  ['ending in an error', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }), 'claude attach exited with 1'],
+] as const) {
+  test(`background orchestrator: a switch ${how} falls back to the notice, with the reason`, async ($, on) => {
+    const { attached, copied } = await attachSetup($, on, attach, 'background')
+    const ui = await mount($, 'terminal')
+    await ui.press({ key: 'attach-main' })
+    expect(attached.length).toBe(1)
+    expect(await ui.find({ key: 'switch-ok' })).toBeDefined()
+    const drawn = await drawnText(ui)
+    expect(drawn).toContain('Switch the main window to')
+    // the reason is wrapped over the box's lines
+    for (const word of why.split(' ')) expect(drawn).toContain(word)
+    expect(copied).toEqual(['shop-api'])
+    await ui.unmount()
+  })
+}
+
+test('background orchestrator: the press resolves although claude attach never returns', async ($, on) => {
+  const clock = mock.clock(on)
+  const never = async () => {
+    await clock.sleep(1e12)
+    return OK()
+  }
+  const { attached } = await attachSetup($, on, never, 'background', true)
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  expect(attached.length).toBe(1)
+  expect(await ui.find({ key: 'switch-ok' })).toBeUndefined()
+  await ui.unmount()
+})
+
+// the notice only comes after a direct switch that did not work
+const REFUSED = () => ({ deny: 'no terminal to hand over' })
+
+test('the switch banner is a box that says why; × closes it', async ($, on) => {
+  await attachSetup($, on, REFUSED, 'background')
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  const drawn = await drawnText(ui)
+  expect(drawn).toContain('"borderStyle":"round"')
+  expect(drawn).toContain("Couldn't switch from here")
+  expect(drawn).not.toContain('got it')
+  await ui.press({ key: 'switch-ok' })
+  expect(await ui.find({ key: 'switch-ok' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the switch banner stays over a refresh, and goes on the first one after the owner moved off the agent', async ($, on) => {
+  const clock = mock.clock(on)
+  await attachSetup($, on, REFUSED, 'background', true)
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  await clock.advance(6000)
   expect(await ui.find({ key: 'switch-ok' })).toBeDefined()
-  expect(await ui.find({ key: 'open-now' })).toBeUndefined()
-  expect(await drawnText(ui)).toContain('Switch the main window to')
-  expect(copied).toEqual(['shop-api'])
-  expect(attached).toEqual([])
+  await ui.press({ key: 'back' })
+  await clock.advance(6000)
+  expect(await ui.find({ key: 'switch-ok' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the switch banner closes once the agent has a new message: the owner reached it', async ($, on) => {
+  const clock = mock.clock(on)
+  const files: Record<string, string> = {}
+  const log = '/home/sample/.claude/projects/p/aaaa1111-0000.jsonl'
+  on('fs.list', (_: any, e: any) => ({
+    value: e.path === '/home/sample/.claude/projects' ? [{ name: 'p', kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false }] : [],
+  }))
+  stats[log] = 200
+  await attachSetup($, on, REFUSED, 'background', true, files)
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  await clock.advance(6000)
+  expect(await ui.find({ key: 'switch-ok' })).toBeDefined()
+  files[log] = JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { content: 'hello' } }) + '\n'
+  await clock.advance(6000)
+  expect(await ui.find({ key: 'switch-ok' })).toBeUndefined()
+  delete stats[log]
+  await ui.unmount()
+})
+
+test('a refused attach outside the background gives the steps without the reason line', async ($, on) => {
+  await attachSetup($, on, () => ({ deny: 'no terminal to hand over' }))
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'attach-main' })
+  await ui.press({ key: 'open-now' })
+  expect(await drawnText(ui)).not.toContain("Couldn't switch from here")
   await ui.unmount()
 })
 

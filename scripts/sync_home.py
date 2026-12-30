@@ -5,6 +5,7 @@
   plugin update reaches the orchestrator with no links: works on Windows as well as macOS and Linux.
 - Records the plugin path in ~/.config/unigent/code, which <home>/start uses to open the orchestrator.
 - Adds new permission rules from the plugin's home settings template (never removes the owner's own).
+- Adds the template's autoCompactWindow when the home has none; a value the owner set is never changed.
 - Moves homes from the 0.1 layout: drops the scripts/ and templates/ links into the plugin, and points
   CLAUDE.md at the copied rules.
 In dev mode (~/.config/unigent/dev holds a checkout path) the checkout is used instead of the install.
@@ -57,6 +58,11 @@ def main():
     write_if_changed(os.path.join(CFG, "code"), code + "\n")
     rules = open(os.path.join(code, "templates", "orchestrator.md"), encoding="utf-8").read()
     write_if_changed(os.path.join(home, ".unigent", "orchestrator.md"), rules)
+    try:   # rarely needed procedures the rules point at; inside the home, so reading them needs no permission
+        with open(os.path.join(code, "templates", "orchestrator-procedures.md"), encoding="utf-8") as f:
+            write_if_changed(os.path.join(home, ".unigent", "procedures.md"), f.read())
+    except FileNotFoundError:
+        pass
     write_if_changed(os.path.join(home, "start"), START, stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     gi = os.path.join(home, ".gitignore")
@@ -75,7 +81,7 @@ def main():
     if "@templates/orchestrator.md" in text:
         write_if_changed(cm, text.replace("@templates/orchestrator.md", "@.unigent/orchestrator.md") + "\n")
 
-    # permissions: add the template's rules the home does not have yet
+    # settings: add the template's permission rules and compact window where the home does not have them yet
     sp = os.path.join(home, ".claude", "settings.json")
     try:
         tpl = json.load(open(os.path.join(code, "templates", "home", "settings.json")))
@@ -90,6 +96,11 @@ def main():
             if rule not in have and not any(rule in perms.get(k, []) for k in ("allow", "ask", "deny")):
                 have.append(rule)
                 changed = True
+    # The orchestrator's cost is mostly re-reading its own context, so it compacts earlier. Only when the key is
+    # missing: whatever the owner put there stays.
+    if "autoCompactWindow" in tpl and "autoCompactWindow" not in cur:
+        cur["autoCompactWindow"] = tpl["autoCompactWindow"]
+        changed = True
     if changed:
         write_if_changed(sp, json.dumps(cur, indent=2) + "\n")
 

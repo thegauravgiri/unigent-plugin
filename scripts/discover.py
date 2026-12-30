@@ -4,7 +4,7 @@
   discover.py [--json] [--all]
 
 Scans the roots in unigent/roots (one path per line; default ~/Developer), two levels deep.
-A candidate is a git repository root, or a folder with a CLAUDE.md or AGENTS.md that is not inside one.
+A candidate is a git repository root, or a folder with a CLAUDE.md, AGENTS.md or CLAUDE.local.md that is not inside one.
 Skips unigent itself, temp/, node_modules and projects already registered (unless --all).
 Prints a numbered table sorted by last commit (newest first), with a suggested project name.
 Run with `python3 -I`.
@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from paths import home, CODE, canon  # noqa: E402
+from paths import home, CODE, canon, has_rules, local_rules, rules_in  # noqa: E402
 ROOT = home()
 import reg  # noqa: E402
 
@@ -51,7 +51,7 @@ def scan():
             if name.startswith(".") or name in SKIP or not os.path.isdir(p1) or os.path.realpath(p1) in (uni, code) or os.path.isfile(os.path.join(p1, ".claude-plugin", "plugin.json")):
                 continue
             git1 = os.path.isdir(os.path.join(p1, ".git"))
-            rules1 = any(os.path.isfile(os.path.join(p1, f)) for f in ("CLAUDE.md", "AGENTS.md"))
+            rules1 = rules_in(p1)
             if git1 or rules1:
                 found.append(p1)
                 if git1:
@@ -60,8 +60,7 @@ def scan():
                 p2 = os.path.join(p1, sub)
                 if sub.startswith(".") or sub in SKIP or not os.path.isdir(p2):
                     continue
-                if os.path.isdir(os.path.join(p2, ".git")) or any(
-                        os.path.isfile(os.path.join(p2, f)) for f in ("CLAUDE.md", "AGENTS.md")):
+                if os.path.isdir(os.path.join(p2, ".git")) or rules_in(p2):
                     found.append(p2)
     # A folder that is not a repo but holds repos is a workspace: list its repos instead (named <folder>-<repo>).
     out = []
@@ -112,15 +111,13 @@ def main():
         b = slug(os.path.basename(p))
         top = canon(os.path.dirname(p)) in roots()
         parent = os.path.dirname(p)
-        in_workspace = not top and os.path.isfile(os.path.join(parent, "CLAUDE.md")) and not os.path.isdir(os.path.join(parent, ".git"))
+        in_workspace = not top and (os.path.isfile(os.path.join(parent, "CLAUDE.md")) or local_rules(parent)) and not os.path.isdir(os.path.join(parent, ".git"))
         name = (slug(os.path.basename(parent)) + "-" + b) if in_workspace else (
             b if base_count[b] == 1 or top else slug(os.path.basename(parent)) + "-" + b)
         out.append({
             "name": name, "path": rp, "last": last_commit(p),
             "git": os.path.isdir(os.path.join(p, ".git")),
-            "rules": any(os.path.isfile(os.path.join(d, f)) for d in (p, os.path.dirname(p))
-                         for f in ("CLAUDE.md", "AGENTS.md")) if not os.path.isdir(os.path.join(os.path.dirname(p), ".git")) else
-                     any(os.path.isfile(os.path.join(p, f)) for f in ("CLAUDE.md", "AGENTS.md")),
+            "rules": has_rules(p),
             "parent": os.path.basename(os.path.dirname(p)),
             "registered": registered.get(rp, ""),
             "trusted": trusted(rp, os.path.isdir(os.path.join(p, ".git"))),

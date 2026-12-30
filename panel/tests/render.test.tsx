@@ -22,7 +22,7 @@ const SHAPES: Record<string, string> = {
   nav: 'nav-1',
 }
 
-const EMPTY = { board: { projects: [], queued: 0, today: 0, at: '10:30', version: '0.3.5' }, agents: [], lists: { ledger: [], queue: [] } }
+const EMPTY = { board: { projects: [], queued: 0, today: 0, at: '10:30', version: '0.3.6' }, agents: [], lists: { ledger: [], queue: [] } }
 
 const props = (cols: number, bodyRows: number, placement = 'dock') => ({
   title: 'unigent',
@@ -293,6 +293,28 @@ test('a banner over a question keeps the tabs in a short pane', async ($, on) =>
     }
   await ui.unmount()
 })
+
+for (const banner of ['#open', '#switch'])
+  test(`the ${banner} banner is a box whose rows are counted exactly`, async ($, on) => {
+    const state: Record<string, unknown> = { ...FULL, tab: 'ledger', draft: {} }
+    const ui = await mount($, on, state, 70, 30)
+    for (const cols of [40, 56, 70, 100]) {
+      state.draft = {}
+      await ui.redraw(props(cols, 30) as any)
+      const without = render(await ui.drawn(), cols).length
+      state.draft = { [banner]: FULL.agents[0]!.name }
+      await ui.redraw(props(cols, 30) as any)
+      const wrapped: string[] = []
+      const lines = render(await ui.drawn(), cols, false, wrapped)
+      expect(wrapped).toEqual([])
+      expect(lines.length).toBe(without)
+      expect(lines.join('\n')).toContain('╭')
+      expect(lines.find(l => l.trim().endsWith('×'))).toBeDefined()
+      expect(lastRow(lines)).toContain(cols >= 42 ? 'Questions' : 'Qs')
+    }
+    console.log(printFrame(`${banner} banner`, 100, 30, render(await ui.drawn(), 100)))
+    await ui.unmount()
+  })
 
 test('a question shows names, paths and tables as they were written', async ($, on) => {
   const question = 'Delete `/srv/sample/app/__init__.py`?\n\n| File | Rows |\n|---|---|\n| old.csv | 12 |'

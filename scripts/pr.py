@@ -58,7 +58,7 @@ def host_info(url, branch, target):
     return {"kind": kind, "host": host, "web": web, "compare": compare}
 
 
-SECTIONS = ("Status", "Summary", "Evidence", "Files changed", "Branch", "Question", "Open questions",
+SECTIONS = ("Status", "Summary", "Evidence", "Files changed", "Branch", "Verify", "Question", "Open questions",
             "Next step", "Lesson candidate")
 
 
@@ -92,6 +92,8 @@ def build_body(result, handoff, branch):
         parts.append("## Summary\n\n" + summary)
     if r.get("evidence"):
         parts.append("## Evidence\n\n" + r["evidence"])
+    if r.get("verify"):
+        parts.append("## Verify\n\n" + r["verify"])
     live = sections(handoff or "").get("deploy (live changes only)", "") or sections(handoff or "").get("deploy", "")
     if live and not re.match(r"^(none|n/?a|-|no)\b", live, re.I):
         parts.append("## Live change\n\n" + live)

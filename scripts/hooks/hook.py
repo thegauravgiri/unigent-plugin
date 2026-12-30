@@ -10,8 +10,8 @@
   hook.py waiting    PreToolUse(AskUserQuestion) and Notification: when a unigent task session asks the owner,
                      mark it needs-input and send a macOS notification (answer it from the orchestrator).
                      The Stop hook does the same for a turn that ends without a task result.
-  hook.py sync <project>   collect a task's files into its task home (used by status.sh).
-  hook.py home <project>   print the latest task's home folder.
+  hook.py sync <project> [session]   collect the files of its open sessions' tasks into their task homes.
+  hook.py home <project> [session]   print the home folder of the latest task, or of that session's.
   hook.py interim <project> <session> <since> <why>
                      before the watchdog stops a session: keep the result.md written since <since> (epoch), else
                      write an interim one (Status: blocked) from the task folder and git; print which it did.
@@ -20,6 +20,7 @@ Only sessions whose working folder is a registered project (or unigent itself, f
 A hook must never break a session, so every path exits 0.
 """
 import datetime
+import functools
 import json
 import os
 import re
@@ -28,7 +29,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-from paths import home, canon, inside, locked  # noqa: E402
+from paths import home, canon, inside, locked, has_rules, local_rules  # noqa: E402
 from notify import notify as _notify  # noqa: E402
 try:
     ROOT = home()
@@ -83,33 +84,85 @@ def outcome(msg):
     return "done" if s.startswith("done") else "blocked" if s.startswith("blocked") else "needs-input"
 
 
-def set_registry(name, **cols):
-    args = ["reg.py", "set", name] + [f"{k.replace('_', ' ')}={v}" for k, v in cols.items()]
+def set_registry(name, sid, **cols):
+    """Write columns to that session's record: the row, or one of the project's other open sessions."""
+    pairs = [(k.replace("_", " "), v) for k, v in cols.items()]
     with locked(reg.LOCK):
         lines, hi, end, rows = reg.load()
         r = reg.find(rows, name)
-        if not r:
-            return
-        for kv in args[3:]:
-            k, _, v = kv.partition("=")
-            r[k] = reg.clean(v)
-        r["Updated"] = datetime.date.today().isoformat()
-        reg.save(lines, hi, end, rows)
+        if r:
+            reg.update(lines, hi, end, rows, r, sid, pairs)
 
 
 TASK_FILES = ("plan.md", "critique.md", "research.md", "verify.md", "design.md", "result.md", "handoff.md", "branch.txt")
 ALIASES = {"result.md": ("task-result.md", "result-format.md"), "handoff.md": ("handoff-format.md",)}
 
 
+@functools.lru_cache(maxsize=None)
+def common_dir(path):
+    """git's common dir for a project, or "". Asked once per process: status needs it for every session."""
+    r = subprocess.run(["git", "-C", path, "rev-parse", "--git-common-dir"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
 def task_home(path, tid):
     """Mirror of lib.sh task_home: the clone's <git common dir>/unigent/tasks/<id>, or .agent/tasks/<id>."""
-    r = subprocess.run(["git", "-C", path, "rev-parse", "--git-common-dir"], capture_output=True, text=True)
-    if r.returncode == 0 and r.stdout.strip():
-        common = r.stdout.strip()
+    common = common_dir(path)
+    if common:
         if not os.path.isabs(common):
             common = os.path.join(path, common)
         return os.path.join(os.path.realpath(common), "unigent", "tasks", tid)
     return os.path.join(path, ".agent", "tasks", tid)
+
+
+def records_files(row, src):
+    """The files of a worktree's task folder that belong in the task home. With Records local that folder is never
+    committed, so everything in it is collected (scripts and notes too), except brief copies."""
+    if reg.side_get(row["Project"], "Records") != "local":
+        return TASK_FILES
+    extra = [os.path.relpath(os.path.join(d, f), src) for d, _, files in os.walk(src) for f in files]
+    return list(TASK_FILES) + [n for n in extra if n not in TASK_FILES and not re.match(r"brief.*\.md$", n)]
+
+
+def awaiting_activation(row):
+    """A local bootstrap wrote the project's CLAUDE.local.md: the project stays dormant until the owner has read
+    it and run `onboard --activate`, as it would while a committed CLAUDE.md is unmerged."""
+    try:
+        with open(os.path.join(task_home(row["Path"], row["Task ID"]), "local-guide"), encoding="utf-8") as f:
+            return "activated" not in f.read() and row.get("Status") != "idle"
+    except OSError:
+        return False
+
+
+def place_local_guide(row, wt, home):
+    """Local bootstrap: the session writes CLAUDE.local.md in its worktree, where it would be lost with it, so it
+    is copied to the project root. Text the owner put there or changed is never overwritten."""
+    new, kept = os.path.join(wt, "CLAUDE.local.md"), os.path.join(home, "CLAUDE.local.md")
+    target = os.path.join(row["Path"], "CLAUDE.local.md")
+    if not os.path.isfile(os.path.join(home, "local-guide")) or os.path.islink(new) or not local_rules(wt):
+        return
+
+    def read(p):
+        try:
+            with open(p, "rb") as f:
+                return f.read().replace(b"\r\n", b"\n")
+        except OSError:
+            return None
+
+    body, old, last = read(new), read(target), read(kept)
+    if body == last:
+        return
+    shutil.copyfile(new, kept)
+    if old is not None and local_rules(row["Path"]):
+        if last is None or not old.startswith(last.rstrip(b"\n")):
+            return
+        imports = old[len(last.rstrip(b"\n")):]   # lines added since, such as a group import
+    else:
+        imports = old or b""
+    if os.path.islink(target):
+        return
+    with open(target, "wb") as f:
+        f.write(body.rstrip(b"\n") + b"\n" + (imports.strip(b"\n") + b"\n" if imports.strip() else b""))
 
 
 def sync_task(row):
@@ -130,11 +183,19 @@ def sync_task(row):
         if not os.path.isdir(src):
             continue
         os.makedirs(home, exist_ok=True)
-        for name in TASK_FILES:
+        names = list(records_files(row, src))
+        proof = os.path.join(src, "proof")   # never committed, so it is collected in both Records modes
+        if os.path.isdir(proof) and not os.path.islink(proof):
+            names += [os.path.join("proof", f) for f in sorted(os.listdir(proof))
+                      if os.path.join("proof", f) not in names]
+        for name in names:
+            if os.path.islink(os.path.join(src, name)):
+                continue   # a copy would turn it into a regular file before anything checks it
             a, b = os.path.join(src, name), os.path.join(home, name)
             if not os.path.isfile(a) and name in ALIASES:  # a session that named it after the template
                 a = next((os.path.join(src, x) for x in ALIASES[name] if os.path.isfile(os.path.join(src, x))), a)
             if os.path.isfile(a) and (not os.path.isfile(b) or os.path.getmtime(a) > os.path.getmtime(b)):
+                os.makedirs(os.path.dirname(b), exist_ok=True)
                 shutil.copy2(a, b)
         if wt and not os.path.isfile(os.path.join(home, "branch.txt")):
             # the session did not record its branch: take it from the worktree (never a detached HEAD)
@@ -144,6 +205,7 @@ def sync_task(row):
                 with open(os.path.join(home, "branch.txt"), "w", encoding="utf-8", newline="\n") as f:
                     f.write(br + "\n")
         if wt:
+            place_local_guide(row, wt, home)
             with open(os.path.join(home, "worktree.txt"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(wt + "\n")
 
@@ -166,6 +228,7 @@ def log_turn(data):
     msg = scrub((data.get("last_assistant_message") or "").strip())
     event = data.get("hook_event_name", "Stop")
     sid = (data.get("session_id") or "")[:8]
+    row = reg.view(row, sid)
     now = datetime.datetime.now()
     d = os.path.join(ROOT, "projects", name)
     os.makedirs(d, exist_ok=True)
@@ -192,11 +255,10 @@ def log_turn(data):
             f.write(f"{start} critique | {counts} |\n")
         f.write(f"{start} finished | {out} |\n")
     summary = field(msg, "Summary")[:80] or row["Last task"]
-    up = os.path.dirname(row["Path"])
-    ready = any(os.path.isfile(os.path.join(row["Path"], f)) for f in ("CLAUDE.md", "AGENTS.md")) or (
-        not os.path.isdir(os.path.join(up, ".git")) and any(os.path.isfile(os.path.join(up, f)) for f in ("CLAUDE.md", "AGENTS.md")))
-    status = ("idle" if ready else "dormant") if out == "done" else "needs-input"
-    set_registry(name, Status=status, Last_task=summary)
+    status = ("idle" if has_rules(row["Path"]) else "dormant") if out == "done" else "needs-input"
+    if status == "idle" and awaiting_activation(row):
+        status = "dormant"
+    set_registry(name, sid, Status=status, Last_task=summary)
     lesson = field(msg, "Lesson candidate")
     if lesson and not re.match(r"^(<|none|n/?a|-|—)", lesson, re.I):
         with open(os.path.join(ROOT, "knowledge", "inbox.md"), "a", encoding="utf-8", newline="\n") as f:
@@ -287,7 +349,7 @@ def api_error(data, row, name, sid, msg):
     now = datetime.datetime.now()
     with open(os.path.join(ROOT, "ledger.md"), "a", encoding="utf-8", newline="\n") as f:
         f.write(f"| {now:%Y-%m-%d} | {now:%H:%M} | {row['Task ID']} | {name} | {row['Level']} | - | turn-failed | {kind}, {why} |\n")
-    set_registry(name, Status="failed")
+    set_registry(name, sid, Status="failed")
     _notify("unigent", f"{name} stopped on an API error ({why}). Reply to it to continue.".replace('"', ""))
 
 
@@ -315,6 +377,7 @@ def notify(data):
     msg = data.get("last_assistant_message") or ""
     if not row:
         return
+    row = reg.view(row, (data.get("session_id") or "")[:8])
     if not is_result(msg):
         # A lead that ends its turn while a subagent runs is not asking anything: it continues by itself when
         # the helper reports, and this hook runs again then. Only a running subagent counts: a dev server left in
@@ -341,9 +404,10 @@ def waiting(data):
         return
     name, row = project_for(data.get("cwd") or os.getcwd())
     sid = (data.get("session_id") or "")[:8]
+    row = row and reg.view(row, sid)
     if not row or row["Session"] != sid or row["Status"] == "paused":
         return  # a paused session was stopped on purpose; nothing is waiting
-    set_registry(name, Status="needs-input")
+    set_registry(name, sid, Status="needs-input")
     text = f"{name} is waiting for you. Answer it in the unigent session.".replace('"', "")
     _notify("unigent", text)
 
@@ -353,14 +417,18 @@ def main():
         if sys.argv[1] == "interim":
             r = reg.find(reg.load()[3], sys.argv[2])
             if r:
-                print(interim(r, sys.argv[3], float(sys.argv[4]), sys.argv[5]))
+                print(interim(reg.view(r, sys.argv[3]), sys.argv[3], float(sys.argv[4]), sys.argv[5]))
             return
         if sys.argv[1] in ("sync", "home"):
             r = reg.find(reg.load()[3], sys.argv[2])
+            sel = sys.argv[3] if len(sys.argv) > 3 else ""
             if r and sys.argv[1] == "sync":
-                sync_task(r)
-            elif r and r["Task ID"] != "-":
-                print(task_home(r["Path"], r["Task ID"]))
+                for x in ([reg.view(r, sel)] if sel else reg.records(r)):
+                    sync_task(x)
+            elif r:
+                r = reg.view(r, sel)
+                if r["Task ID"] != "-":
+                    print(task_home(r["Path"], r["Task ID"]))
             return
         data = json.load(sys.stdin)
         {"log-turn": log_turn, "archive": archive, "notify": notify, "waiting": waiting}[sys.argv[1]](data)

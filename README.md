@@ -20,7 +20,7 @@ Requires Claude Code with background sessions (`claude --bg`, agent view), git, 
 - **Nothing leaves your machine unless you say so.** Sessions never push, deploy or delete on their own. When you say "push it", unigent shows you the branch, remote and commits first. A hook in every task session blocks force pushes and pushes to shared branches such as `main` or `dev`, so this holds even if a model ignores its instructions.
 - **It spends tokens like they are yours.** Each request gets the cheapest level that can do it, with caps and time budgets enforced by scripts rather than good intentions. With the usage guard on, it reads your real 5-hour and weekly limits and slows down on its own at 80% and stops starting new work at 95%.
 - **Questions find you.** A background session that needs a decision ends its turn with the question and its options; you get a desktop notification and the question appears in your orchestrator conversation word for word. You answer there; your words are passed on unchanged and the session continues where it stopped.
-- **Context survives a new laptop.** Briefs, plans, results and handoffs are committed with the work in each repo (`.agent/tasks/<id>/`), so a fresh clone, a teammate or another tool can pick up where a task stopped.
+- **Context survives a new laptop.** Briefs, plans, results and handoffs are committed with the work in each repo (`.agent/tasks/<id>/`), so a fresh clone, a teammate or another tool can pick up where a task stopped. For a repo other people share, `unigent reg set <project> Records local` keeps them on your machine instead.
 
 ## Features
 
@@ -43,17 +43,19 @@ Requires Claude Code with background sessions (`claude --bg`, agent view), git, 
 
 Role subagents ship with the plugin: `unigent:researcher` (read-only, sourced briefs), `unigent:verifier` (checks the result against the brief, including a negative test, or criticises the plan before anything is built), `unigent:builder` (writes in its own worktree) and `unigent:designer` (UI and structure options). Subagents cannot spawn more subagents.
 
-**Usage modes**: green (everything, L3 with approval), amber (L0 and L1 only, one at a time), red (queue new work), freeze (dispatch nothing). You set one; with the usage guard on (`unigent usage --install`, which keeps any status line you already have), your real 5-hour and weekly usage can make it stricter, never looser: 80% means amber, 95% means red. Real usage comes from Claude Code's status line, the only place that sees the limits: `unigent usage --install` makes the status line a small recorder (`scripts/hooks/usage-tap.sh`; yours keeps showing behind it) that saves a snapshot after each reply, and `unigent usage --uninstall` restores the old one. A snapshot older than 6 hours, or with values that cannot be true (a reset time in the past or more than 8 days away, no timestamp), is shown as `usage: unknown (snapshot from <time>, stale)`, never as a number. Caps: 2 working sessions at once (sessions waiting for you do not count), 1 at L3, 6 tasks a day at L1 and above (set your own number in `daily-cap` in your home folder).
+**Usage modes**: green (everything, L3 with approval), amber (L0 and L1 only, one at a time), red (queue new work), freeze (dispatch nothing). You set one; with the usage guard on (`unigent usage --install`, which keeps any status line you already have), your real 5-hour and weekly usage can make it stricter, never looser: 80% means amber, 95% means red. Real usage comes from Claude Code's status line, the only place that sees the limits: `unigent usage --install` makes the status line a small recorder (`scripts/hooks/usage-tap.sh`; yours keeps showing behind it) that saves a snapshot after each reply, and `unigent usage --uninstall` restores the old one. A snapshot older than 6 hours, or with values that cannot be true (a reset time in the past or more than 8 days away, no timestamp), is shown as `usage: unknown (snapshot from <time>, stale)`, never as a number. Caps: 2 working sessions at once (sessions waiting for you do not count; `max-working`, up to 4), 1 session per project (`project-slots`, up to 3), 1 at L3, 6 tasks a day at L1 and above (set your own number in `daily-cap` in your home folder).
 
 **Attachments**: `unigent dispatch <project> <level> <brief> --attach <file>` (repeat for more) copies a screenshot, log or PDF into the task's `context/` and lists it in the brief. Files over 25 MB (`UNIGENT_ATTACH_MAX_MB`) and missing files are refused. The orchestrator first copies anything you send into `attachments/` in your home folder, because temp screenshot folders are cleaned quickly.
 
 **Session reuse**: when a project's last session has finished (its result says done) but is still open and idle, a new task does not wait for it. Dispatch stops that session at once (result done or failed), keeping its conversation, and starts the new task; the ledger records `reused`. Put a number in `reuse-idle-minutes` in your home folder to make it wait that many idle minutes first. Stopping a session also stops processes it started, such as a dev server: dispatch prints the long-running ones it can see (command name and process id) before it stops it, so restart them in the new task if you need them. A brief with `Fixes: <task id>` for that session's task continues it in place instead. Working, waiting and paused sessions are never stopped. Turn it off by putting `off` in `session-reuse` in your home folder.
 
-**Two L3 tasks at once**: `l3-slots` in your home folder (default `1`, the old rule) set to `2` lets a second L3 task run beside the first when it is for a different project. The total working cap (2) still applies, so no L1 task runs beside two L3 tasks.
+**Two L3 tasks at once**: `l3-slots` in your home folder (default `1`, the old rule) set to `2` lets a second L3 task run beside the first: for a different project, or for the same one when `project-slots` allows it. The total working cap still applies.
+
+**More than one session on a project**: put `2` or `3` in `project-slots` in your home folder (default `1`) and, if you want more than 2 working sessions in total, up to `4` in `max-working`. Each extra session gets its own task worktree and branch. A project with a shared working branch has one worktree, so it stays at 1, and dispatch tells you. `unigent status` lists the extra sessions; when a project has more than one, name the one you mean: `unigent pause <project> <session|task>`, `unigent reply <project> "<answer>" --session <session|task>`, `unigent dispatch … --resume --session <session|task>`. With two tasks of one project working at once, their branches can conflict when you merge them.
 
 ### Onboarding your projects
-- Scans your projects folder and shows each candidate's last commit, whether it is a git repo, whether it has rules (`CLAUDE.md` or `AGENTS.md`), and whether Claude Code trusts it.
-- Pick "4 most recent", "ready now", "all", or by number. Projects without rules are registered **dormant**; one command has a session write a `CLAUDE.md` for you to review.
+- Scans your projects folder and shows each candidate's last commit, whether it is a git repo, whether it has rules (`CLAUDE.md`, `AGENTS.md`, or a git-ignored `CLAUDE.local.md`), and whether Claude Code trusts it.
+- Pick "4 most recent", "ready now", "all", or by number. Projects without rules are registered **dormant**; one command has a session write a `CLAUDE.md` for you to review. To keep it out of git, use `unigent dispatch <project> L1 - --bootstrap --local`: it writes `CLAUDE.local.md`, never commits it, and is automatic for a `Records local` project.
 - **Multi-repo folders are handled.** A folder holding `backend/` and `frontend/` as separate repos becomes two projects that share the folder's `CLAUDE.md`. Cross-repo features run as one task per repo, the second briefed with the first one's handoff.
 - **Groups** for shared rules across projects of the same client, with skills synced into each project. Nothing crosses client groups without your approval.
 
@@ -81,6 +83,12 @@ A fresh task worktree has no installed dependencies, so sessions used to redisco
   Creating a tracker item works the same way: call your tracker's CLI or API from the script. Keep tokens in environment variables, not in the script.
 - **Lessons:** `unigent lessons` dedupes `knowledge/inbox.md`, groups it by project and group and writes draft proposals under `knowledge/proposals/`. It applies nothing; lessons from a group's projects stay in the group.
 - **Report:** `unigent report [--since DATE]` shows counts and times from the ledger and inbox only, with plain suggestions when a pattern is clear.
+- **Token cost:** `unigent report --tokens [--since DATE]` shows what the orchestrator and each task level cost at list prices, from the usage counters in the transcripts (never their text). It is an estimate, not your bill.
+
+### Keeping token use down
+- The orchestrator compacts at 150,000 tokens (`autoCompactWindow` in your home's `.claude/settings.json`; your own value is never changed, but a deleted key is added back). Task sessions compact at 250,000 and keep 12,000 characters of a command's output, with the rest saved to a file.
+- Claude Code's bundled skills are turned off in task sessions, unless the brief names one (one, `workflow-authoring`, stays on because leaving it out costs more). Plugin, user and project skills stay.
+- `unigent result <project> [task]` prints what a report needs in one short output.
 
 ### Your preferences
 Settings that are yours, not unigent's, go in `prefs.md` in your home folder. The plugin ships none. The first one is which git-host account to push with, per project, group or remote owner:
@@ -95,6 +103,14 @@ unigent prefs                  # show them
 
 ### Knowledge that accumulates, under review
 Each result can carry a "lesson candidate". These collect in an inbox you review weekly; only what you promote becomes a pattern that later briefs hand to sessions. Agents never write to shared knowledge themselves.
+
+### Proof of output: see what changed
+
+- A task that changes something you can see (UI, a generated document or video, CLI output) captures it once at the end: at most 6 screenshots and one 30 s recording (3 screenshots with `Checks: light`). Backend, docs and config work captures nothing.
+- You get a PDF of the screenshots on your machine, and the result has a `Verify:` line saying where to look. `unigent pr` posts one "Screenshots for review" comment with GIFs (`--no-proof` skips it; the PDF is never uploaded). Capture files are never committed.
+- Brief line `Proof: auto | screenshots | video | none`; `off` in the home file `proof` turns it off. A public repository gets file names only unless the brief asks for proof by name.
+- Attaching needs `gh` 2.99+ on GitHub.com; GitHub Enterprise Server gets file names only. `ffmpeg` makes the GIFs and Chrome or Chromium the PDF; without them you get fewer extras, never a failed task.
+- Optional preview link per project: `unigent reg set <project> Preview 'https://deploy-preview-{pr}--example.netlify.app'`.
 
 ### Guard rails
 - A PreToolUse hook in every task session denies force pushes, `+ref` and delete refspecs, `--mirror`/`--all`/`--tags`, pushes to `main`, `master`, `dev`, `develop`, `staging`, `production` and `release*`, a bare `git push` from those branches, and `gh pr merge` / `gh repo delete`.
@@ -160,7 +176,7 @@ Press Enter on an agent row, a project with no open session, or a row of another
 
 - **chat** takes you to that agent's own session, so you talk to it directly. What happens depends on how the orchestrator runs:
   - **In a terminal:** the board asks first; `Open` hands this terminal to the agent (`claude attach`). Press **← then Esc** to return to the orchestrator. Do not pick "unigent" in the agent list (it is this window, so it reports "already open"), and do not use Ctrl+Z (it suspends instead of returning).
-  - **As a background session** (shown through the agent view): there is no terminal to hand over, so a banner tells you to press ← to open the agent list and pick the agent (its project name is copied); to come back press ← again and pick unigent.
+  - **As a background session** (shown through the agent view): `o: chat` switches to the agent at once (`claude attach`); press ← and pick unigent to come back. Only if that fails does a banner give the reason and tell you to press ← to open the agent list and pick the agent (its project name is copied).
   - If the handover fails, the same agent-list banner is shown (on Windows, for example). While Claude is busy replying, the `claude attach <id>` command is copied instead.
 - **peek** shows the conversation inside the panel: the last 10 events, with the task brief folded and a box to send a one-line message. Lines marked `▸` (your messages, older results, agent messages) open in place; `▾ less` folds them back.
 

@@ -22,8 +22,7 @@ done
 [ -n "$PROJECT" ] || usage
 if [ -z "$WANT" ] && [ $FINISHED = 0 ]; then LIST=1; fi
 P=$(reg get "$PROJECT" Path 2>/dev/null) || die "unknown project: $PROJECT"
-CUR=$(reg get "$PROJECT" Session); CUR_TASK=$(reg get "$PROJECT" "Task ID"); STATUS=$(reg get "$PROJECT" Status)
-# the current session may have written its result in its worktree only
+# a session on record may have written its result in its worktree only
 pyx -I "$CODE/scripts/hooks/hook.py" sync "$PROJECT" >/dev/null 2>&1 || true
 
 # "<id> <state> <status> <task id> <level> <session name>", tab-separated, for the open task sessions
@@ -56,15 +55,17 @@ result_status() {
 # judge <id> <state> <status> <task id>: sets WHY (why it must stay open, empty when it may be closed), DONE
 # (1 when its result is done or failed) and TID (the task it is on now).
 judge() {
-  local id=$1 state=$2 status=$3 rs cur=0
+  local id=$1 state=$2 status=$3 rs cur=0 STATUS="" rec_task
   TID=$4 WHY="" DONE=0
-  # a follow-up keeps the session's name, so the current session's task is the registry's
-  if [ "$id" = "$CUR" ]; then cur=1; [ "$CUR_TASK" = "-" ] || TID=$CUR_TASK; fi
+  # a follow-up keeps the session's name, so a recorded session's task and status are the registry's
+  if rec_task=$(reg sget "$PROJECT" "$id" "Task ID" 2>/dev/null); then
+    cur=1; [ "$rec_task" = "-" ] || TID=$rec_task; STATUS=$(reg sget "$PROJECT" "$id" Status)
+  fi
   rs=$(result_status "$TID")
   case $rs in done*|failed*) DONE=1 ;; esac
   if [ "$state" = working ] || [ "$status" = busy ]; then WHY="it is working"
   elif [ $cur = 1 ] && [ "$STATUS" = paused ]; then WHY="it is paused"
-  elif [ $cur = 1 ] && autoresume_pending "$PROJECT"; then WHY="it is working (an automatic retry is waiting)"
+  elif [ $cur = 1 ] && autoresume_pending "$PROJECT" "$id"; then WHY="it is working (an automatic retry is waiting)"
   elif [ "$status" = waiting ] || { [ $cur = 1 ] && [ "$STATUS" = needs-input ]; }; then WHY="it is waiting for input"
   elif [ $cur = 1 ] && [ "$STATUS" = working ]; then WHY="the registry still says it is working (unigent status updates it)"
   else
@@ -93,7 +94,7 @@ close_one() { # close_one <id> <level>; uses TID from judge
 
 SESSIONS=$(open_sessions)
 FOUND=0 CLOSED=0
-while IFS=$'\t' read -r ID STATE ST TASK LEVEL NAME; do
+while IFS=$'\t' read -r ID STATE ST TASK LEVEL NAME <&3; do
   [ -n "$ID" ] || continue
   if [ -n "$WANT" ] && [ "$WANT" != "$ID" ] && [ "$WANT" != "$NAME" ]; then continue; fi
   FOUND=1
@@ -111,7 +112,7 @@ while IFS=$'\t' read -r ID STATE ST TASK LEVEL NAME; do
   else
     echo "kept: $PROJECT session $ID: ${WHY:-its result is not done or failed}"
   fi
-done <<< "$SESSIONS"
+done 3<<< "$SESSIONS"
 
 [ -z "$WANT" ] || [ $FOUND = 1 ] || die "no open task session '$WANT' of $PROJECT (only unigent's own task sessions can be closed)"
 if [ $LIST = 0 ] && [ $FINISHED = 1 ] && [ -z "$WANT" ]; then echo "$PROJECT: closed $CLOSED finished session(s)"; fi

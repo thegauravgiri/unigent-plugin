@@ -2,121 +2,88 @@
 # status.sh — refresh the registry from `claude agents --json --all` and the task folders, then print it.
 # The orchestrator runs this instead of polling sessions or reading transcripts in its own context.
 # It also starts housekeeping.sh (cleanup.sh --auto), so finished, merged work is tidied up without anyone asking.
-# Slow network work never holds it up: fetches and build lookups have time limits, and what was skipped is printed.
+# Slow work never holds it up: housekeeping runs detached and its last finished result is printed with its time;
+# fetches and build lookups have time limits.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
-# agents_json turns a failed call into an empty list, so the raw call is checked here: a session may be called
-# gone only when Claude Code really answered without it.
+# A session may be called gone only when Claude Code really answered without it: the call's exit status is taken
+# here, and status.py checks that the answer is a list.
 ANSWERED=1
 RAW=$(claude agents --json --all 2>/dev/null) || ANSWERED=0
-printf '%s' "$RAW" | pyx -I -c 'import json, sys; sys.exit(not isinstance(json.load(sys.stdin), list))' 2>/dev/null || ANSWERED=0
-AGENTS=$(if [ $ANSWERED = 1 ]; then printf '%s' "$RAW"; else echo '[]'; fi | normalize_agents)
+LIVE=$(claude agents --json 2>/dev/null) || LIVE='[]'   # without --all: what `running:` counts
 
-reg list | while IFS=$'\t' read -r NAME PATH_ STATUS SID TASK GROUP; do
-  [ "$SID" = "-" ] && continue
-  STATE=$(printf '%s' "$AGENTS" | pyx -I -c '
-import json, sys
-sid = sys.argv[1]
-for s in json.load(sys.stdin):
-    if s.get("id") == sid or s.get("sessionId", "").startswith(sid):
-        print(s.get("state", "")); break' "$SID")
-  NEW=$STATUS
-  case "$STATE" in
-    working) NEW=working ;;
-    blocked) NEW=needs-input ;;
-    failed) NEW=failed ;;
-    stopped) if [ "$STATUS" = working ] || [ "$STATUS" = needs-input ]; then NEW=stopped; fi ;;
-    "") # not listed (removed or cleaned up): a result file below still decides; otherwise it did not finish
-      if [ $ANSWERED = 1 ] && [ "$STATUS" = working ]; then NEW=stopped; fi ;;
-    *) if [ "$STATUS" = working ]; then NEW=idle; fi ;;
-  esac
-  # Failed stays failed: a session that ended on an API error is listed as blocked, but it asks nothing.
-  if [ "$STATUS" = failed ] && [ "$NEW" = needs-input ]; then NEW=failed; fi
-  # A pause is on purpose: whatever the listing says (stopped, gone), it stays paused until the session works again.
-  if [ "$STATUS" = paused ] && [ "$NEW" != working ]; then NEW=paused; fi
-  pyx -I "$CODE/scripts/hooks/hook.py" sync "$NAME"
-  RESULT="$(task_home "$PATH_" "$TASK")/result.md"
-  # An interim result the watchdog wrote is not the session's own: the status stays what it is (stopped).
-  if [ "$TASK" != "-" ] && [ -f "$RESULT" ] && ! interim_result "$RESULT" && [ "$NEW" != working ] && [ "$NEW" != paused ]; then
-    RS=$(sed -n 's/^Status:[[:space:]]*//p' "$RESULT" | head -1 | tr '[:upper:]' '[:lower:]')
-    case "$RS" in
-      done*) NEW=idle ;;
-      blocked*|needs*) NEW=needs-input ;;
-    esac
-    SUMMARY=$(sed -n 's/^Summary:[[:space:]]*//p' "$RESULT" | head -1 | cut -c1-80)
-    if [ -n "$SUMMARY" ]; then reg set "$NAME" "Last task=$SUMMARY" >/dev/null; fi
-  fi
-  if [ "$NEW" = idle ] && ! has_rules "$PATH_"; then NEW=dormant; fi
-  # A session that ended without a result because its last turn failed on an API error (a hook may have missed it):
-  # retried when transient, failed when not. While a retry waits, the project keeps its working status.
-  if [ "$STATUS" = working ] && [ "$NEW" != working ]; then
-    if autoresume_pending "$NAME"; then
-      NEW=$STATUS
-    elif [ "$TASK" != "-" ] && { [ ! -f "$RESULT" ] || interim_result "$RESULT" || ! grep -qiE '^Status:[[:space:]]*(done|blocked|needs)' "$RESULT"; }; then
-      RETRY=0; LBL=
-      pyx -I "$CODE/scripts/autoresume.py" enabled && ! pyx -I "$CODE/scripts/autoresume.py" gaveup "$TASK" && RETRY=1
-      # A retry whose worker died (restart, shutdown) left its slot behind: run it now.
-      if [ $RETRY = 1 ] && read -r D_TASK D_SID _ _ D_LBL 2>/dev/null < "$UNIGENT/.unigent/autoresume/$NAME.due" && [ "$D_TASK $D_SID" = "$TASK $SID" ]; then
-        LBL=$D_LBL
-      elif [ "$STATE" = done -o "$STATE" = failed -o "$STATE" = blocked ]; then
-        TR=$(ls "$HOME"/.claude/projects/*/"$(printf '%s' "$AGENTS" | pyx -I -c '
-import json, sys
-for s in json.load(sys.stdin):
-    if s.get("id") == sys.argv[1]:
-        print(s.get("sessionId", "")); break' "$SID")".jsonl 2>/dev/null | head -1 || true)
-        if [ -n "$TR" ] && pyx -I "$CODE/scripts/autoresume.py" failed "$TR"; then
-          if [ $RETRY = 1 ] && pyx -I "$CODE/scripts/autoresume.py" scan "$TR"; then
-            LBL=$(pyx -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import autoresume; print(autoresume.kind(autoresume.last_turn_text(sys.argv[2])))' "$CODE/scripts" "$TR")
-          else
-            NEW=failed
-            ledger "$TASK" "$NAME" "$(reg get "$NAME" Level)" "-" turn-failed "api error, not retried"
-          fi
-        fi
-      fi
-      if [ -n "$LBL" ]; then
-        UNIGENT_HOME=$UNIGENT nohup bash "$CODE/scripts/autoresume.sh" "$NAME" "$SID" "$LBL" >/dev/null 2>&1 &
-        NEW=$STATUS
-      fi
-    fi
-  fi
-  if [ "$NEW" != "$STATUS" ]; then
-    reg set "$NAME" "Status=$NEW"
-    if [ "$STATUS" = paused ]; then reg set "$NAME" Paused=- >/dev/null; fi
-  fi
+# Retries already waiting. Checked here: a Git Bash pid means nothing to a Windows Python.
+PENDING=()
+for f in "$UNIGENT"/.unigent/autoresume/*.pid; do
+  f=${f##*/}; f=${f%.pid}
+  if autoresume_pending "${f%.*}" "${f##*.}"; then PENDING+=("$f"); fi
 done
+
+# Everything Python does for a status is in one process (status.py): refresh the registry, then print it.
+E=é; CHARS=$(( ${#E} == 1 ))   # does this locale's `cut -c` count characters or bytes
+TAIL=""
+status_py() { # status_py <refresh|print|all>: collects what to print in TAIL and starts the retries it asks for
+  local out line name sid label
+  out=$(printf '%s\0%s' "$RAW" "$LIVE" | pyx -I "$CODE/scripts/status.py" "$1" "$ANSWERED" "$CHARS" ${PENDING[@]+"${PENDING[@]}"})
+  while IFS= read -r line; do
+    case "$line" in
+      $'\036'*)
+        IFS=$'\t' read -r _ name sid label <<< "$line"
+        UNIGENT_HOME=$UNIGENT nohup bash "$CODE/scripts/autoresume.sh" "$name" "$sid" "$label" >/dev/null 2>&1 & ;;
+      *) TAIL+="$line"$'\n' ;;
+    esac
+  done <<< "$out"
+}
+WAIT=${UNIGENT_STATUS_WAIT:-0}   # seconds to wait for this run's jobs; by default none
+# Waiting for the jobs can change the registry, so only then is it printed by a second process, after them.
+if [ "$WAIT" -gt 0 ]; then status_py refresh; TAIL=""; else status_py all; fi
 
 # Housekeeping: merged branches are noticed (merged.txt, ledger row, after-merge hook), merged leftovers go, and
 # finished sessions after 24h idle (cleanup.sh --auto; never unmerged work). Cleanup fetches every project and the
 # hook is the owner's own, so both run detached: status waits briefly and otherwise says what is still running.
 HK="$UNIGENT/.unigent/housekeeping"; mkdir -p "$HK"
-WAIT=${UNIGENT_STATUS_WAIT:-5}
+# A pid file can outlive its process (a crash, a restart) and the number be reused: the command is checked too.
+# Where ps cannot show it (Git Bash), a live pid is taken at its word.
+running_job() { # running_job <job> <pid>
+  local args
+  [ -n "$2" ] && kill -0 "$2" 2>/dev/null || return 1
+  args=$(ps -p "$2" -o args= 2>/dev/null) || return 0
+  case "$args" in *"housekeeping.sh $1"*) return 0 ;; *) return 1 ;; esac
+}
 start_job() { # start_job <job>: prints the pid of the running one, starting it if there is none
   local pid; pid=$(cat "$HK/$1.pid" 2>/dev/null || true)
-  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+  if ! running_job "$1" "$pid"; then
     nohup bash "$CODE/scripts/housekeeping.sh" "$1" >/dev/null 2>&1 &
     pid=$!; echo "$pid" > "$HK/$1.pid"
   fi
   echo "$pid"
 }
-show_job() { # show_job <job> <pid> <what>: wait until the shared deadline, then print what it finished
-  local f
+# Each finished run that said something is printed once, with its time; otherwise only when the last one finished.
+show_job() { # show_job <job> <pid> <what>
+  local f t shown=0
   while kill -0 "$2" 2>/dev/null && [ "$(date +%s)" -lt "$END" ]; do sleep 0.2; done
   for f in "$HK/$1".done.*; do
     [ -f "$f" ] || continue
-    cat "$f"; rm -f "$f"
+    t=${f##*.done.}; t=${t%%.*}
+    if [ -s "$f" ]; then echo "$1, finished $(clock "$t"):"; cat "$f"; shown=1; fi
+    echo "$t" > "$HK/$1.last"; rm -f "$f"
   done
-  if kill -0 "$2" 2>/dev/null; then
+  if [ "$WAIT" -gt 0 ] && kill -0 "$2" 2>/dev/null; then
     echo "skipped: $3 still running after ${WAIT}s; it continues in the background and a later status shows what it did"
+  elif [ $shown = 0 ] && [ -f "$HK/$1.last" ]; then
+    echo "$1: last finished $(clock "$(cat "$HK/$1.last")"), nothing to report"
+  elif [ $shown = 0 ]; then
+    echo "$1: running in the background; a later status shows what it did"
   fi
+}
+clock() { # clock <epoch>: GNU date takes -d @n, BSD date takes -r n
+  if date --version >/dev/null 2>&1; then date -d "@$1" '+%Y-%m-%d %H:%M'; else date -r "$1" '+%Y-%m-%d %H:%M'; fi
 }
 MERGED=$(start_job merged); CLEANING=$(start_job cleanup)
 END=$(( $(date +%s) + WAIT ))
 show_job merged "$MERGED" "the merge check (and after-merge hook) is"
 show_job cleanup "$CLEANING" "cleanup is"
-pyx -I "$CODE/scripts/usage.py" 2>/dev/null || true
-echo "usage-mode: $(cat "$UNIGENT/usage-mode" 2>/dev/null || echo unset)   running: $(task_sessions | awk -F'\t' '$2 == "working"' | grep -c . || true)"
-tr -d '\r' < "$UNIGENT/registry.md" | sed -n '/^| Project |/,/^$/p' | awk -F'|' '{printf "%-14s %-12s %-9s %-6s %s\n", $2, $4, $5, $9, $6}'
-if [ -f "$UNIGENT/queue.md" ]; then echo "queued: $(grep -c '^| 20' "$UNIGENT/queue.md" || true) (queue.md)"; fi
-pyx -I "$CODE/scripts/livechg.py" list 2>/dev/null || true
+if [ "$WAIT" -gt 0 ]; then status_py print; fi
+printf '%s' "$TAIL"
 exit 0

@@ -2,6 +2,7 @@
 """Personal usage report from the ledger and the lessons inbox only (stdlib only).
 
   report.py [--since YYYY-MM-DD]
+  report.py --tokens [--since YYYY-MM-DD]   token cost instead, from transcript usage counters (tokens.py)
 
 Counts and times: tasks per day and level, time to result, outcomes, queue reasons, follow-up rounds, pushes,
 unreviewed lessons, and plain suggestions when a pattern is clear. It never reads briefs, results, logs or
@@ -53,6 +54,10 @@ def unreviewed(path):
 
 
 def main(argv):
+    if "--tokens" in argv:
+        import tokens
+        tokens.main([a for a in argv if a != "--tokens"])
+        return
     since = ""
     if argv:
         if len(argv) != 2 or argv[0] != "--since" or not parse_time(argv[1], "00:00"):

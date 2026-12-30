@@ -15,6 +15,7 @@ const SHAPES: Record<string, string> = {
   expanded: 'expanded-1',
   view: 'view-1',
   draft: 'draft-1',
+  nav: 'nav-1',
 }
 
 async function panel($: any, on: any, state: Record<string, unknown>, cols = 70, bodyRows = 30) {
@@ -193,9 +194,24 @@ test('keys: while the answer field has the focus every letter and Enter are text
 test('keys: a waiting banner keeps every key', async ($, on) => {
   const p = await panel($, on, { ...seeded, draft: { '#open': FULL.agents[0]!.name } })
   expect(await p.text()).toContain("Open shop-api's chat")
-  for (const key of ['down', 'j', 'return', 'escape', 'l']) expect(await p.key(key)).toBe(false)
+  for (const key of ['down', 'j', 'return', 'l']) expect(await p.key(key)).toBe(false)
   await p.ui.unmount()
 })
+
+for (const banner of ['#open', '#switch'] as const)
+  test(`keys: Esc closes the ${banner} banner first, and only the next Esc goes back`, async ($, on) => {
+    const at = { tab: 'projects', id: 'docs-site' }
+    const nav = { sel: { projects: { id: at.id, index: 0 } }, open: at }
+    const p = await panel($, on, { ...seeded, nav, draft: { [banner]: FULL.agents[0]!.name } })
+    expect(await p.text()).toContain('×')
+    expect(await p.text()).toContain('esc back')
+    expect(await p.key('escape')).toBe(true)
+    expect(await p.text()).not.toContain('×')
+    expect(await p.text()).toContain('esc back')
+    expect(await p.key('escape')).toBe(true)
+    expect(await p.text()).not.toContain('esc back')
+    await p.ui.unmount()
+  })
 
 test('keys: Enter on another button presses that button, not the row', async ($, on) => {
   const p = await panel($, on, seeded)

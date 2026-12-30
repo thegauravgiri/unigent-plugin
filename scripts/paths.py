@@ -2,6 +2,7 @@
 """Where unigent's code and the owner's private home live (shared by the Python scripts)."""
 import contextlib
 import os
+import re
 
 CODE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
@@ -17,6 +18,29 @@ def canon(p):
 def inside(child, parent):
     c, p = canon(child), canon(parent)
     return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
+
+
+GROUP_IMPORT = re.compile(r"^@.*/groups/[^/]+/CLAUDE\.md$")
+
+
+def local_rules(folder):
+    """CLAUDE.local.md says something of its own: a file holding only unigent's group @import does not count
+    (the same rule as local_rules in lib.sh)."""
+    try:
+        with open(os.path.join(folder, "CLAUDE.local.md"), encoding="utf-8", errors="replace") as f:
+            return any(x.strip() and not GROUP_IMPORT.match(x.rstrip("\r\n")) for x in f)
+    except OSError:
+        return False
+
+
+def rules_in(folder):
+    return any(os.path.isfile(os.path.join(folder, f)) for f in ("CLAUDE.md", "AGENTS.md")) or local_rules(folder)
+
+
+def has_rules(p):
+    """The project's own rules file, or the workspace folder's (has_rules in lib.sh)."""
+    up = os.path.dirname(p)
+    return rules_in(p) or (not os.path.isdir(os.path.join(up, ".git")) and rules_in(up))
 
 
 def home():

@@ -7,14 +7,15 @@
 # onboard.sh --gitignore-only <project>
 #
 # Registers projects after the owner has confirmed them. Projects stay outside unigent.
-#   A project with a CLAUDE.md or AGENTS.md is registered idle (ready). One without, or with --dormant, is
+#   A project with a CLAUDE.md, AGENTS.md or CLAUDE.local.md is registered idle (ready). One without, or with --dormant, is
 #   registered dormant: known by name, prepared on first use with --activate.
 # --setup <project> [--store home|project] [--setup-cmd C]... [--test-cmd C] [--apply]: proposes the worktree setup and test
 #   commands the repo shows (lockfiles, test runner). Without --apply it only prints; on a terminal it asks. --apply saves it:
 #   in the home (default) or, with --store project, in .unigent/project.conf for teammates (pinned by hash).
 # --pick takes the numbers or names from scripts/discover.py, comma-separated, or: recent:<n>, ready (has rules
 #   and is trusted), all.
-# Task records (.agent/tasks/<id>/) are committed with the work, so .agent/ is not ignored. Optional
+# Task records (.agent/tasks/<id>/) are committed with the work, so .agent/ is not ignored (a project set to
+# `Records local` is the exception: dispatch excludes it). Optional
 # --gitignore hides .claude/worktrees/ and CLAUDE.local.md from git status via the clone's info/exclude.
 # Base branch: onboarding reads the remote's default branch; when a dev/develop-style branch exists on the remote
 # and recent merge commits target it, it proposes that as the project's Base and asks once (on a terminal;
@@ -23,11 +24,6 @@
 # A group is wired in through CLAUDE.local.md (one @import line), so no tracked file in the repo changes.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
-
-exclude_file() { # exclude_file <path>: the clone's shared info/exclude
-  local top; top=$(git -C "$1" rev-parse --show-toplevel)
-  echo "$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd -P)/info/exclude"
-}
 
 ensure_ignored() { # ensure_ignored <path> <add:0|1>: optional, cosmetic. Hides .claude/worktrees/ (made by
   # background sessions) and CLAUDE.local.md (group import) from git status via the clone's info/exclude.
@@ -159,9 +155,11 @@ case "${1:-}" in
   --activate)
     NAME=${2:?usage: onboard.sh --activate <project> [--gitignore]}; GI=0; [ "${3:-}" = --gitignore ] && GI=1
     P=$(reg get "$NAME" Path)
-    has_rules "$P" || die "$NAME has no CLAUDE.md or AGENTS.md yet. Write one first: unigent dispatch $NAME L1 <brief> --bootstrap"
+    has_rules "$P" || die "$NAME has no CLAUDE.md, AGENTS.md or CLAUDE.local.md yet. Write one first: unigent dispatch $NAME L1 <brief> --bootstrap (--local for a git-ignored CLAUDE.local.md)"
     ensure_ignored "$P" "$GI"
     reg set "$NAME" Status=idle
+    TID=$(reg get "$NAME" "Task ID" || echo -)
+    if [ "$TID" != "-" ] && [ -f "$(task_home "$P" "$TID")/local-guide" ]; then echo activated >> "$(task_home "$P" "$TID")/local-guide"; fi
     wire_group "$NAME"
     echo "activated $NAME"
     exit 0 ;;

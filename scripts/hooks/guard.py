@@ -10,6 +10,9 @@ Prose rules can be skipped by a model; this cannot. It denies:
   - the project's shared working branch (--shared=<branch>) counts as a shared branch, and `unigent release`
     (which moves the base branch) is the owner's or the orchestrator's, not a task session's
   - pushing tags in bulk (--tags), and `gh pr merge` / `gh repo delete`
+  - `git add -f` or `git commit` that would put a capture file (.agent/tasks/<id>/proof/) into history
+  - with --records-local (the project keeps task records out of git): `git add` or `git commit` that would put an
+    added or changed file under .agent/ into a commit. Removing such files stays allowed.
 A plain push of the task's own branch stays possible: the owner can ask for it.
 Reads the hook JSON on stdin; prints a deny decision or nothing. Never blocks on its own errors.
 """
@@ -23,6 +26,9 @@ import sys
 SHARED = re.compile(r"^(refs/heads/)?(main|master|dev|develop|development|staging|production|prod|trunk"
                     r"|release/.+|release-\d.*|release)$", re.I)
 EXTRA = {a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--shared=")}
+RECORDS_LOCAL = "--records-local" in sys.argv[1:]
+RECORDS_PATH = re.compile(r"(^|/)\.agent/")
+PROOF_PATH = re.compile(r"(^|/)\.agent/tasks/[^/]+/proof/")
 WRAPPERS = {"command", "env", "sudo", "exec", "time", "nohup", "nice", "xargs", "eval", "builtin", "doas"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 
@@ -77,6 +83,47 @@ def check_push(args, cwd=None):
             dst = cur if dst in ("", "HEAD", "@") else dst
         if dst and (SHARED.match(dst) or re.sub(r"^refs/heads/", "", dst) in EXTRA):
             return f"pushing to the shared branch '{dst}' is not allowed; push the task branch and let the owner merge"
+    return None
+
+
+def git_lines(cwd, *args):
+    try:
+        r = subprocess.run(["git", "-c", "core.quotePath=false"] + list(args), cwd=cwd or None,
+                           capture_output=True, text=True, timeout=5)
+        return r.stdout.splitlines()
+    except Exception:
+        return []
+
+
+def check_records(sub, args, cwd=None):
+    """Would this `git add` / `git commit` put a task record into history? git itself says which paths."""
+    if sub in ("add", "stage"):
+        # a dry run lists what would be staged, whatever form the paths take (-A, ., globs, -f)
+        paths = [m.group(1) for m in (re.match(r"add '(.*)'$", line)
+                                      for line in git_lines(cwd, "add", "--dry-run", *args)) if m]
+    else:
+        paths = git_lines(cwd, "diff", "--cached", "--name-only", "--diff-filter=d")
+        if any(a in ("--all", ".") or ".agent" in a or re.match(r"-[a-zA-Z]*a", a) for a in args):
+            paths += git_lines(cwd, "diff", "--name-only", "--diff-filter=d")   # -a or a pathspec takes these too
+    hit = next((p for p in paths if RECORDS_PATH.search(p)), None)
+    if hit:
+        return (f"this project keeps task records out of git (Records local), so '{hit}' must not be committed; "
+                "leave .agent/ unstaged (`git restore --staged -- .agent` takes it out of the index)")
+    return None
+
+
+def check_proof(sub, args, cwd=None):
+    """Capture files are git-ignored; only a forced add, or a commit of one already staged, could take them."""
+    if sub in ("add", "stage"):
+        if not any(a == "--force" or re.match(r"-[a-zA-Z]*f", a) for a in args):
+            return None
+        paths = [m.group(1) for m in (re.match(r"add '(.*)'$", line)
+                                      for line in git_lines(cwd, "add", "--dry-run", *args)) if m]
+    else:
+        paths = git_lines(cwd, "diff", "--cached", "--name-only", "--diff-filter=d")
+    hit = next((p for p in paths if PROOF_PATH.search(p)), None)
+    if hit:
+        return f"'{hit}' is a capture file (proof of output), which is never committed; leave it unstaged"
     return None
 
 
@@ -153,6 +200,14 @@ def verdict(cmd, cwd=None, depth=0, approve_only=False):
                 rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
             if rest and rest[0] == "push":
                 why = check_push(rest[1:], here)
+                if why:
+                    return why
+            if rest and rest[0] in ("add", "stage", "commit"):
+                why = check_proof(rest[0], rest[1:], here)
+                if why:
+                    return why
+            if RECORDS_LOCAL and rest and rest[0] in ("add", "stage", "commit"):
+                why = check_records(rest[0], rest[1:], here)
                 if why:
                     return why
         if name == "gh" and words[1:3] in (["pr", "merge"], ["repo", "delete"]):

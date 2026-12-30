@@ -1,4 +1,5 @@
 {
+  "autoCompactWindow": 150000,
   "permissions": {
     "allow": [
       "Bash(claude agents:*)",
@@ -18,6 +19,7 @@
       "Bash(unigent reg:*)",
       "Bash(unigent prefs:*)",
       "Bash(unigent home:*)",
+      "Bash(unigent result:*)",
       "Bash(unigent sync:*)",
       "Bash(unigent template:*)",
       "Bash(unigent usage)",

@@ -294,10 +294,35 @@ export function mainAgent(agents: LiveAgent[], project: string): LiveAgent | und
 
 /** The projects by what they need from the owner, most pressing first inside each group. */
 export function grouped(data: Data): Record<Kind, Proj[]> {
+  const asks = new Set<string>()
   // a follow-up turn answers in the transcript without rewriting result.md: prefer the newer one
   const real = data.board.projects
     .filter(p => p.path)
     .map(p => {
+      // With several open sessions, a waiting one speaks for the project even while another works, so its
+      // question is not hidden: the project's row then carries that session and its task.
+      if (!p.others?.length) return p
+      const o = p.status === 'needs-input' ? undefined : p.others.find(x => x.status === 'needs-input')
+      if (!o && p.status !== 'needs-input') return p
+      asks.add(p.name)
+      if (!o) return p
+      return {
+        ...p,
+        status: o.status,
+        session: o.session,
+        taskId: o.taskId,
+        level: o.level,
+        task: '',
+        summary: o.summary ?? '',
+        question: o.question ?? '',
+        nextStep: o.nextStep ?? '',
+        resultStatus: o.resultStatus ?? '',
+        resultAt: o.resultAt ?? 0,
+        branch: o.branch ?? '',
+      }
+    })
+    .map(p => {
+      if (asks.has(p.name)) return p
       const ag = mainAgent(data.agents, p.name)
       if (!ag || !ag.resultSummary || ag.lastAt <= p.resultAt) return p
       return {
@@ -310,7 +335,7 @@ export function grouped(data: Data): Record<Kind, Proj[]> {
       }
     })
   const groups: Record<Kind, Proj[]> = { needs: [], running: [], review: [], idle: [], other: [] }
-  for (const p of real) groups[kindOf(p, mainAgent(data.agents, p.name))].push(p)
+  for (const p of real) groups[asks.has(p.name) ? 'needs' : kindOf(p, mainAgent(data.agents, p.name))].push(p)
   groups.review.sort((x, y) => y.resultAt - x.resultAt)
   const recent = (p: Proj) => p.resultAt || taskStart(p.taskId)
   groups.idle.sort((x, y) => recent(y) - recent(x))
