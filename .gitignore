@@ -2,3 +2,5 @@ __pycache__/
 .DS_Store
 # written by Claude Code when it loads this folder as a plugin (.claude-plugin/types ignores itself)
 /tsconfig.json
+# each developer's own design system choice
+.claude/proshore-design-system-preference.local.md

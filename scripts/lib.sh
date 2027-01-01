@@ -1,5 +1,6 @@
 # Shared helpers for unigent scripts. Source it; do not run it.
-# Every `claude` CLI call lives in these scripts, so a change in the research-preview CLI is fixed in one place.
+# Task sessions run on an agent tool behind one interface, scripts/adapters/<tool>.sh: every `claude` and `agy`
+# call for them goes through it, so a change in one CLI is fixed in one place.
 
 # CODE: the plugin (scripts, templates), found through any symlink. UNIGENT: the owner's private home
 # (registry, ledger, briefs, knowledge, history), from $UNIGENT_HOME or ~/.config/unigent/home.
@@ -27,7 +28,61 @@ ledger() {
 
 # A background session whose process is idle but whose state still says "working" has finished its last
 # turn; the CLI just never updated the state. Report it as "done" so status, caps and cleanup agree.
-agents_json() { { claude agents --json "$@" 2>/dev/null || echo '[]'; } | normalize_agents; }
+agents_json() { { agents_raw "$@" 2>/dev/null || echo '[]'; } | normalize_agents; }
+
+TOOLS="claude agy"
+# adapter <tool> <verb> [args]: run one verb of a tool's adapter.
+adapter() {
+  local t=$1 verb=$2; shift 2
+  case " $TOOLS " in *" $t "*) ;; *) die "the tool '$t' is not supported (supported: ${TOOLS// /, })" ;; esac
+  ( . "$CODE/scripts/adapters/$t.sh"; "adapter_$verb" "$@" )
+}
+# tool_of <short session id>: which tool that session runs on.
+tool_of() { if [ -f "$UNIGENT/.unigent/agy/$1.json" ]; then echo agy; else echo claude; fi; }
+agent_stop() { adapter "$(tool_of "$1")" stop "$1"; }
+# agents_raw [--all]: every tool's sessions, in the shape of `claude agents --json`. When claude does not answer,
+# neither does this: a listing without its sessions would read as "they are all gone".
+agents_raw() {
+  local out rc=0 f
+  out=$(adapter claude list "$@" 2>/dev/null) || rc=$?
+  if [ $rc = 0 ]; then
+    for f in "$UNIGENT"/.unigent/agy/*.json; do
+      [ -f "$f" ] || continue
+      printf '%s' "$out" | pyx -I "$CODE/scripts/agy.py" merge "$@"
+      return 0
+    done
+  fi
+  printf '%s\n' "$out"
+  return $rc
+}
+
+# agy_launch <name> <cwd> <task dir> <budget-min> <model> <effort> <conversation|-> <project>, the prompt on stdin:
+# starts (or continues) an agy run and prints its short session id.
+agy_launch() {
+  local spec rc=0 shared records=""
+  spec=$(mktemp "${TMPDIR:-/tmp}/unigent-agy.XXXXXX")
+  shared=$(work_branch "$8")
+  if records_local "$8"; then records=1; fi
+  exclude_line "$2" '**/.agents/plugins/unigent-guard/' 'agy guard'
+  pyx -I -c '
+import json, sys
+out, name, cwd, task_dir, budget, model, effort, conv, shared, records = sys.argv[1:]
+json.dump({"name": name, "cwd": cwd, "task_dir": task_dir, "budget": budget, "model": model, "effort": effort,
+           "conversation": "" if conv == "-" else conv, "shared": shared, "records_local": bool(records),
+           "prompt": sys.stdin.buffer.read().decode("utf-8", "replace")}, open(out, "w"))
+' "$spec" "$1" "$(native_path "$2")" "$3" "$4" "$5" "$6" "$7" "$shared" "$records"
+  adapter agy start "$spec" || rc=$?
+  rm -f "$spec"
+  return $rc
+}
+
+# retire_result <task home> [worktree] <task id>: an earlier turn's result.md must not be read as this one's.
+retire_result() {
+  local d
+  for d in "$1" ${2:+"$2/.agent/tasks/$3"}; do
+    if [ -f "$d/result.md" ]; then mv -f "$d/result.md" "$d/result-previous.md"; fi
+  done
+}
 normalize_agents() {
   pyx -I -c '
 import json, sys
@@ -167,6 +222,16 @@ records_exclude() {
   elif grep -qxF "$mark" "$ex" 2>/dev/null; then
     awk -v m="$mark" '$0 == m {skip=1; next} skip && $0 == ".agent/" {skip=0; next} {skip=0; print}' "$ex" > "$ex.tmp" && mv "$ex.tmp" "$ex"
   fi
+}
+
+# exclude_line <path> <pattern> <what>: hide a pattern through the clone's info/exclude, once.
+exclude_line() {
+  local ex
+  ex=$(exclude_file "$1") || return 0
+  grep -qxF "$2" "$ex" 2>/dev/null && return 0
+  mkdir -p "$(dirname "$ex")"
+  if [ -s "$ex" ] && [ -n "$(tail -c1 "$ex")" ]; then echo >> "$ex"; fi
+  printf '# unigent: %s\n%s\n' "$3" "$2" >> "$ex"
 }
 
 # proof_exclude <path>: capture files (.agent/tasks/<id>/proof/) are never committed, in either Records mode.

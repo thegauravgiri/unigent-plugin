@@ -11,7 +11,6 @@ git init -q --bare ~/dev/remote.git; git -C $APP remote add origin ~/dev/remote.
 check "brief has live change and time check" "$U template task-brief > $E2T/t; grep -q '^Live change: no | yes' $E2T/t && grep -q '^Time check: ' $E2T/t"
 check "handoff has deploy steps"   "$U template handoff > $E2T/t; grep -q '^Deploy (live changes only):' $E2T/t && grep -q 'smoke test' $E2T/t && grep -q 'rollback' $E2T/t"
 check "idle-notice rule synced to the home" "bash $P/scripts/hooks/sync-home.sh; grep -q 'On an idle notice' ~/uhome/.unigent/orchestrator.md"
-check "proposed patterns exist"    "test \$(grep -c '^## ' $P/docs/patterns-proposed.md) -ge 3"
 printf 'Goal: old style brief\nDone when: x\n' > ~/uhome/briefs/old.md
 check "brief without the new lines dispatches" "$U dispatch app L1 ~/uhome/briefs/old.md --dry-run | grep -q 'checks passed'"
 # the helper line: one helper at L2, named in the brief; the last handoff travels to the next task

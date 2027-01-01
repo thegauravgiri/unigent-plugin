@@ -21,7 +21,7 @@ superseded() { [ "$(cat "$WD_FILE" 2>/dev/null)" != "$$" ]; }
 # "nolist" (the listing itself did not work) is not "unknown" (it worked and the session is not in it).
 raw_state() {
   local raw
-  raw=$(claude agents --json --all 2>/dev/null) || { echo nolist; return; }
+  raw=$(agents_raw --all) || { echo nolist; return; }
   printf '%s' "$raw" | pyx -I -c '
 import json, sys
 try:
@@ -81,7 +81,7 @@ subagents_working() {
 stop_session() { # stop_session <why, for the ledger>
   local note
   note=$(pyx -I "$CODE/scripts/hooks/hook.py" interim "$PROJECT" "$SID" "$STARTED" "$1" 2>/dev/null || true)
-  claude stop "$SID" >/dev/null 2>&1 || true
+  agent_stop "$SID" >/dev/null 2>&1 || true
   ledger "$TASK" "$PROJECT" "$(level_of)" "-" watchdog-stop "$1; ${note:-no result written}"
 }
 

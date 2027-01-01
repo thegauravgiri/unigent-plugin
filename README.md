@@ -162,6 +162,8 @@ A panel beside the chat that shows what every project is doing. It comes with th
 
 Docked beside the chat (a fullscreen terminal, 110 columns or more), the panel asks for all the width Claude Code will give, which is 45% of the terminal; a wider terminal is what makes it wider. A width you dragged it to is kept (one width for every panel) and wins over the request, so drag it out again if it opens narrow.
 
+**In the VS Code extension** the panel is drawn for that window: a plain `unigent` heading, the four tabs under it (the one shown is filled), rows in aligned columns that you click to open or fold, and every row listed, with the pane scrolling. The extension sends a panel no keys, so everything is done by clicking, and the hotkeys and the header described below are the terminal's.
+
 The header is a block-letter `UNIGENT` title in rainbow colours (one line of plain letters in a narrow panel), with the running plugin version, how many projects wait for you (▲) and the time. In a terminal the wide title moves: a gradient slides across the letters and every 7 seconds fades into the next pattern (rainbow, sunset, ocean, neon, aurora), 6 or 7 colour steps a second. Only the title is repainted. It rests while the panel is closed or hidden or the terminal window is not focused (where the terminal does not report focus: after 5 minutes without a key or click in the panel). Set `UNIGENT_TITLE_ANIMATE=0` (for example in the `env` block of your Claude Code settings) for the still rainbow. Four tabs sit at the bottom and always stay in view: **Projects**, **Ledger** (the newest 50 rows), **Queue** and **Questions**. Each is a list with aligned columns. Every row is one line: text too long for its column is cut with `…` (the detail has it whole). A long list moves with the selection (`12-28 of 50` says where you are).
 
 Projects has one row per project, closed to start with. A row with open sessions is marked `▸` and counts them (`2 tasks · 1 working`); a waiting one shows its question instead. Press Enter or `→`, or click, to list the project's tasks. A task row has a readable title (from the brief's Goal, else the result's Summary; a release is `Release <version>`), its state, how many agents it has and how many are working. A working or waiting task starts open, a finished one closed, and the panel remembers what you open or close. With a task row selected, `d` (or a click on the `[details]` marker in the footer) opens the task: its id, level, state, start and last update; the brief's Goal and Done when; the latest result's status and summary; a waiting question; and every session on it (subagents too) with its model, effort and state. Model and effort are read from each one's latest reply (`-` or `unknown` when not written there); an agent's own detail shows them too. `Esc` or `Backspace` goes back to the same row. Under a task are its agents, named by role only: `lead`, `researcher`, `verifier`, `designer`, `builder`, `planner` (`helper` for a general one). A helper always sits under the task it was started for. Any other Claude `session` open in the project's folder is listed beside the tasks. A row's note is words (a result summary, the last thing the agent said, the task's goal), never a command. Working rows have a green `●`. `←`, or the same press again, closes a row. A helper's state is read from the files Claude Code keeps beside its session, so one that is quiet for a long time can show as idle.
@@ -216,11 +218,23 @@ The panel does not approve anything. With signed approval on, a high-risk step s
 
 ## Other tools: Antigravity, Codex and friends
 
-unigent runs its sessions with Claude Code today, because the things that make it hands-off are Claude Code features: background sessions you can list, stop and resume (`claude --bg`, `claude agents`); lifecycle hooks that report results and questions; worktree isolation per task; per-session settings and tool limits; and plugin-shipped role subagents.
+A task can run on Claude Code (the default) or on the Antigravity CLI (`agy`): same briefs, task folder, ledger, `unigent status` and `unigent reply`. Choose it per task with `--tool agy` or a `Tool: agy` line in the brief. It sends the project's content to another vendor, so it is your decision each time; check the client's contract first. `unigent tools` shows what is installed and what each tool cannot do.
 
-What is **not** tied to Claude Code is the work itself. Every task leaves plain files in the repo: `brief.md`, `plan.md`, `result.md` and `handoff.md` under `.agent/tasks/<id>/`. Projects can keep their real rules in `AGENTS.md`, which Codex, Antigravity, Cursor and others read. So any agent tool can pick up a task by reading `AGENTS.md` and the task's `handoff.md`. The registry already records which tool a project uses.
+`unigent status` and the panel show the tool in its own Tool column on every row, apart from the level: `◆ Claude Code`, `↑ Antigravity`, or `? <name>` for one unigent does not know, with a count per tool above the list. Where the panel is too narrow for the names it shows the marks, named in that count line.
 
-Running other tools as first-class sessions (dispatch, status, questions and results through the same orchestrator) needs one adapter per tool for starting, listing and stopping a run and for reporting its result. That is on the roadmap; see `docs/spec.md` for the design and the current handoff path to Antigravity.
+| | Claude Code | agy |
+| --- | --- | --- |
+| Levels and helpers | L0-L3, role subagents | L0-L2, no helpers |
+| Live messaging, needs-input signal | yes | no: a question ends the turn, `reply` resumes the conversation |
+| Auto-resume, usage tracking, `claude attach` | yes | no |
+| Push | the task branch, when you ask | never; you run `unigent push` |
+| Deploy and live-change tasks | on your word | refused: the guard cannot be enforced |
+
+An `agy` task runs with git's network transports blocked, `gh` given no account, and a hook that allows only reading, editing and shell commands (no push, no MCP tools). That stops mistakes, not a session that sets out to get around it: a script that clears its own environment, or one that calls a service with credentials it finds, is not stopped.
+
+A task moves between tools at a task boundary: `unigent dispatch <project> <level> <brief> --continue-task <task-id> --tool claude|agy` starts a new session in the same worktree, which reads `plan.md`, `progress.md`, `handoff.md` and the git history. A model's memory does not move; the files do.
+
+Codex CLI, Cursor CLI and Grok Build are planned, not built. Any tool can still be run by hand: the task files under `.agent/tasks/<id>/` are plain Markdown.
 
 ## Changing the plugin
 

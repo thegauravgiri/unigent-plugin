@@ -22,7 +22,7 @@ const SHAPES: Record<string, string> = {
   nav: 'nav-1',
 }
 
-const EMPTY = { board: { projects: [], queued: 0, today: 0, at: '10:30', version: '0.3.6' }, agents: [], lists: { ledger: [], queue: [] } }
+const EMPTY = { board: { projects: [], queued: 0, today: 0, at: '10:30', version: '0.4.0' }, agents: [], lists: { ledger: [], queue: [] } }
 
 const props = (cols: number, bodyRows: number, placement = 'dock') => ({
   title: 'unigent',
@@ -557,7 +557,8 @@ test('projects are collapsed by default and say what runs, not the level', async
   console.log(printFrame('projects collapsed (70 cols)', 70, 30, lines))
   const shop = lines.find(l => l.includes('shop-api'))!
   expect(shop).toContain('▸ shop-api')
-  expect(shop).toContain('1 task · 1 working')
+  expect(shop).toContain('◆ Claude Code')
+  expect(shop).toContain('1 working')
   expect(lines.join('\n')).not.toMatch(/\bL[0-3]\b/)
   expect(lines.join('\n')).not.toContain('builder')
   await ui.unmount()
@@ -570,7 +571,7 @@ test('a press expands a project into its agents and a second press folds it', as
   console.log(printFrame('projects expanded (70 cols)', 70, 30, lines))
   const at = lines.findIndex(l => l.includes('▾ shop-api'))
   const [task, lead, designer, builder, verifier] = lines.slice(at + 1, at + 6)
-  expect(task).toMatch(/^ {5}└─ ● ▾ Make the sample… +working +4 agents · 2/)
+  expect(task).toMatch(/^ {5}└─ ● ▾ Make the… +working +◆ Claude Code +2 working/)
   expect(lead).toMatch(/● +lead +working/)
   expect(designer).toMatch(/✓ +designer +done/)
   expect(builder).toMatch(/● +builder +working/)
@@ -604,12 +605,12 @@ test('an agent row opens its detail: the lead has the project view, a helper its
 })
 
 test('one session is one child row; another open session never changes the project state', async ($, on) => {
-  const other = { ...FULL.agents[2]!, sessionId: 'eeee5555', name: 'session eeee5555', project: 'mobile-app', role: 'session', state: 'working' }
+  const other = { ...FULL.agents[2]!, sessionId: 'eeee5555', name: 'session eeee5555', project: 'mobile-app', role: 'session', state: 'working', level: '' }
   const ui = await mount($, on, { ...seededAll, agents: [...FULL.agents, other] }, 70, 30)
   await ui.press({ key: 'row-mobile-app' })
   const lines = await drawn(ui, 70, 30)
   const at = lines.findIndex(l => l.includes('▾ mobile-app'))
-  expect(lines[at]).toMatch(/▾ mobile-app +done .*1 agent · 1 working/)
+  expect(lines[at]).toMatch(/▾ mobile-app +done +◆ Claude Code +1 working/)
   expect(lines[at + 1]).toMatch(/● +session +working/)
   // no task session here, so the session's detail carries the project's facts
   await ui.press({ key: 'row-mobile-app/eeee5555' })
@@ -630,16 +631,16 @@ test('a project with no sessions does not expand: its row opens the detail', asy
 })
 
 test('an expanded group at 44 columns does not wrap or push the tab row off', async ($, on) => {
-  const ui = await mount($, on, seededAll, 44, 14)
+  const ui = await mount($, on, seededAll, 44, 15)
   await ui.press({ key: 'row-docs-site' })
   await ui.press({ key: 'row-shop-api' })
   await ui.press({ key: 'row-shop-api' })
   await ui.press({ key: 'row-shop-api' })
-  const lines = await drawn(ui, 44, 14)
-  console.log(printFrame('projects expanded (44 cols)', 44, 14, lines))
-  expect(lines.length).toBe(14)
+  const lines = await drawn(ui, 44, 15)
+  console.log(printFrame('projects expanded (44 cols)', 44, 15, lines))
+  expect(lines.length).toBe(15)
   expect(lines.join('\n')).toContain('├─ ● builder')
-  expect(lines.join('\n')).toContain('2/4 busy')
+  expect(lines.join('\n')).toContain('◆ Claude Code')
   expect(lastRow(lines)).toContain('Questions')
   await ui.unmount()
 })
@@ -704,7 +705,7 @@ test('the highlight is dark and every colour on it reads at 4.5:1 or better', as
     await ui.unmount()
   }
   // the white text and all five status colours were measured
-  expect(seen.size).toBe(6)
+  expect(seen.size).toBe(7)
 })
 
 // ---- project, task, agents -----------------------------------------------------------------
@@ -753,19 +754,19 @@ test('two tasks of one project are two groups, and a helper is only under its ow
   let lines = await drawn(ui, 70, 30)
   console.log(printFrame('two tasks, one open and one closed (70 cols)', 70, 30, lines))
   const at = lines.findIndex(l => l.includes('▾ shop-api'))
-  expect(lines[at]).toContain('2 tasks · 1 working')
-  expect(lines[at + 1]).toMatch(/├─ ● ▾ Plan the attack… +working +2 agents · 1/)
-  expect(lines[at + 2]).toMatch(/│ {5}├─ ● lead +working +Building the story/)
-  expect(lines[at + 3]).toMatch(/│ {5}└─ ✓ researcher +done +Research/)
-  expect(lines[at + 4]).toMatch(/└─ ✓ ▸ Release 0\.3\.4 +done +2 agents/)
+  expect(lines[at]).toContain('1 working')
+  expect(lines[at + 1]).toMatch(/├─ ● ▾ Plan the… +working +◆ Claude Code +1 working/)
+  expect(lines[at + 2]).toMatch(/│ {5}├─ ● lead +working +◆ Claude Code +Building…/)
+  expect(lines[at + 3]).toMatch(/│ {5}└─ ✓ researcher +done +◆ Claude Code +Research…/)
+  expect(lines[at + 4]).toMatch(/└─ ✓ ▸ Release 0\.3\.4 +done +◆ Claude Code +2 agents/)
   expect(lines.join('\n')).not.toContain('verifier')
 
   await ui.press({ key: `row-${SECOND}` })
   lines = await drawn(ui, 70, 30)
   const second = lines.findIndex(l => l.includes('▾ Release'))
   expect(lines.slice(at, second).join('\n')).not.toContain('verifier')
-  expect(lines[second + 1]).toMatch(/├─ ✓ lead +done +Released 0\.3\.4/)
-  expect(lines[second + 2]).toMatch(/└─ ✓ verifier +done +Critique/)
+  expect(lines[second + 1]).toMatch(/├─ ✓ lead +done +◆ Claude Code +Released…/)
+  expect(lines[second + 2]).toMatch(/└─ ✓ verifier +done +◆ Claude Code +Critique…/)
   const all = lines.join('\n')
   for (const raw of ["sed ''", 'git check-ignore', 'research attack', 'release the plugin']) expect(all).not.toContain(raw)
   await ui.unmount()
@@ -778,7 +779,7 @@ test('a helper from a session\'s earlier task stays under that task', async ($, 
   await ui.press({ key: 'row-shop-api' })
   await ui.press({ key: 'row-shop-api/task:20260101-0600-dark-theme' })
   const lines = await drawn(ui, 70, 30)
-  const old = lines.findIndex(l => l.includes('▾ Add a dark theme'))
+  const old = lines.findIndex(l => l.includes('▾ Add a dark'))
   expect(lines[old + 1]).toContain('designer')
   expect(lines.slice(0, old).join('\n')).not.toContain('designer')
   await ui.unmount()
@@ -789,10 +790,10 @@ test('three levels open at 44 columns: no wrap, whole-word titles, the tab row a
   const lines = await drawn(ui, 44, 20)
   console.log(printFrame('three levels open (44 cols)', 44, 20, lines))
   const all = lines.join('\n')
-  for (const want of ['▾ Plan the attack…', '▾ Release 0.3.4', 'researcher', 'verifier']) expect(all).toContain(want)
+  for (const want of ['▾ Plan the…', '▾ Release…', 'researcher', 'verifier']) expect(all).toContain(want)
   expect(lines.length).toBe(20)
   expect(lastRow(lines)).toContain('Questions')
-  expect(all).toContain('1/2 busy')
+  expect(all).toContain('◆ Claude Code')
   await ui.unmount()
 })
 
@@ -852,3 +853,32 @@ test('a selected task row offers to close its agents, one question each', async 
   expect(lastRow(narrow)).toContain('Questions')
   await ui.unmount()
 })
+
+// ---- the tool column ----------------------------------------------------------------------
+
+const toolled = () => {
+  const [a, b, c] = FULL.board.projects
+  return {
+    ...seededAll,
+    board: { ...FULL.board, projects: [{ ...a!, tool: 'agy' }, { ...b!, tool: 'some-future-tool' }, { ...c!, tool: '-' }] },
+    agents: [],
+  }
+}
+
+for (const cols of [100, 70, 44, 32]) {
+  test(`every row names its tool, counted above the list, nothing wraps (${cols} cols)`, async ($, on) => {
+    const ui = await mount($, on, toolled(), cols, 30)
+    const lines = await drawn(ui, cols, 30)
+    console.log(printFrame(`tools (${cols} cols)`, cols, 30, lines))
+    const text = lines.join('\n')
+    for (const l of lines) expect(cells(l)).toBeLessThanOrEqual(cols)
+    for (const want of ['◆ Claude Code 1', '↑ Antigravity 1', '? some-future-tool 1']) expect(text).toContain(want)
+    const rows = lines.filter(l => /[◆↑?] /.test(l) && /\d[mhd]\b|shop-|docs-|notes-|stor/.test(l) && !/ 1( |$)/.test(l))
+    expect(rows.length).toBe(3)
+    // a full name where there is room for it, else the mark that the count line names
+    if (cols >= 40) for (const want of [/↑ Antigravity +/, /\? some-future/, /◆ Claude Code +/]) expect(rows.some(l => want.test(l))).toBe(true)
+    else for (const mark of ['↑', '?', '◆']) expect(rows.some(l => l.includes(` ${mark} `))).toBe(true)
+    if (cols >= 84) expect(text).toContain('LEVEL')
+    await ui.unmount()
+  })
+}

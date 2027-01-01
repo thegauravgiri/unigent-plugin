@@ -47,7 +47,7 @@ TASK_ID=$(reg sget "$PROJECT" "$SHORT" "Task ID"); LEVEL=$(reg sget "$PROJECT" "
 LIVE=$(live "$SHORT")
 [ "$LIVE" = yes ] || die "session $SHORT of $PROJECT is not running (${LIVE#no }); nothing to pause"
 
-claude stop "$SHORT" >/dev/null 2>&1 || die "claude stop $SHORT failed"
+agent_stop "$SHORT" >/dev/null 2>&1 || die "$(tool_of "$SHORT") stop $SHORT failed"
 reg sset "$PROJECT" "$SHORT" Status=paused "Paused=$(date '+%Y-%m-%d %H:%M')"
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" paused "$SHORT"
 echo "paused: $PROJECT session $SHORT stopped, conversation kept. Continue within the hour with: unigent dispatch $PROJECT $LEVEL <brief> --resume$(many_sessions "$PROJECT" && echo " --session $SHORT" || true)"

@@ -42,6 +42,9 @@ SHORT=$(pick_session "$PROJECT" "$SEL" "needs-input failed")
 [ "$SHORT" != "-" ] || die "$PROJECT has no session"
 LEVEL=$(reg sget "$PROJECT" "$SHORT" Level); TASK_ID=$(reg sget "$PROJECT" "$SHORT" "Task ID")
 STATE=$(state_of "$SHORT")
+TOOL=$(tool_of "$SHORT")
+[ "$TOOL" = claude ] || adapter "$TOOL" available || die "$TOOL is not available on this machine; nothing was launched"
+[ "$TOOL:$STATE" != agy:failed ] || STATE=done   # a run that died can be answered: the conversation is still there
 case "$STATE" in
   blocked|done|stopped) ;;
   working) die "$PROJECT's session $SHORT is still working; nothing to answer yet" ;;
@@ -85,9 +88,35 @@ if [ -n "$LIVE" ] && [ "${UNIGENT_REPLY_RESTART:-0}" != 1 ]; then
   exit 3
 fi
 
+if [ "$TOOL" = agy ]; then   # no live messaging: the conversation is resumed in a new, equally guarded run
+  TH=$(task_home "$P" "$TASK_ID")
+  WT=$(cat "$TH/worktree.txt" 2>/dev/null || true)
+  [ -d "$WT" ] || die "the worktree of task $TASK_ID is gone; dispatch a new task"
+  MODEL=$(pyx -I "$CODE/scripts/agy.py" get "$SHORT" model); MODEL=${MODEL:-default}
+  MSG="Reply from the owner (relayed by the orchestrator) to your last question or request:
+
+$ANSWER
+${CTX_PART:+
+$CTX_PART
+}${CHK_PART:+
+$CHK_PART
+}
+Continue the task under the same brief and rules, and write result.md and handoff.md again when done. This session still cannot push or deploy."
+  retire_result "$TH" "$WT" "$TASK_ID"
+  NEW=$(printf '%s' "$MSG" | agy_launch "$PROJECT-$TASK_ID-$LEVEL" "$WT" "$TH" "$BUDGET" "$MODEL" default "$SID" "$PROJECT") \
+    || die "could not resume $SHORT"
+  reg sset "$PROJECT" "$SHORT" Status=working Paused=- "Session=$NEW"
+  ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" replied "$SHORT->$NEW${CTX_PART:+ (with orchestrator context)}${CHK_PART:+ (checks light)}"
+  pyx -I "$CODE/scripts/agy.py" registered "$NEW"
+  nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$NEW" "$BUDGET" "$TASK_ID" >/dev/null 2>&1 &
+  disown || true
+  echo "answered $PROJECT: agy session $SHORT resumed, working again (budget ${BUDGET}m)"
+  exit 0
+fi
+
 # A session that ended its turn with a question has exited (state done): `--resume <id> --bg` continues it
 # under the same ID. One still holding a dialog open (blocked) is stopped first, or resume would fork a copy.
-if [ "$STATE" = blocked ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
+if [ "$STATE" = blocked ]; then adapter claude stop "$SHORT" >/dev/null 2>&1 || true; fi
 TH=$(task_home "$P" "$TASK_ID")
 session_args "$LEVEL" "$PROJECT" "$TH"/brief*.md   # a skill the brief names stays available
 MSG="Reply from the owner (relayed by the orchestrator) to your last question or request:
@@ -99,7 +128,7 @@ $CTX_PART
 $CHK_PART
 }
 Continue the task under the same brief and rules."
-OUT=$(cd "$P" && claude --resume "$SID" --bg --model "$MODEL" --effort "$EFFORT" --name "$PROJECT-$TASK_ID-$LEVEL" "${SESSION_ARGS[@]}" -- "$MSG" 2>&1) \
+OUT=$(cd "$P" && adapter claude resume "$SID" --bg --model "$MODEL" --effort "$EFFORT" --name "$PROJECT-$TASK_ID-$LEVEL" "${SESSION_ARGS[@]}" -- "$MSG" 2>&1) \
   || { echo "$OUT" >&2; die "could not resume $SHORT"; }
 NEW=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
 if [ -z "$NEW" ]; then   # output format changed: find the session by its name, newest first

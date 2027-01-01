@@ -107,7 +107,7 @@ unigent/
 | Task ID | Folder name under .agent/tasks/ for the latest task |
 | Level | L0 to L3, chosen at dispatch |
 | Group | The client, community or personal group, or none |
-| Tool | claude (default) or antigravity |
+| Tool | The agent tool of the latest session: claude (default) or agy |
 | Paused | When the session was paused on purpose, or `-` |
 | Base | The project's target ("base") branch: where task branches start and what they are merged into. `-` (unset) means the remote's default branch. Set with `unigent reg set <project> Base <branch>` |
 | Records | `commit` (default): task records are committed with the work. `local`: they stay out of git, for a shared repository (see Repository setup). Read and set like a column, stored in `projects/<name>/records` |
@@ -161,7 +161,7 @@ queue.md
 
 ### Proof of output
 
-A change a person can see is captured once, at the end of its task, so that a person looks at it before merging (design and research: `docs/proposals/proof-of-output.md`). Dispatch turns the brief's `Proof:` line and the home file `proof` into one paragraph of the prompt; the session decides in `auto` whether its diff is visible. Files and `manifest.json` go to `.agent/tasks/<id>/proof/`, which `info/exclude` hides in both `Records` modes and the guard refuses to commit; the hooks and cleanup copy it to the task home. `unigent proof build` makes the PDF (for the owner only) and the GIFs. `unigent pr` finds the newest task of the branch that has a manifest, checks every entry (plain files in that folder, matching content, size limits), and keeps one comment per pull request, replacing only its own. A capture older than the branch tip says so. Failures never fail `unigent pr`.
+A change a person can see is captured once, at the end of its task, so that a person looks at it before merging. Dispatch turns the brief's `Proof:` line and the home file `proof` into one paragraph of the prompt; the session decides in `auto` whether its diff is visible. Files and `manifest.json` go to `.agent/tasks/<id>/proof/`, which `info/exclude` hides in both `Records` modes and the guard refuses to commit; the hooks and cleanup copy it to the task home. `unigent proof build` makes the PDF (for the owner only) and the GIFs. `unigent pr` finds the newest task of the branch that has a manifest, checks every entry (plain files in that folder, matching content, size limits), and keeps one comment per pull request, replacing only its own. A capture older than the branch tip says so. Failures never fail `unigent pr`.
 
 ### Project rules and onboarding
 
@@ -474,22 +474,24 @@ Sometimes the Claude subscription is about to end or the usage mode is red, and 
 | Task state | `.agent/tasks/<id>/` | Same files, read as plain Markdown | No change needed |
 | MCP servers | Project MCP config | `mcp_config.json` under the Antigravity config folder | Configured separately, per project, never globally |
 
-**Handover steps**
+**Adapter interface**
 
-1. At the end of every task the lead writes `handoff.md` in the task folder. On request, it also writes one when you are running low on usage.
-2. Handoff contents: goal, what is done, what is next, files touched, how to verify, decisions made and open questions. It holds no credentials or client data; use placeholders such as YOUR\_API\_KEY.
-3. Switch at a task boundary when possible: finish or park the task and commit work in progress locally to a task branch, with no push.
-4. Start the other tool with: read AGENTS.md and handoff.md, then continue.
-5. The registry gains a Tool column. When the usage mode is red, new tasks wait in queue.md by default. Moving a task to Antigravity is an owner decision per task, because it sends project content to another vendor; check the client's contract first.
-6. The verification criteria in the brief stay identical in either tool, including the reproduce-first check, so quality does not depend on which tool built the work.
+Each tool has `scripts/adapters/<tool>.sh` with the same verbs: available, capabilities, list, start, resume, stop, send, result, remove. Callers use `adapter <tool> <verb>` and `agents_raw` (lib.sh). `agents_raw` merges every tool's sessions into the shape of `claude agents --json`, so status, caps, watchdog, pause, close and cleanup read them alike. When `claude agents` fails, the merged listing fails too: a partial list would read as "those sessions are gone". A session's tool is known from its agy state file (`<home>/.unigent/agy/<id>.json`); the registry `Tool` column names the latest session's.
 
-**What does not carry over**
+**The agy adapter** (`scripts/agy.py`)
 
-- Claude-only parts: hooks, role subagents, `/usage` tracking and the dispatch script. In Antigravity the task is run by hand from the brief, and the ledger row is written by the owner.
-- MCP servers and credentials need their own setup in Antigravity, under the same client-isolation rule.
-- A different model behaves differently, so briefs stay explicit and do not rely on Claude-specific conventions.
-- Antigravity's folder layout has changed over time and several global paths are documented, so confirm the paths for the installed version before relying on them.
-- `.agent/tasks/` is committed with the project, so Antigravity finds it in a fresh clone. Antigravity's older skills folder is `.agent/skills/`, so skills never go under `.agent/tasks/`.
+- A detached runner starts `agy -p --output-format stream-json` in the task worktree and waits for the conversation ID and for the guard's marker. Without both it kills the run and dispatch refuses.
+- "Finished" is the process exit; the final message then goes through the same `log-turn` path as Claude's Stop hook. No event stream is stored.
+- A question is a result with `Status: needs input`; `reply` resumes with `--conversation`.
+- Guard, three layers: an environment that gives git no transport and `gh` no account; a PreToolUse allowlist hook (`scripts/hooks/agy_guard.py`) installed per launch as a git-ignored workspace plugin; agy's own `--settings` deny rules. agy hooks fail open on their own errors, which is why the runner tests the deny before launch. Residual: deliberate evasion by a script is not stopped, so deploy and live-change tasks are refused on agy.
+
+**Switching** happens at a task boundary with `--continue-task <task-id>`: a new session, on either tool, in the same worktree and task folder. Every session above L0 keeps `progress.md` current for it. The earlier `result.md` is renamed `result-previous.md`, so it is never read as the new session's.
+
+Moving a task to another tool is an owner decision per task, because it sends project content to another vendor. The verification criteria stay identical.
+
+**Phases**: agy (built); Codex CLI; Cursor CLI; Grok Build (each needs its resume, hook and terms checked first: nothing is verified, none is installed); then per-tool usage and live progress.
+
+**What does not carry over**: role subagents, live messaging, needs-input hooks, auto-resume and usage tracking are Claude-only; MCP servers and credentials are set up per tool; a model's memory never moves, only the files.
 
 ## Templates
 

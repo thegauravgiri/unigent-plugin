@@ -23,7 +23,7 @@ counted env UNIGENT_STATUS_WAIT=5
 check "speed: two when status waits for its jobs" "test $(starts) = 2"
 
 row() { grep -qE "^ $1 +$2 " "$E2T/s"; }
-also() { grep -q "^also open on $1: session $2 L. $3 " "$E2T/s"; }
+also() { grep -q "^also open on $1: session $2 · ◆ Claude Code · L. · $3 " "$E2T/s"; }
 check "big home: all 16 projects are in the table" "test \$(grep -c '^ proj' $E2T/s) = 16"
 check "big home: waiting sessions show as needs-input" "also proj00 b1000001 needs-input && also proj02 b1000008 needs-input"
 check "big home: a paused session stays paused" "also proj00 b1000002 paused"
@@ -35,5 +35,5 @@ check "big home: what follows the table" "grep -q '^note: project-slots is 3 but
 printf 'not json' > ~/stub/agents-all.json
 $U reg set proj00 Status=working >/dev/null
 counted env -u UNIGENT_STATUS_WAIT
-check "negative: an answer that is not a list marks no session gone" "test \"\$($U reg get proj00 Status)\" = working && grep -q '^also open on proj00: session b1000002 L. paused' $E2T/s"
+check "negative: an answer that is not a list marks no session gone" "test \"\$($U reg get proj00 Status)\" = working && grep -q '^also open on proj00: session b1000002 · ◆ Claude Code · L. · paused' $E2T/s"
 done_part

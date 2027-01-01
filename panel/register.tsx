@@ -14,6 +14,8 @@ import {
   clip,
   closeLines,
   columnsOf,
+  toolCounts,
+  toolText,
   cutCell,
   datedRows,
   detailOf,
@@ -41,6 +43,7 @@ import {
   tidy,
   wrapLines,
 } from './model'
+import { elements } from './vscode'
 import type { Col, Data, Item, Kind, Run, TabId } from './model'
 import type { Board, Closable, Closing, Helper, LiveAgent, Lists, Nav, Proj, OtherSession, Row, Sent, TaskDoc } from './types'
 
@@ -507,6 +510,7 @@ async function buildBoard($: EngineInterface): Promise<Board> {
       resultAt: 0,
       branch: '',
       base: c[12] === '-' ? '' : (c[12] ?? ''),
+      ...(c[10] && c[10] !== '-' && c[10] !== 'claude' ? { tool: c[10] } : {}),
     })
   }
   for (const p of rows) {
@@ -691,6 +695,22 @@ function projectAt(projects: Proj[], cwd: string): Proj | undefined {
     .sort((a, b) => b.path.length - a.path.length)[0]
 }
 
+/** The running agy sessions, from unigent's state files (agy has no listing of its own). */
+async function agySessions($: EngineInterface, projects: Proj[]): Promise<any[]> {
+  const out: any[] = []
+  if (!home) return out
+  try {
+    for (const f of await $.fs.list(`${home}/.unigent/agy`)) {
+      if (!f.name.endsWith('.json')) continue
+      const s = JSON.parse(await $.fs.read(`${home}/.unigent/agy/${f.name}`))
+      // a runner that died without a word (a restart) leaves "working" behind: the registry knows better after status
+      const on = projects.some(p => (p.session === s?.id && p.status === 'working') || p.others?.some(o => o.session === s?.id && o.status === 'working'))
+      if (s?.state === 'working' && !s.removed && on) out.push({ ...s, kind: 'background', tool: 'agy' })
+    }
+  } catch {}
+  return out
+}
+
 async function listAgents($: EngineInterface, projects: Proj[]): Promise<LiveAgent[]> {
   const r = await $.process.run(['claude', 'agents', '--json'], { timeoutMs: 25000 })
   let items: any[] = []
@@ -700,6 +720,7 @@ async function listAgents($: EngineInterface, projects: Proj[]): Promise<LiveAge
   } catch {
     return []
   }
+  items = [...items, ...(await agySessions($, projects))]
   const byName = new Map<string, LiveAgent>()
   const history = await taskHistory($)
   for (const e of items) {
@@ -753,6 +774,7 @@ async function listAgents($: EngineInterface, projects: Proj[]): Promise<LiveAge
       helpers,
       taskId,
       level,
+      ...(e.tool ? { tool: String(e.tool) } : {}),
       ...ran.get(String(e.sessionId)),
       state,
       startedAt: Number(e.startedAt) || 0,
@@ -848,6 +870,10 @@ async function refreshStreams($: EngineInterface) {
  * directly, with everything it shows. Leaving it (← then Esc) lands back in the orchestrator.
  */
 async function attachAgent($: EngineInterface, a: LiveAgent) {
+  if (a.tool) {
+    $.ui.toast(`opening a ${a.tool} session is not supported; answer it with: unigent reply ${a.project} "…"`)
+    return
+  }
   await update($, seen, m => ({ ...m, [a.project]: Date.now() }))
   if (selfBackground) {
     // shown in the agent view, the owner asked for a switch at once: no confirmation first,
@@ -861,6 +887,7 @@ async function attachAgent($: EngineInterface, a: LiveAgent) {
 
 /** Hand the window to the agent: at once in the background, else after the owner confirmed in the banner. */
 async function openHere($: EngineInterface, a: LiveAgent) {
+  if (a.tool) return attachAgent($, a)
   ring = '' // the button that had it goes with the banner
   await update($, draft, d => ({ ...d, '#open': '', '#switch': '' }))
   try {
@@ -964,7 +991,8 @@ async function sendToAgent($: EngineInterface, a: LiveAgent, text: string) {
 
   let res: Delivery = { ok: false, how: '', why: '' }
   if (a.isCurrent) res = await replyProject($, a.project, t, a.sessionId, a.id)
-  if (!res.ok) {
+  if (!res.ok && a.tool) res = { ok: false, how: '', why: res.why || `${a.tool} does not support live messaging` }
+  else if (!res.ok) {
     // an older parked session, or unigent could not reach it: message it directly
     try {
       const r = await $.session.send({
@@ -1136,7 +1164,7 @@ function bannerText(banner: '#open' | '#switch', project: string, cols: number, 
 
 /** A bordered notice with × at its top right; `actions` is the row of buttons under the text. */
 function bannerBox($: EngineInterface, e: any, banner: '#open' | '#switch', project: string, cols: number, actions?: any, why?: string) {
-  const { Box, Text, Button } = $.ui.resolve(e)
+  const { Box, Text, Button } = elements($, e)
   const { head, body } = bannerText(banner, project, cols, why)
   return (
     <Box key={`${banner.slice(1)}-banner`} flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} marginBottom={1}>
@@ -1403,11 +1431,13 @@ async function takeScroll($: EngineInterface, e: any): Promise<boolean> {
 // ---- the board ---------------------------------------------------------------------------
 
 async function renderBoard($: EngineInterface, e: any) {
-  const { Box, Text, Button, Input } = $.ui.resolve(e)
+  const { Box, Text, Button, Input, Markdown } = elements($, e)
+  // VS Code scrolls the whole pane, so nothing there is cut to a height, filled or paged
+  const web = e.surface === 'vscode'
   // one cell of padding on each side: everything below lays out in the inner width
   const cols: number = Math.max(28, (e.props?.bodyColumns ?? 70) - 2)
-  const bodyRows: number = e.props?.scroll?.bodyRows || 24
-  const inline = e.props?.placement === 'inline'
+  const bodyRows: number = web ? 10000 : e.props?.scroll?.bodyRows || 24
+  const inline = web || e.props?.placement === 'inline'
   const s = await snapshot($)
   const { data, drafts, curTab, items, chosen, opened } = s
   const b = data.board
@@ -1503,6 +1533,8 @@ async function renderBoard($: EngineInterface, e: any) {
   }
 
   const blank = (key: string) => <Text key={key}> </Text>
+  /** the gap that pushes what follows to the right edge */
+  const spring = () => <Box key="spring" flexGrow={1} />
   const blanks = (key: string, n: number) => Array.from({ length: Math.max(0, n) }, (_, i) => blank(`${key}-${i}`))
 
   // ---- title
@@ -1543,7 +1575,22 @@ async function renderBoard($: EngineInterface, e: any) {
     const { Raster } = $.ui.resolve(e)
     return <Raster key={BANNER_KEYS[row]!} columns={BANNER_W} rows={1} cells={titleCells(BANNER[row]!, titleStep)} />
   }
-  const title = compact ? (
+  const webTitle = () => (
+    <Box flexWrap="nowrap" alignItems="center" columnGap={2}>
+      <Box flexShrink={0}>
+        <Markdown key="title" text="## unigent" />
+      </Box>
+      {b.version ? <Text dimColor>{`v${b.version}`}</Text> : null}
+      {waiting > 0 ? (
+        <Text color="yellow" bold>{`▲ ${waiting} waiting`}</Text>
+      ) : null}
+      {spring()}
+      {refresh}
+    </Box>
+  )
+  const title = web ? (
+    webTitle()
+  ) : compact ? (
     <Box>
       {coloured('UNIGENT', 0)}
       <Text dimColor>{ver}</Text>
@@ -1587,6 +1634,25 @@ async function renderBoard($: EngineInterface, e: any) {
       })}
     </Box>
   )
+  // the tab shown is the one filled button; the others are links beside it
+  const webTabs = () => (
+    <Box key="tabs" flexWrap="wrap" alignItems="center" columnGap={2} marginBottom={1}>
+      {TABS.map(t => {
+        if (t.k !== curTab)
+          return (
+            <Button key={`tab-${t.k}`} plain onPress={() => setTab($, t.k)}>
+              <Text dimColor>{t.long}</Text>
+            </Button>
+          )
+        const Raw = $.ui.resolve(e).Button
+        return (
+          <Raw key={`tab-${t.k}`} variant="primary" onPress={() => setTab($, t.k)}>
+            {t.long}
+          </Raw>
+        )
+      })}
+    </Box>
+  )
   const frame = (body: any) => (
     <Box flexDirection="column">
       <Box flexDirection="column" marginLeft={1} marginTop={pad} marginBottom={pad}>
@@ -1595,8 +1661,9 @@ async function renderBoard($: EngineInterface, e: any) {
         <Box flexDirection="column" marginBottom={pad}>
           {title}
         </Box>
+        {web && webTabs()}
         {body}
-        {tabRow}
+        {!web && tabRow}
       </Box>
     </Box>
   )
@@ -1694,7 +1761,13 @@ async function renderBoard($: EngineInterface, e: any) {
         )
       return (
         <Box key={`d-${i}`}>
-          <Text dimColor>{fit(l.label, LABEL_W)}</Text>
+          {web ? (
+            <Box width={LABEL_W} flexShrink={0}>
+              <Text dimColor>{l.label}</Text>
+            </Box>
+          ) : (
+            <Text dimColor>{fit(l.label, LABEL_W)}</Text>
+          )}
           <Box marginLeft={2} width={cols - LABEL_W - 2}>
             <Text color={l.color}>{l.value}</Text>
           </Box>
@@ -1710,7 +1783,7 @@ async function renderBoard($: EngineInterface, e: any) {
           <Button key="back-list" plain onPress={() => closeDetail($)}>
             <Text bold>{name}</Text>
           </Button>
-          <Text>{' '.repeat(Math.max(1, cols - [...name].length - [...status].length))}</Text>
+          {web ? spring() : <Text>{' '.repeat(Math.max(1, cols - [...name].length - [...status].length))}</Text>}
           <Text color={d.status.color}>{status}</Text>
         </Box>
         {airy && blank('head-gap')}
@@ -1779,12 +1852,14 @@ async function renderBoard($: EngineInterface, e: any) {
           </Box>
         ))}
         {!inline && blanks('fill', space - height)}
-        <Box>
-          <Text color="gray">── </Text>
-          <Text dimColor>esc back</Text>
-          <Text> </Text>
-          {dashes(cols - 12)}
-        </Box>
+        {!web && (
+          <Box>
+            <Text color="gray">── </Text>
+            <Text dimColor>esc back</Text>
+            <Text> </Text>
+            {dashes(cols - 12)}
+          </Box>
+        )}
       </Box>,
     )
   }
@@ -1792,9 +1867,38 @@ async function renderBoard($: EngineInterface, e: any) {
   // ---- a list
   const W = cols
   const longest = Math.max(0, ...items.map(x => [...(x.cells['name'] ?? x.cells['project'])!.text].length + treeOf(x, W).length - 1))
-  const columns = columnsOf(curTab, W, longest, items.some(x => x.depth))
+  const toolled = curTab === 'projects' || curTab === 'questions'
+  const longestTool = toolled ? Math.min(20, Math.max(0, ...items.map(x => [...(x.cells['tool']?.text ?? '')].length))) : 0
+  const columns = columnsOf(curTab, W, longest, items.some(x => x.depth), longestTool)
   const header = bodyRows >= 5
-  const rows = Math.max(1, bodyRows - taken - (header ? 1 : 0) - 2)
+  // how many projects run on each tool, wrapped whole entries to the width; a short pane does without
+  const toolLines: ReturnType<typeof toolCounts>[] = []
+  if (toolled && items.length && bodyRows >= 7) {
+    let used = W
+    for (const t of toolCounts(b.projects)) {
+      const n = [...`${t.mark} ${t.name} ${t.n}`].length
+      if (used + 3 + n > W - 2) {
+        toolLines.push([t])
+        used = n
+      } else {
+        toolLines[toolLines.length - 1]!.push(t)
+        used += 3 + n
+      }
+    }
+  }
+  const toolHead = (indent: number) =>
+    toolLines.map((line, i) => (
+      <Box key={`tools-${i}`} paddingLeft={indent}>
+        {line.map((t, j) => (
+          <Text key={t.name}>
+            {j ? <Text dimColor>{' · '}</Text> : null}
+            <Text color={t.color}>{`${t.mark} `}</Text>
+            <Text dimColor>{`${t.name} ${t.n}`}</Text>
+          </Text>
+        ))}
+      </Box>
+    ))
+  const rows = Math.max(1, bodyRows - taken - (header ? 1 : 0) - toolLines.length - 2)
   pageRows = rows
   // the window moves only when the selection would leave it
   let top = Math.min(tops.get(curTab) ?? 0, Math.max(0, chosen))
@@ -1803,8 +1907,9 @@ async function renderBoard($: EngineInterface, e: any) {
   tops.set(curTab, top)
   const shown = items.slice(top, top + rows)
 
-  const cellText = (text: string, c: Col, tail = '', words = false) => {
+  const cellText = (text: string, c: Col, tail = '', words = false, brief = '') => {
     if (tail) {
+      if (brief && [...tail].length > c.width) return fit(brief, c.width)
       const room = c.width - [...tail].length
       return fit(room >= 6 || !text ? cutCell(text, Math.max(0, room)) + tail : tail.replace(/^ · /, ''), c.width)
     }
@@ -1841,11 +1946,100 @@ async function renderBoard($: EngineInterface, e: any) {
                 bold={first && (selected || !!item.bold)}
                 dimColor={dim}
               >
-                {(i ? '  ' : '') + cellText(cell?.text ?? '', { ...c, width }, cell?.tail, item.words)}
+                {(i ? '  ' : '') + cellText(cell?.text ?? '', { ...c, width }, cell?.tail, item.words, cell?.brief)}
               </Text>
             )
           })}
         </Button>
+      </Box>
+    )
+  }
+
+  // ---- the list in VS Code: every column a Box of its own width, the last text column taking the rest
+  const flex = [...columns].reverse().find(c => !['age', 'lv', 'level', 'state', 'tool', 'toolMark'].includes(c.key))?.key
+  const webWidth = (c: Col) => c.width + (c.key === 'state' ? 2 : c.key === 'age' || c.key === 'tool' ? 1 : 0)
+  const webCell = (c: Col, child: any, indent = 0) =>
+    c.key === flex && c !== columns[0] ? (
+      <Box key={c.key} flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
+        {child}
+      </Box>
+    ) : (
+      <Box
+        key={c.key}
+        width={Math.max(c.key === 'toolMark' ? 2 : 4, webWidth(c) - indent)}
+        flexShrink={0}
+        overflow="hidden"
+        justifyContent={c.right ? 'flex-end' : undefined}
+      >
+        {child}
+      </Box>
+    )
+  const webHeader = () => (
+    <Box key="header" flexWrap="nowrap" columnGap={1} paddingX={1}>
+      <Box key="mark" width={2} flexShrink={0} />
+      {columns.map(c => webCell(c, <Text dimColor>{c.head}</Text>))}
+    </Box>
+  )
+  const webRow = (item: Item, index: number) => {
+    const indent = (item.depth ?? 0) * 2
+    return (
+      <Box
+        key={`r-${item.id}`}
+        flexWrap="nowrap"
+        alignItems="center"
+        columnGap={1}
+        paddingX={1}
+        backgroundColor={index === chosen ? 'userMessageBackground' : undefined}
+      >
+        <Box key="mark" width={2} flexShrink={0} marginLeft={indent}>
+          <Text color={item.color}>{item.mark}</Text>
+        </Box>
+        {columns.map((c, i) => {
+          const cell = c.key === 'count' && W < 60 && item.narrowCount ? { text: item.narrowCount } : item.cells[c.key]
+          const tail = cell?.brief && [...(cell.tail ?? '')].length > c.width ? cell.brief : (cell?.tail ?? '')
+          const text = (cell?.text ?? '') + tail
+          if (i === 0)
+            return webCell(
+              c,
+              <Button key={`row-${item.id}`} plain onPress={() => openRow($, curTab, item, index)}>
+                <Text bold={!!item.bold} dimColor={!!item.dim}>
+                  {cutCell(text, Math.max(4, c.width - indent))}
+                </Text>
+              </Button>,
+              indent,
+            )
+          return webCell(
+            c,
+            <Text color={cell?.color} dimColor={!!item.dim} wrap="truncate-end">
+              {text}
+            </Text>,
+          )
+        })}
+      </Box>
+    )
+  }
+  const webFooter = () => {
+    if (curTab !== 'projects') return null
+    const at = items[chosen]
+    return (
+      <Box key="footer" flexWrap="wrap" alignItems="center" columnGap={2} marginTop={1} paddingX={1}>
+        <Text dimColor>{`${b.today} today${b.queued ? ` · ${b.queued} queued` : ''}`}</Text>
+        <Button key="cleanup" plain onPress={() => {
+            void runCleanup()
+          }}>
+          <Text>cleanup</Text>
+        </Button>
+        {spring()}
+        {at?.task?.taskId ? (
+          <Button key={`details-${at.id}`} plain hotkey="d" onPress={() => showDetail($, curTab, at, chosen)}>
+            details
+          </Button>
+        ) : null}
+        {at?.task?.sessions.length ? (
+          <Button key="close-task" plain hotkey="x" onPress={() => closeTask($, at, chosen)}>
+            close task
+          </Button>
+        ) : null}
       </Box>
     )
   }
@@ -1921,8 +2115,25 @@ async function renderBoard($: EngineInterface, e: any) {
     )
   }
 
+  if (web)
+    return frame(
+      <Box flexDirection="column">
+        {toolHead(1)}
+        {items.length > 0 && webHeader()}
+        {items.length === 0 ? (
+          <Box paddingX={1}>
+            <Text dimColor>{emptyText}</Text>
+          </Box>
+        ) : (
+          shown.map((item, i) => webRow(item, top + i))
+        )}
+        {webFooter()}
+      </Box>,
+    )
+
   return frame(
     <Box flexDirection="column">
+      {toolHead(2)}
       {header && items.length > 0 && (
         <Text dimColor>
           {' '.repeat(PREFIX) + columns.map(c => cellText(c.head, c)).join('  ')}
@@ -1974,7 +2185,8 @@ function isBrief(text: string): boolean {
 }
 
 async function renderAgent($: EngineInterface, e: any, name: string) {
-  const { Box, Text, Button, Input, Markdown, Progress } = $.ui.resolve(e)
+  const { Box, Text, Button, Input, Markdown, Progress } = elements($, e)
+  const web = e.surface === 'vscode'
   const cols: number = Math.max(30, e.props?.bodyColumns ?? 70)
   const narrow = cols < 60
   if (e.surface === 'terminal') {
@@ -2035,17 +2247,26 @@ async function renderAgent($: EngineInterface, e: any, name: string) {
   // one event: a 5-column tag, then its text
   const line = (key: string, tag: string, text: any, opts: { color?: string; dim?: boolean; ts?: string; onPress?: () => any } = {}) => {
     const ts = !narrow && opts.ts ? opts.ts : ''
-    const words = typeof text === 'string' ? fit(text, W - (ts ? ts.length + 1 : 0)) + (ts ? ' ' + ts : '') : text
+    const room = W - (ts ? ts.length + 1 : 0)
+    const words = typeof text === 'string' ? (web ? cutCell(text, room) : fit(text, room)) + (ts ? ' ' + ts : '') : text
     const content = (
       <Text color={opts.color} dimColor={opts.dim} wrap="truncate-end">
         {words}
       </Text>
     )
     return (
-      <Box key={key}>
-        <Text color={opts.color} dimColor={opts.dim ?? !opts.color}>
-          {fit(tag, TAG)}
-        </Text>
+      <Box key={key} {...(web ? { flexWrap: 'nowrap' as const, columnGap: 1 } : {})}>
+        {web ? (
+          <Box width={TAG} flexShrink={0}>
+            <Text color={opts.color} dimColor={opts.dim ?? !opts.color}>
+              {tag}
+            </Text>
+          </Box>
+        ) : (
+          <Text color={opts.color} dimColor={opts.dim ?? !opts.color}>
+            {fit(tag, TAG)}
+          </Text>
+        )}
         {opts.onPress ? (
           <Button key={`${key}-b`} plain onPress={opts.onPress}>
             {content}
@@ -2194,11 +2415,12 @@ async function renderAgent($: EngineInterface, e: any, name: string) {
       {openBanner($, e, drafts, list, cols)}
       {switchBanner($, e, drafts, list, cols)}
       <Box>
-        <Button key="back" plain hotkey="b" onPress={() => backToBoard($)}>
-          <Text bold>{fit(`← ${a.project}`, cols - (narrow ? 12 : 18) - 3)}</Text>
+        <Button key="back" plain hotkey={web ? undefined : 'b'} onPress={() => backToBoard($)}>
+          <Text bold>{web ? `← ${a.project}` : fit(`← ${a.project}`, cols - (narrow ? 12 : 18) - 3)}</Text>
         </Button>
+        {web && <Box flexGrow={1} />}
         <Text color={working ? 'green' : waiting ? 'yellow' : undefined} dimColor={!working && !waiting}>
-          {fitLeft(`${stateWord} ${stateAge}`, narrow ? 12 : 18)}
+          {web ? `${stateWord} ${stateAge}` : fitLeft(`${stateWord} ${stateAge}`, narrow ? 12 : 18)}
         </Text>
       </Box>
       {!narrow && a.goal !== '' && (
@@ -2283,7 +2505,7 @@ async function renderAgent($: EngineInterface, e: any, name: string) {
               </Text>
             </Button>
           )}
-          {!narrow && <Text dimColor>(opens it here · come back with ← then Esc)</Text>}
+          {!web && !narrow && <Text dimColor>(opens it here · come back with ← then Esc)</Text>}
         </Box>
       </Box>
     </Box>

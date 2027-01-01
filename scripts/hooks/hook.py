@@ -94,7 +94,7 @@ def set_registry(name, sid, **cols):
             reg.update(lines, hi, end, rows, r, sid, pairs)
 
 
-TASK_FILES = ("plan.md", "critique.md", "research.md", "verify.md", "design.md", "result.md", "handoff.md", "branch.txt")
+TASK_FILES = ("plan.md", "critique.md", "research.md", "verify.md", "design.md", "progress.md", "result.md", "handoff.md", "branch.txt")
 ALIASES = {"result.md": ("task-result.md", "result-format.md"), "handoff.md": ("handoff-format.md",)}
 
 

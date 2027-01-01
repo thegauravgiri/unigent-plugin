@@ -13,6 +13,7 @@ options), a pending tool call waiting for permission, or else the last message o
 Run with `python3 -I`.
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -27,6 +28,7 @@ except SystemExit:
     if "--hook" in sys.argv:
         sys.exit(0)
     raise
+import agy  # noqa: E402
 import reg  # noqa: E402
 
 SEEN = os.path.join(ROOT, "history", ".questions-seen")
@@ -37,7 +39,8 @@ def agents():
         out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=10).stdout
         data = json.loads(out or "[]")
     except Exception:
-        return []
+        data = []
+    data += agy.entries(True)
     # Same rule as agents_json in lib.sh: an idle process still marked "working" has finished its turn.
     for s in data:
         if s.get("kind") == "background" and s.get("state") == "working" and s.get("status") == "idle":
@@ -87,6 +90,20 @@ def pending(path):
     return "message", last_key, last_text.strip()[-8000:]
 
 
+def agy_said(row, session_id):
+    """agy keeps no transcript unigent reads: the final message of the run, else the task's result.md."""
+    text = str(agy.read_json(agy.state_path(session_id)).get("response") or "")
+    if not re.search(r"^[ \t>*_-]*Status[*_]*\s*:", text, re.M | re.I):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "hooks"))
+        import hook
+        try:
+            with open(os.path.join(hook.task_home(row["Path"], row["Task ID"]), "result.md"), encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            pass
+    return "message", hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12], text.strip()[-8000:]
+
+
 def waiting():
     _, _, _, rows = reg.load()
     by_session = {x["Session"]: x for r in rows for x in reg.records(r) if x["Session"] not in ("-", "")}
@@ -101,10 +118,13 @@ def waiting():
         state = s.get("state")
         if state not in ("blocked", "done"):
             continue
-        path = transcript(s.get("sessionId", ""))
-        if not path:
-            continue
-        kind, key, text = pending(path)
+        if s.get("tool") == "agy":
+            kind, key, text = agy_said(row, s["id"])
+        else:
+            path = transcript(s.get("sessionId", ""))
+            if not path:
+                continue
+            kind, key, text = pending(path)
         if kind == "message":
             m = re.search(r"^[ \t>*_-]*Status[*_]*\s*:[*_`\s]*([A-Za-z-]+(?: [A-Za-z]+)?)", text, re.M | re.I)
             word = re.sub(r"[ -]", "", m.group(1).lower()) if m else ""

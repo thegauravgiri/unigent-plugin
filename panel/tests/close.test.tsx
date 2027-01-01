@@ -105,13 +105,13 @@ test('a raw command is never a note; sentences are', () => {
 test('an expanded project shows its tasks; a working one is open and the finished ones closed', async ($, on) => {
   const p = await open($, on)
   const text = await p.text('a project with three tasks (70 cols)')
-  expect(text).toMatch(/● ▾ Width and tree +working +1 agent · 1/)
-  expect(text).toMatch(/✓ ▸ Release 0\.3\.4 +done +1 agent/)
+  expect(text).toMatch(/● ▾ Width and tree +working +◆ Claude Code +1 working/)
+  expect(text).toMatch(/✓ ▸ Release 0\.3\.4 +done +◆ Claude Code +1 agent/)
   expect(text).toMatch(/● lead +working/)
   // the finished tasks' agents stay folded
   expect(text).not.toMatch(/✓ lead/)
   await p.ui.press({ key: task('20260101-0800-release-the-plugin-as-0') })
-  expect(await p.text()).toMatch(/✓ lead +done +Released 0\.3\.4/)
+  expect(await p.text()).toMatch(/✓ lead +done +◆ Claude Code +Released…/)
   await p.ui.unmount()
 })
 

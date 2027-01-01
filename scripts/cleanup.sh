@@ -159,7 +159,7 @@ if [ $DRY = 0 ]; then pyx -I "$CODE/scripts/livechg.py" scan 2>/dev/null | sed '
 
 # The sessions are listed once per run, after the slow fetches. When the listing fails, no session and no worktree is touched.
 LISTED=1
-AGENTS=$(claude agents --json --all 2>/dev/null) || LISTED=0
+AGENTS=$(agents_raw --all) || LISTED=0
 printf '%s' "$AGENTS" | pyx -I -c 'import json, sys; sys.exit(not isinstance(json.load(sys.stdin), list))' 2>/dev/null || LISTED=0
 if [ $LISTED = 1 ]; then AGENTS=$(printf '%s' "$AGENTS" | normalize_agents); else
   AGENTS='[]'; echo "skipped: claude agents did not answer; no session or worktree was touched"
@@ -195,6 +195,10 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
   REMOVED=" "
   while read -r ID SID SNAME STATE <&3; do
     [ -n "$ID" ] || continue
+    TOOL=$(tool_of "$ID")
+    if [ $AUTO = 1 ] && [ "$TOOL" = agy ] && [ -n "$(find "$UNIGENT/.unigent/agy/$ID.json" -mmin -1440 2>/dev/null)" ]; then
+      continue
+    fi
     if [ $AUTO = 1 ] && [ -n "$(find "$HOME/.claude/projects" -name "$SID.jsonl" -mmin -1440 2>/dev/null | head -1)" ]; then
       continue   # active within 24h: keep it visible
     fi
@@ -213,12 +217,12 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
       fi
     fi
     if [ $DRY = 1 ]; then say "$NAME: would remove session $ID ($SNAME) and its worktree, if it has one (nothing unmerged into $BASEREF, no uncommitted files)"; continue; fi
-    OUT=$(claude rm "$ID" 2>&1)
+    OUT=$(adapter "$TOOL" remove "$ID" 2>&1)
     if printf '%s' "$OUT" | grep -q '^removed'; then REMOVED="$REMOVED$ID "; say "$NAME: removed session $ID ($SNAME)"; continue; fi
     WT=$(printf '%s' "$OUT" | sed -n 's/.*worktree is still at “\(.*\)”.*/\1/p' | head -1)
     DISCARD=$(printf '%s' "$OUT" | grep -oE -- '--discard-unpushed [0-9a-f]+@[0-9a-f]+' | head -1 | awk '{print $2}')
     if [ -n "$WT" ] && [ -n "$DISCARD" ] && [ $IS_GIT = 1 ] && [ "$WT" != "$SHARED" ] && merged "$P" "$WT"; then
-      claude rm "$ID" --discard-unpushed "$DISCARD" >/dev/null && { REMOVED="$REMOVED$ID "; say "$NAME: removed session $ID and its merged worktree"; }
+      adapter claude remove "$ID" --discard-unpushed "$DISCARD" >/dev/null && { REMOVED="$REMOVED$ID "; say "$NAME: removed session $ID and its merged worktree"; }
     else
       say "$NAME: kept session $ID (${WT:-no worktree}): not merged into $BASEREF yet, or has uncommitted changes"
     fi
@@ -243,7 +247,7 @@ reg list | while IFS=$'\t' read -r NAME P _ _ _ _; do
         # A dispatch running meanwhile: its new worktree has no commits yet, so it looks merged. The marker is
         # checked first and the sessions listed again after it, because dispatch removes it only after the launch.
         launching "$P" "$(basename "$WT")" && continue
-        NOW=$(claude agents --json --all 2>/dev/null) || continue
+        NOW=$(agents_raw --all) || continue
         [ -z "$(AGENTS=$NOW; sessions "$P" any "$NAME")" ] || continue
         if [ $DRY = 1 ]; then say "$NAME: would remove worktree $(basename "$WT") and branch $BR (merged into $BASEREF)"; continue; fi
         git -C "$P" worktree remove --force "$WT" && git -C "$P" branch -D "$BR" >/dev/null && say "$NAME: removed worktree $(basename "$WT") and branch $BR (merged into $BASEREF)"

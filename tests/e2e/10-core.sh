@@ -5,7 +5,7 @@ BEFORE_STUBS=$(dirname "$0")/typecheck.sh
 
 check "py.sh finds python"        'bash -c ". $P/scripts/py.sh; pyx -c \"print(1)\""'
 check "unigent help"               "$U help | grep -q dispatch"
-check "unigent version"            "$U version | grep -q 0.3"
+check "unigent version"            "test -n \"\$($U version)\" && $U version | grep -qF \"\$(sed -n 's/.*\"version\": *\"\([^\"]*\)\".*/\1/p' $P/.claude-plugin/plugin.json)\""
 check "setup creates home"         "$U setup ~/uhome --roots ~/dev && test -f ~/uhome/registry.md && test -f ~/uhome/.unigent/orchestrator.md && test -x ~/uhome/start"
 check "home CLAUDE.md imports"     "grep -q '@.unigent/orchestrator.md' ~/uhome/CLAUDE.md"
 check "no symlinks in home"        "! find ~/uhome -maxdepth 1 -type l | grep -q ."

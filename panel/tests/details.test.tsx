@@ -155,7 +155,7 @@ test('the details marker opens the task and back returns to the same row', async
   const list = await p.text('selected task row (70 cols)')
   expect(list).toContain('d: [details]')
   // a long name is cut on its own line, never carried to a second one
-  expect(list).toMatch(/storefront-checkout-\S*… +failed/)
+  expect(list).toMatch(/storefront-check\S*… +failed +◆ Claude Code/)
   expect(list).not.toMatch(/^ +ce-rewrite/m)
   await p.ui.press({ key: `details-${ID}` })
   const detail = await p.text('task detail (70 cols)')

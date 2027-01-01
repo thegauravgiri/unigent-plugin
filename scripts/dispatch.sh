@@ -16,6 +16,10 @@
 #                    A resume would otherwise fork a copy while the original keeps its worktree locked.
 #                    UNIGENT_RESUME_RESTART=1 forces the stop-and-resume path.
 #   --force-resume   resume even if idle for longer
+#   --tool <t>       the agent tool to run on: claude (default) or agy (Antigravity CLI). The brief's "Tool:" line does
+#                    the same. agy gets L0-L2 without helpers, never pushes, and takes no deploy or live-change task.
+#   --continue-task <task-id>
+#                    a new session, on either tool, carries on that task in its worktree from the task files
 #   --approved       the owner approved this L3 task (required for L3)
 #   --budget <min>   override the level's wall-clock budget
 #   --slug <s>       short task name used in the task ID (default: from the brief's Goal line)
@@ -66,13 +70,15 @@ fi
 [ $# -ge 3 ] || { sed -n '2,20p' "$0"; exit 1; }
 PROJECT=$1 LEVEL=$2 BRIEF=$3; shift 3
 ATTACH=()
-BOOTSTRAP=0 LOCAL_GUIDE=0 MODEL="" EFFORT="" BUDGET_O="" SEL="" RESUME=0 FORCE_RESUME=0 APPROVED=0 DRY=0 SLUG=""
+BOOTSTRAP=0 LOCAL_GUIDE=0 MODEL="" EFFORT="" BUDGET_O="" SEL="" RESUME=0 FORCE_RESUME=0 APPROVED=0 DRY=0 SLUG="" TOOL="" CONT=""
 while [ $# -gt 0 ]; do
   case $1 in
     --model) MODEL=$2; shift 2 ;;
     --effort) EFFORT=$2; shift 2 ;;
     --resume) RESUME=1; shift ;;
     --force-resume) RESUME=1; FORCE_RESUME=1; shift ;;
+    --tool) [ $# -ge 2 ] || die "--tool needs claude or agy"; TOOL=$2; shift 2 ;;
+    --continue-task) [ $# -ge 2 ] || die "--continue-task needs a task ID"; CONT=$2; shift 2 ;;
     --approved) APPROVED=1; shift ;;
     --session) [ $# -ge 2 ] || die "--session needs a session or task ID"; SEL=$2; shift 2 ;;
     --slug) SLUG=$2; shift 2 ;;
@@ -138,15 +144,54 @@ case "$HELPER" in
   *) die "the brief's Helper line says '$HELPER'; use none, plan, diff or research" ;;
 esac
 
+# risky_brief <file>: does it say it touches a server or production? The template's own boilerplate lines are skipped,
+# or every brief would match.
+risky_brief() {
+  case "$(sed -n 's/^[[:space:]>*_-]*Live change[*_]*[[:space:]]*:[*_`[:space:]]*//p' "$1" | head -1 | tr '[:upper:]' '[:lower:]')" in yes*) return 0 ;; esac
+  grep -viE '^[[:space:]>*_-]*(Live change|Needs owner approval for|Out of bounds|Final message)[*_]*[[:space:]]*:' "$1" \
+    | grep -qiE '(^|[^a-z])(ssh|deploy|migrat|production)'
+}
+
+# 0. The tool: --tool, else the brief's Tool line, else (resuming) the session's own, else Claude Code. What a tool
+# cannot do is refused here, with nothing written and nothing launched.
+if [ -n "$CONT" ]; then
+  [ $RESUME = 0 ] && [ -z "$SEL" ] && [ $BOOTSTRAP = 0 ] || die "--continue-task does not go with --resume, --session or --bootstrap"
+  [[ "$CONT" =~ ^[0-9]{8}-[0-9]{4}-[a-z0-9-]+$ ]] || die "--continue-task: not a task ID: '$CONT'"
+fi
+if [ -z "$TOOL" ]; then
+  TOOL=$(brief_field Tool | tr '[:upper:]' '[:lower:]')
+  case "$TOOL" in *'|'*|'<'*) TOOL="" ;; *) TOOL=${TOOL%%[^a-z]*} ;; esac
+fi
+if [ -z "$TOOL" ] && [ $RESUME = 1 ]; then
+  PEEK=$(reg sget "$PROJECT" "${SEL:-${FIXES:-none}}" Session 2>/dev/null || reg get "$PROJECT" Session)
+  TOOL=$(tool_of "$PEEK")
+fi
+TOOL=${TOOL:-claude}
+case " $TOOLS " in *" $TOOL "*) ;; *) die "the tool '$TOOL' is not supported yet (supported: ${TOOLS// /, }). Nothing was launched." ;; esac
+if [ "$TOOL" != claude ]; then
+  adapter "$TOOL" available || die "$TOOL is not installed on this machine, or not supported on this system. Nothing was launched."
+  [ "$LEVEL" != L3 ] || die "$TOOL does not support L3 (no helper sessions). Nothing was launched."
+  [ "$HELPER" = none ] || die "$TOOL does not support helpers; set 'Helper: none' or run this on claude. Nothing was launched."
+  [ $BOOTSTRAP = 0 ] || die "$TOOL does not support --bootstrap. Nothing was launched."
+  NOT_DEPLOY="$TOOL does not take deploy or live-change tasks: unigent cannot enforce its deploy guard there. Run it on claude. Nothing was launched."
+  ! risky_brief "$BRIEF" || die "$NOT_DEPLOY"
+  # continuing a task keeps its earlier briefs: a short "carry on" brief must not let a deploy task through
+  OF=$CONT
+  if [ $RESUME = 1 ]; then OF=$(reg sget "$PROJECT" "${SEL:-${FIXES:-none}}" "Task ID" 2>/dev/null || reg get "$PROJECT" "Task ID"); fi
+  if [ -n "$OF" ] && [ "$OF" != "-" ]; then
+    for f in "$(task_home "$PROJ_PATH" "$OF")"/brief*.md; do
+      [ ! -f "$f" ] || ! risky_brief "$f" || die "$NOT_DEPLOY"
+    done
+  fi
+  git -C "$PROJ_PATH" rev-parse --verify -q HEAD >/dev/null 2>&1 || die "$TOOL tasks need a git repository with a commit. Nothing was launched."
+  MODEL=${MODEL_SET:-default} EFFORT=${EFFORT_SET:-default}   # the tool's own defaults: model names are its own
+fi
+
 # L0 is haiku at low effort, enough for a lookup. A brief that touches a server or production (Live change: yes,
 # or ssh, deploy, migrate, production in its text) gets sonnet at medium instead, unless --model/--effort says
 # otherwise. The brief template's own boilerplate lines are skipped, or every brief would match.
-if [ "$LEVEL" = L0 ]; then
-  RISKY=0
-  case "$(brief_field 'Live change' | tr '[:upper:]' '[:lower:]')" in yes*) RISKY=1 ;; esac
-  if [ $RISKY = 0 ] && grep -viE '^[[:space:]>*_-]*(Live change|Needs owner approval for|Out of bounds|Final message)[*_]*[[:space:]]*:' "$BRIEF" \
-       | grep -qiE '(^|[^a-z])(ssh|deploy|migrat|production)'; then RISKY=1; fi
-  if [ $RISKY = 1 ]; then
+if [ "$LEVEL" = L0 ] && [ "$TOOL" = claude ]; then
+  if risky_brief "$BRIEF"; then
     [ -n "$MODEL_SET" ] || MODEL=sonnet
     [ -n "$EFFORT_SET" ] || EFFORT=medium
   fi
@@ -190,7 +235,10 @@ if brief_field Trial | grep -qi '^control'; then TAGS="$TAGS trial=control"; fi
 [ "$PROOF" = auto ] || TAGS="$TAGS proof=$PROOF"
 tag() { if [ -n "$TAGS" ]; then ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" tags "${TAGS# }"; fi; }
 
+[ "$TOOL" = claude ] || TAGS="$TAGS tool=$TOOL"
+
 queue() { # queue <reason>
+  if [ "$TOOL" != claude ]; then set -- "$1; dispatch it with --tool $TOOL"; fi
   if [ $DRY = 1 ]; then echo "DRY RUN: would queue ($1)"; exit 2; fi
   [ -f "$UNIGENT/queue.md" ] || printf '# Queue\n\n| Date | Project | Level | Brief | Reason |\n| --- | --- | --- | --- | --- |\n' > "$UNIGENT/queue.md"
   printf '| %s %s | %s | %s | %s | %s |\n' "$(today)" "$(date +%H:%M)" "$PROJECT" "$LEVEL" "$BRIEF" "$1" >> "$UNIGENT/queue.md"
@@ -203,7 +251,8 @@ queue() { # queue <reason>
 #    (5-hour or weekly window at 80% -> amber, 95% -> red). Work in flight is never stopped by this.
 MODE=$(tr -d '[:space:]' 2>/dev/null < "$UNIGENT/usage-mode" || true)
 case "$MODE" in green|amber|red|freeze) ;; *) die "usage-mode is '$MODE'; set it to green, amber, red or freeze" ;; esac
-REAL=$(pyx -I "$CODE/scripts/usage.py" --mode 2>/dev/null || echo unknown)
+REAL=unknown   # Claude's measured usage says nothing about another tool's quota: only the set mode applies there
+[ "$TOOL" != claude ] || REAL=$(pyx -I "$CODE/scripts/usage.py" --mode 2>/dev/null || echo unknown)
 rank() { case "$1" in green) echo 0 ;; amber) echo 1 ;; red) echo 2 ;; freeze) echo 3 ;; *) echo -1 ;; esac; }
 if [ "$(rank "$REAL")" -gt "$(rank "$MODE")" ]; then
   echo "note: real usage implies $REAL ($(pyx -I "$CODE/scripts/usage.py" | sed 's/^usage: //')); using it over the set mode $MODE"
@@ -267,12 +316,31 @@ $OPEN"
   fi
 fi
 
+# --resume continues a session on its own tool only.
+if [ $RESUME = 1 ] && [ -n "$RSID" ] && [ "$RSID" != "-" ] && [ "$(tool_of "$RSID")" != "$TOOL" ]; then
+  die "session $RSID ran on $(tool_of "$RSID"); a conversation cannot move to $TOOL. Carry the task on with --continue-task $(reg sget "$PROJECT" "$RSID" "Task ID" || echo '<task>') --tool $TOOL"
+fi
+# --continue-task: one writer at a time, so no session of that task may still be working.
+CONT_SESSIONS="" CONT_WT=""
+if [ -n "$CONT" ]; then
+  CONT_DIR=$(task_home "$PROJ_PATH" "$CONT")
+  [ -d "$CONT_DIR" ] || die "$PROJECT has no task $CONT"
+  CONT_WT=$(cat "$CONT_DIR/worktree.txt" 2>/dev/null || true)
+  [ -n "$CONT_WT" ] && [ -d "$CONT_WT" ] || die "task $CONT has no worktree left to continue in; dispatch a new task that reads $CONT_DIR/handoff.md"
+  CONT_SESSIONS=$(printf '%s\n' "$RECS" | awk -F'\t' -v t="$CONT" '$2 == t {print $1}')
+  [ -z "$CONT_SESSIONS" ] || agents_raw --all >/dev/null 2>&1 || die "cannot list the sessions, so cannot tell whether $CONT is still being worked on"
+  for s in $CONT_SESSIONS; do
+    [ "$(state_of "$s")" != working ] || die "session $s is still working on $CONT; continue it once it has finished or was stopped"
+  done
+fi
+
 # Session reuse. Only a finished session (its result says done) whose process is still open and idle qualifies;
 # anything working, waiting for input or paused is left alone. The session's own state comes from claude agents.
 REUSE=() REUSE_KIDS="" HELD=0 HELD_WHY="" BUSY=()
 while IFS=$'\t' read -r S S_TASK _ S_STATUS _ <&3; do   # fd 3: the calls inside must not eat the list
   [ -n "$S" ] || continue
   [ "$S" != "$RSID" ] || continue
+  [ -z "$CONT" ] || [ "$S_TASK" != "$CONT" ] || continue   # replaced by this one
   # another dispatch is already stopping this one to reuse it
   if printf '%s\n' "$RESERVED" | cut -f5 | tr ' ' '\n' | grep -qxF "$S"; then continue; fi
   if printf '%s\n' "$RUNNING" | awk -F'\t' '{print $1}' | grep -qx "$S"; then
@@ -286,7 +354,7 @@ while IFS=$'\t' read -r S S_TASK _ S_STATUS _ <&3; do   # fd 3: the calls inside
   S_RESULT="$(task_home "$PROJ_PATH" "$S_TASK")/result.md"
   [ -f "$S_RESULT" ] && sed -n 's/^Status:[[:space:]]*//p' "$S_RESULT" | head -1 | tr '[:upper:]' '[:lower:]' | grep -qE '^(done|failed)' || continue
   WAIT_MIN=$(reuse_idle_minutes)
-  if [ -n "$FIXES" ] && [ "$FIXES" = "$S_TASK" ]; then
+  if [ -n "$FIXES" ] && [ "$FIXES" = "$S_TASK" ] && [ -z "$CONT" ] && [ "$(tool_of "$S")" = "$TOOL" ]; then
     RESUME=1 RSID=$S   # a fix for that very task: continue its session in place (the resume path below)
   elif [ -z "$WAIT_MIN" ] || { [ "$IDLE_MIN" != "?" ] && [ "$IDLE_MIN" -ge "$WAIT_MIN" ]; }; then
     REUSE+=("$S $S_TASK $IDLE_MIN")
@@ -329,7 +397,7 @@ if [ $BOOTSTRAP = 0 ]; then has_rules "$PROJ_PATH" || die "no CLAUDE.md, AGENTS.
 case "$(cd "$PROJ_PATH" && pwd -P)/" in "$(cd "$UNIGENT" && pwd -P)"/*) die "project is inside unigent; it would inherit the orchestrator's CLAUDE.md" ;; esac
 NESTED=$(nested_repos "$PROJ_PATH")
 [ -z "$NESTED" ] || die "$PROJECT is a folder holding git repos ($(printf '%s' "$NESTED" | xargs -n1 basename | paste -sd, -)); a session would edit them in place with no branch or commit. Register each repo as its own project: unigent onboard --split $PROJECT"
-is_trusted "$PROJ_PATH" || die "$PROJECT is not trusted by Claude Code yet. The owner runs \`claude\` in $PROJ_PATH once and accepts the trust prompt."
+[ "$TOOL" != claude ] || is_trusted "$PROJ_PATH" || die "$PROJECT is not trusted by Claude Code yet. The owner runs \`claude\` in $PROJ_PATH once and accepts the trust prompt."
 
 # Task branches start from the project's base branch (registry Base; unset = the remote's default branch):
 # origin/<base> after a fetch, or the local <base> when there is no remote. START is that starting point.
@@ -365,11 +433,12 @@ fi
 # Shared working branch: every task runs in its one worktree, one after another. A new task never starts on top of
 # uncommitted files, nor while an earlier session may still come back to that worktree (a question, a pause).
 WORK=$(work_branch "$PROJECT") SHARED_WT=""
+FRESH=0; if [ $RESUME = 0 ] && [ -z "$CONT" ]; then FRESH=1; fi   # a new task, not a session of an existing one
 if [ -n "$WORK" ]; then
   [ -n "$START" ] || die "$PROJECT has Work=$WORK but is not a git repository with a commit; unset it: unigent reg set $PROJECT Work -"
   [ "$WORK" != "$BASE" ] || die "$PROJECT's Work branch is its base branch ($BASE); pick another: unigent reg set $PROJECT Work <branch>"
   SHARED_WT=$(shared_worktree "$PROJ_PATH" "$WORK") || exit 1
-  if [ $RESUME = 0 ]; then
+  if [ $FRESH = 1 ]; then
     if [ -d "$SHARED_WT" ]; then
       DIRTY=$(git -C "$SHARED_WT" status --porcelain)
       [ -z "$DIRTY" ] || die "not dispatching: the shared worktree $SHARED_WT (branch $WORK) has uncommitted changes that this task did not make:
@@ -408,11 +477,13 @@ for s in json.load(sys.stdin):
     [ -z "$LIVE_NAME" ] || STOP_FIRST=1
     LIVE_NAME=""
   fi
-  if [ $FORCE_RESUME = 0 ]; then
+  if [ $FORCE_RESUME = 0 ] && [ "$TOOL" = claude ]; then
     T=$(find "$HOME/.claude/projects" -name "$SID.jsonl" -mmin -60 2>/dev/null | head -1)
     [ -n "$T" ] || die "session $SHORT was idle for over 60 minutes; start fresh from the task folder (handoff.md) or use --force-resume"
   fi
   BRIEF_NAME="brief-$(date +%H%M).md"
+elif [ -n "$CONT" ]; then
+  TASK_ID=$CONT BRIEF_NAME="brief-$(date +%H%M).md"
 else
   if [ -z "$SLUG" ]; then
     SLUG=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1)
@@ -471,6 +542,23 @@ if git -C "$PROJ_PATH" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     WORKSPACE="$WORKSPACE Before writing the result, fetch and merge origin/$BASE into the task branch (a merge, no rebase of shared history; skip it only when the repository has no remote), resolve any conflicts, rerun the checks, and say in the result that you did."
   fi
   FILES_AT=".agent/tasks/$TASK_ID/ in your worktree"
+  # An existing worktree is named, never made: a task carried on by a new session, or an agy conversation resumed.
+  if [ -n "$CONT" ] || { [ "$TOOL" != claude ] && [ $RESUME = 1 ]; }; then
+    KEPT_WT=$CONT_WT
+    [ -n "$KEPT_WT" ] || KEPT_WT=$(cat "$TASK_DIR/worktree.txt" 2>/dev/null || true)
+    [ -d "$KEPT_WT" ] || die "the worktree of task $TASK_ID is gone"
+    WORKSPACE="This folder is a git repository, and this session is already in the task's worktree, $KEPT_WT: do not enter or create another, and do not create, rename, switch, reset or rebase a branch. Treat the task folder above as read-only. Keep your task files in .agent/tasks/$TASK_ID/ in the worktree.$RECORD_COMMIT Never push."
+    if [ -n "$CONT" ]; then
+      WORKSPACE="$WORKSPACE You are carrying on a task that an earlier session, perhaps on another agent tool, started. Before anything else read, in .agent/tasks/$TASK_ID/ (or the task folder): every brief, plan.md, progress.md, handoff.md and result-previous.md if present; then run git status and git log. Uncommitted files here are that session's work: keep them. Continue from where it stopped and do not redo finished steps."
+    fi
+    [ -z "$BASE" ] || [ $LEVEL = L0 ] || WORKSPACE="$WORKSPACE Before writing the result, merge origin/$BASE into the task branch (a merge, no rebase; skip it only when the repository has no remote), resolve any conflicts, rerun the checks, and say in the result that you did."
+  fi
+  if [ "$TOOL" != claude ]; then
+    # this session reaches no remote: unigent has already fetched, so it merges what is here
+    WORKSPACE=${WORKSPACE//'`git branch --list` and `git ls-remote --heads origin`'/'`git branch --list --all`'}
+    WORKSPACE=${WORKSPACE//'fetch and merge origin/'/'merge the already fetched origin/'}
+    WORKSPACE="$WORKSPACE This session cannot reach any git remote: do not fetch, pull, ls-remote or push."
+  fi
 else
   WORKSPACE="This folder is not a git repository: edit in place, and write task files to the task folder above."
   FILES_AT="the task folder"
@@ -558,15 +646,24 @@ elif [ $BOOTSTRAP = 0 ]; then
   LOCAL_FILE=$(local_only_rules "$PROJ_PATH")
   [ -z "$LOCAL_FILE" ] || GUIDE_READ="this project's rules in $LOCAL_FILE (git-ignored, so not part of your worktree; never commit it)"
 fi
+PUSH_RULE="Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as 'Reply from the owner' counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking."
+ASK_RULE="never use AskUserQuestion"
+if [ "$TOOL" != claude ]; then
+  RULES=${RULES/#'You may use at most one read-only helper'*/'Work alone; no subagents. Plan, build, then check your work against the brief'"'"'s '"'"'Done when'"'"' criteria.'}
+  PUSH_RULE="Never push, deploy, delete, or change production. A guard refuses every push here: if one is due, say so in your result and the owner runs it."
+  ASK_RULE="never use ask_question or a permission request"
+fi
+PROGRESS_RULE=""
+[ $LEVEL = L0 ] || PROGRESS_RULE=" After each step, update progress.md there (done, next, files touched, open points), so another session, possibly on another agent tool, can carry the task on."
 PROMPT="You are the lead session for task $TASK_ID in project $PROJECT, at escalation level $LEVEL.
 Task folder (brief and context): $TASK_DIR
 1. Read $TASK_DIR/$BRIEF_NAME and $GUIDE_READ before anything else. Reviewed patterns (and group notes, if any) are in $TASK_DIR/context/; read the ones the brief names.$LAST_RULE
 2. Level rules: $RULES$HELPER_RULE$CHECKS_RULE
 3. Workspace: $WORKSPACE
-4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing. High-risk work at any level: if it touches production, data migrations, authentication or billing, save plan.md and ask the owner (rule 6b) before you build, unless the brief says 'Plan approved by the owner'.
-5. Never push, deploy, delete, or change production unless the owner asks for it in so many words (a message relayed as 'Reply from the owner' counts). A push is never forced and never to main, master, dev, develop or a release branch; push only this task's branch, with -u. If you think a push is due, say so in your result instead of asking.
+4. Before editing any project file (L1 and above), save a short plan.md in $FILES_AT, so a restart resumes instead of redoing.$PROGRESS_RULE High-risk work at any level: if it touches production, data migrations, authentication or billing, save plan.md and ask the owner (rule 6b) before you build, unless the brief says 'Plan approved by the owner'.
+5. $PUSH_RULE
 6. When you finish or get blocked, write files named exactly result.md and handoff.md in $FILES_AT, following result-format.md and handoff-format.md in $TASK_DIR/context/, then end with the task result as your final message. Keep result.md short: Summary at most 2 sentences, Evidence at most 3 lines, Open questions only real decisions; explanations, decisions and reasoning go to handoff.md, which the orchestrator reads only on request. If the brief says 'Live change: yes', add the result's Live change line and, in handoff.md, the deploy steps and how to check the app.
-6b. Nobody watches this session's terminal, so never use AskUserQuestion. When you need the owner (a decision, missing access, an ambiguity), save your work and task files, then end your turn with the task result with 'Status: needs input' and a 'Question:' block: the question, then one line per option as '- <label>: <what it means>'. The owner's answer arrives as your next message, beginning 'Reply from the owner'.
+6b. Nobody watches this session's terminal, so $ASK_RULE. When you need the owner (a decision, missing access, an ambiguity), save your work and task files, then end your turn with the task result with 'Status: needs input' and a 'Question:' block: the question, then one line per option as '- <label>: <what it means>'. The owner's answer arrives as your next message, beginning 'Reply from the owner'.
 7. Put any reusable lesson on the 'Lesson candidate:' line; do not edit files under $UNIGENT yourself.
 8. Commit messages carry no AI attribution: no Co-Authored-By trailer and no generated-by footer.
 No credentials, tokens or client data in task files; use placeholders such as YOUR_API_KEY.$PROOF_RULE$ATTACH_RULE$PROJ_RULE$APPROVAL_RULE$GUIDE_RULE"
@@ -574,18 +671,24 @@ No credentials, tokens or client data in task files; use placeholders such as YO
 # Subagent limits: none at L0/L1, one at L2, three at L3 (and role files have no Agent tool, so depth stays 1).
 NAME="$PROJECT-$TASK_ID-$LEVEL"
 [ $DRY = 1 ] || slot_reserve "$PROJECT" "$LEVEL" "$NAME" "$REUSE_IDS"
-session_args "$LEVEL" "$PROJECT" "$BRIEF"   # sets SESSION_ARGS (settings, subagent limits); shared with reply.sh
-ARGS=(--bg --model "$MODEL" --effort "$EFFORT" --name "$NAME" "${SESSION_ARGS[@]}")
-if [ $RESUME = 1 ]; then ARGS=(--resume "$SID" "${ARGS[@]}"); fi
+ARGS=()
+if [ "$TOOL" = claude ]; then
+  session_args "$LEVEL" "$PROJECT" "$BRIEF"   # sets SESSION_ARGS (settings, subagent limits); shared with reply.sh
+  ARGS=(--bg --model "$MODEL" --effort "$EFFORT" --name "$NAME" "${SESSION_ARGS[@]}")
+fi
 # A fresh task in a git repo gets its worktree from us, cut from START, so it starts on the project's base branch
 # (Claude Code's worktree.baseRef takes only fresh or head). `--worktree <name>` then reopens that worktree.
 # Claude Code names a worktree's branch worktree-<name>; the session renames it to <type>/<slug> as before.
 WT_NEW=""
-if [ $RESUME = 0 ] && [ -n "$START" ]; then
+if [ -n "$CONT" ]; then
+  if [ "$TOOL" = claude ]; then
+    case $CONT_WT in */.claude/worktrees/*) ARGS+=(--worktree "$(basename "$CONT_WT")") ;; *) die "claude cannot open the worktree $CONT_WT" ;; esac
+  fi
+elif [ $RESUME = 0 ] && [ -n "$START" ]; then
   WT_TOP=$(git -C "$PROJ_PATH" rev-parse --show-toplevel)
   WT_PATH=$WT_TOP/.claude/worktrees/$TASK_ID; WT_BRANCH=worktree-$TASK_ID
   if [ -n "$SHARED_WT" ]; then WT_PATH=$SHARED_WT; WT_BRANCH=$WORK; fi
-  ARGS+=(--worktree "$(basename "$WT_PATH")")
+  [ "$TOOL" != claude ] || ARGS+=(--worktree "$(basename "$WT_PATH")")
 fi
 
 if [ $DRY = 1 ]; then
@@ -604,7 +707,8 @@ if [ $DRY = 1 ]; then
   if [ -n "$SHARED_WT" ]; then echo "worktree: shared $SHARED_WT on branch $WORK ($([ -d "$SHARED_WT" ] && echo reused || echo "would be created"), base $BASE)"
   else [ -z "$WT_NEW$START" ] || [ $RESUME = 1 ] || echo "worktree: would create $WT_PATH on branch $WT_BRANCH from $START (base $BASE)"
   fi
-  printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
+  if [ "$TOOL" = claude ]; then printf 'cd %q && claude' "$PROJ_PATH"; printf ' %q' "${ARGS[@]}"; printf ' -- <prompt>\n'
+  else echo "tool: $TOOL (model $MODEL, effort $EFFORT): headless run in the task's worktree, guarded, no push"; fi
   echo "watchdog: $BUDGET min"
   exit 0
 fi
@@ -635,17 +739,18 @@ find "$UNIGENT/knowledge/patterns" -maxdepth 1 -name '*.md' -exec cp {} "$TASK_D
 if [ -n "$LAST_HANDOFF" ]; then cp "$LAST_HANDOFF" "$TASK_DIR/context/last-handoff.md"; fi
 if [ "$GROUP" != "-" ] && [ -d "$UNIGENT/groups/$GROUP/notes" ]; then cp -R "$UNIGENT/groups/$GROUP/notes" "$TASK_DIR/context/group-notes"; fi
 
-if [ "${STOP_FIRST:-0}" = 1 ]; then claude stop "$SHORT" >/dev/null 2>&1 || true; fi
-for r in ${REUSE[@]+"${REUSE[@]}"}; do claude stop "${r%% *}" >/dev/null 2>&1 || true; done   # keeps the transcript
+if [ "${STOP_FIRST:-0}" = 1 ]; then agent_stop "$SHORT" >/dev/null 2>&1 || true; fi
+for s in $CONT_SESSIONS; do agent_stop "$s" >/dev/null 2>&1 || true; done   # an idle process must not write beside us
+for r in ${REUSE[@]+"${REUSE[@]}"}; do agent_stop "${r%% *}" >/dev/null 2>&1 || true; done   # keeps the transcript
 drop_worktree() { # undo our own worktree when the launch fails: it holds no commits yet
   [ -z "$WT_NEW" ] || { git -C "$WT_TOP" worktree remove --force "$WT_PATH" >/dev/null 2>&1; git -C "$WT_TOP" branch -D "$WT_BRANCH" >/dev/null 2>&1; } || true
 }
 # Until the session is listed, cleanup (which status runs in the background) must leave the new worktree alone.
 : > "$TASK_DIR/launching"; trap 'rm -f "$TASK_DIR/launching"; slot_release' EXIT
-if [ $RESUME = 0 ] && [ -n "$SHARED_WT" ]; then
+if [ $FRESH = 1 ] && [ -n "$SHARED_WT" ]; then
   # persistent: never dropped again, also when the launch fails
   make_shared_worktree "$WT_TOP" "$WORK" "$START" "$SHARED_WT" || { rm -rf "$TASK_DIR"; die "could not create the shared worktree $SHARED_WT"; }
-elif [ $RESUME = 0 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
+elif [ $FRESH = 1 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
   if git -C "$WT_TOP" show-ref --verify --quiet "refs/heads/$WT_BRANCH"; then
     git -C "$WT_TOP" worktree add -q "$WT_PATH" "$WT_BRANCH" 2>&1 || { rm -rf "$TASK_DIR"; die "could not create the worktree $WT_PATH"; }
   else
@@ -653,9 +758,9 @@ elif [ $RESUME = 0 ] && [ -n "$START" ] && [ ! -d "$WT_PATH" ]; then
   fi
   WT_NEW=1
 fi
-if [ -n "$START" ] && [ $RESUME = 0 ]; then printf '%s\n' "$WT_PATH" > "$TASK_DIR/worktree.txt"; fi
+if [ -n "$START" ] && [ $FRESH = 1 ]; then printf '%s\n' "$WT_PATH" > "$TASK_DIR/worktree.txt"; fi
 # The commit the task starts from: a branch still there has done no work, so it is not "merged" (livechg.py).
-if [ $RESUME = 0 ] && [ -d "${WT_PATH:-}" ]; then git -C "$WT_PATH" rev-parse HEAD > "$TASK_DIR/start.txt" 2>/dev/null || true; fi
+if [ $FRESH = 1 ] && [ -d "${WT_PATH:-}" ]; then git -C "$WT_PATH" rev-parse HEAD > "$TASK_DIR/start.txt" 2>/dev/null || true; fi
 # Worktree setup (only for a worktree dispatch just made, and only when the owner configured it). Bounded by a total
 # time limit, logged to the task folder; a failure is reported to the session in its prompt, never fatal.
 # A shared worktree is set up once; again only if that did not succeed.
@@ -663,7 +768,7 @@ SETUP_DONE=0
 if [ -n "$SHARED_WT" ] && [ -d "$SHARED_WT" ]; then
   if grep -q '^ok' "$(git -C "$SHARED_WT" rev-parse --absolute-git-dir)/unigent-setup-status" 2>/dev/null; then SETUP_DONE=1; fi
 fi
-if [ $RESUME = 0 ] && [ -n "$START" ] && [ -d "$WT_PATH" ] && [ "$N_STEPS" -gt 0 ] && [ $SETUP_DONE = 0 ]; then
+if [ $FRESH = 1 ] && [ -n "$START" ] && [ -d "$WT_PATH" ] && [ "$N_STEPS" -gt 0 ] && [ $SETUP_DONE = 0 ]; then
   SETUP_OUT=$(pyx -I "$CODE/scripts/projcfg.py" run-setup "$PROJECT" "$WT_PATH" "$TASK_DIR/setup.log" "$(git -C "$WT_PATH" rev-parse --absolute-git-dir)/unigent-setup-status" 2>&1 || true)
   if [ -n "$SETUP_OUT" ]; then
     echo "$SETUP_OUT"
@@ -677,9 +782,26 @@ Fix it or work around it, and say so in the result. While it is unfinished, base
     esac
   fi
 fi
-OUT=$(cd "$PROJ_PATH" && claude "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; drop_worktree; if [ $RESUME = 0 ]; then rm -rf "$TASK_DIR"; fi; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"; die "claude --bg failed"; }
-SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
-[ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }
+launch_failed() { # launch_failed <what failed>
+  drop_worktree
+  if [ $FRESH = 1 ]; then rm -rf "$TASK_DIR"; fi   # an existing task's folder is never removed
+  ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" refused "launch failed"
+  die "$1"
+}
+# an earlier turn's result must not be read as this session's
+if [ -n "$CONT" ]; then retire_result "$TASK_DIR" "$CONT_WT" "$TASK_ID"
+elif [ "$TOOL" != claude ] && [ $RESUME = 1 ]; then retire_result "$TASK_DIR" "$(cat "$TASK_DIR/worktree.txt" 2>/dev/null)" "$TASK_ID"; fi
+if [ "$TOOL" = claude ]; then
+  if [ $RESUME = 1 ]; then OUT=$(cd "$PROJ_PATH" && adapter claude resume "$SID" "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; launch_failed "claude --bg failed"; }
+  else OUT=$(cd "$PROJ_PATH" && adapter claude start "${ARGS[@]}" -- "$PROMPT" 2>&1) || { echo "$OUT" >&2; launch_failed "claude --bg failed"; }; fi
+  SHORT_ID=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
+  [ -n "$SHORT_ID" ] || { echo "$OUT" >&2; die "could not read the session id from claude's output"; }
+else
+  RUN_IN=${KEPT_WT:-$WT_PATH} CONV=-
+  [ $RESUME = 0 ] || CONV=$SID
+  SHORT_ID=$(printf '%s' "$PROMPT" | agy_launch "$NAME" "$RUN_IN" "$TASK_DIR" "$BUDGET" "$MODEL" "$EFFORT" "$CONV" "$PROJECT") \
+    || launch_failed "$TOOL did not start; nothing is running"
+fi
 
 LAST_TASK=$(sed -n 's/^Goal:[[:space:]]*//p' "$BRIEF" | head -1 | cut -c1-80)
 if [ $RESUME = 1 ] && [ "$SHORT" != "$(reg get "$PROJECT" Session)" ]; then
@@ -692,13 +814,21 @@ else
   if [ "$SLOTS" -gt 1 ] && [ $RESUME = 0 ] && [ "$OLD" != "-" ] \
      && ! printf '%s\n' ${REUSE[@]+"${REUSE[@]}"} | grep -q "^$OLD "; then reg park "$PROJECT"; fi
   reg set "$PROJECT" Status=working "Session=$SHORT_ID" Paused=- "Task ID=$TASK_ID" "Level=$LEVEL" "Last task=$LAST_TASK"
+  # the Tool column names the latest session's tool; written only when it changes, so Claude-only homes never see it
+  WAS=$(reg get "$PROJECT" Tool 2>/dev/null || true)
+  if [ "$WAS" != "$TOOL" ] && { [ "$TOOL" != claude ] || [ "$WAS" = agy ]; }; then reg set "$PROJECT" "Tool=$TOOL"; fi
 fi
+# the replaced sessions of a continued task keep no record of their own
+for s in $CONT_SESSIONS; do
+  if [ "$s" != "$(reg get "$PROJECT" Session)" ] && reg sget "$PROJECT" "$s" Session >/dev/null 2>&1; then reg drop "$PROJECT" "$s"; fi
+done
 ledger "$TASK_ID" "$PROJECT" "$LEVEL" "$MODEL" dispatched "$SHORT_ID"
 slot_release
 for r in ${REUSE[@]+"${REUSE[@]}"}; do read -r S S_TASK IDLE_MIN <<< "$r"; ledger "$TASK_ID" "$PROJECT" "$LEVEL" "-" reused "stopped $S (task $S_TASK, idle ${IDLE_MIN} min)"; done
 tag
-pyx -I "$CODE/scripts/usage.py" --record "$TASK_ID" dispatched 2>/dev/null || true
+if [ "$TOOL" = claude ]; then pyx -I "$CODE/scripts/usage.py" --record "$TASK_ID" dispatched 2>/dev/null || true
+else pyx -I "$CODE/scripts/agy.py" registered "$SHORT_ID"; fi
 nohup bash "$CODE/scripts/watchdog.sh" "$PROJECT" "$SHORT_ID" "$BUDGET" "$TASK_ID" >/dev/null 2>&1 &
 disown || true
 
-echo "dispatched: $PROJECT · task $TASK_ID · session $SHORT_ID · $LEVEL $MODEL/$EFFORT · budget ${BUDGET}m"
+echo "dispatched: $PROJECT · task $TASK_ID · session $SHORT_ID · $LEVEL $MODEL/$EFFORT · budget ${BUDGET}m$([ "$TOOL" = claude ] || echo " · tool $TOOL")"

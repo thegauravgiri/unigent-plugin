@@ -9,7 +9,7 @@ S="$CODE/scripts"
 [ -n "${UNIGENT_PY:-}" ] || { echo "unigent: needs Python 3.8 or later (python3, python or the py launcher)" >&2; exit 127; }
 cmd=${1:-help}; [ $# -gt 0 ] && shift
 case "$cmd" in
-  status|dispatch|pause|close|release|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage|autoresume|typecheck)
+  status|dispatch|pause|close|release|onboard|cleanup|push|pr|reply|setup|start|sync-groups|dev-mode|watchdog|usage|autoresume|typecheck|tools)
     exec bash "$S/$cmd.sh" "$@" ;;
   prefs)      exec $UNIGENT_PY -I "$S/prefs.py" "$@" ;;
   discover)   exec $UNIGENT_PY -I "$S/discover.py" "$@" ;;
@@ -33,10 +33,12 @@ case "$cmd" in
   path)       echo "$CODE" ;;
   help|-h|--help)
     cat <<'HELP'
-unigent: route work to background Claude Code sessions, one per project.
+unigent: route work to background task sessions (Claude Code, or agy), one per project.
 
   unigent status                         every project's state, usage, queue
   unigent dispatch <project> <L0-L3> <brief> [--resume] [--approved] [--bootstrap [--local]] [--dry-run]
+  unigent dispatch ... [--tool claude|agy] [--continue-task <task-id>]   run on another agent tool, or carry a task on
+  unigent tools                          the agent tools, which are installed, and what each cannot do
   unigent dispatch --sent <project> <level> [session]   record a follow-up sent in place to a live session
   unigent pause <project> [session]      stop its live session on purpose (Status=paused); resume within the hour
   unigent close <project> [session] [--finished]   stop finished task sessions (keeps conversation and worktree); no session: list them

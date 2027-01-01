@@ -16,6 +16,8 @@ export type Proj = {
   branch: string
   /** the registry's Base column: the branch task branches are cut from */
   base: string
+  /** the agent tool of the latest session, only when it is not Claude Code */
+  tool?: string
   /** the project's other open sessions (`project-slots`): the row above holds only the latest dispatched one */
   others?: OtherSession[]
 }
@@ -84,6 +86,8 @@ export type LiveAgent = {
   helpers: Helper[]
   taskId: string
   level: string
+  /** set when it runs on another agent tool than Claude Code: it cannot be opened or messaged live */
+  tool?: string
   /** what its latest reply ran on, from its transcript; absent when not written there */
   model?: string
   effort?: string

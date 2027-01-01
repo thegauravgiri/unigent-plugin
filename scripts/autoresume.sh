@@ -101,11 +101,11 @@ while :; do
   if WHY=$(spent "$LATE" "$N"); then row auto-resume-skipped "$WHY"; give_up "not resumed: $WHY"; exit 0; fi
 
   # A finished-turn process that is still open would make a resume fork a copy; stop it first (nothing is lost).
-  claude stop "$SID" >/dev/null 2>&1 || true
+  adapter claude stop "$SID" >/dev/null 2>&1 || true
   FULL=$(full_session_id "$SID"); [ -n "$FULL" ] || { row auto-resume-failed "cannot resolve session $SID"; continue; }
   session_args "$LEVEL" "$PROJECT" "$(task_home "$P" "$TASK")"/brief*.md
   MSG="Note from the orchestrator (automatic; the owner did not write this): your last turn failed on a transient network or API error ($LABEL), not on anything you did. Continue where you were, under the same brief and rules: check your task folder and git status first, do not redo finished work."
-  OUT=$(cd "$P" && claude --resume "$FULL" --bg --model "$MODEL" --effort "$EFFORT" --name "$PROJECT-$TASK-$LEVEL" "${SESSION_ARGS[@]}" -- "$MSG" 2>&1) \
+  OUT=$(cd "$P" && adapter claude resume "$FULL" --bg --model "$MODEL" --effort "$EFFORT" --name "$PROJECT-$TASK-$LEVEL" "${SESSION_ARGS[@]}" -- "$MSG" 2>&1) \
     || { row auto-resume-failed "attempt $((N+1))/$MAX: could not resume $SID"; continue; }
   NEW=$(printf '%s\n' "$OUT" | grep -oE 'backgrounded [^ ]+ [0-9a-f]{8}' | awk '{print $3}' | head -1)
   if [ -z "$NEW" ]; then

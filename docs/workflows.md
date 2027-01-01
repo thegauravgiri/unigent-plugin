@@ -1,6 +1,6 @@
 # unigent workflows: plan
 
-Dec 15, 2026 · reviewed plan, replaces `workflows-draft.md` · built on the same day, not yet released
+Dec 15, 2026 · reviewed plan · built on the same day, not yet released
 
 How a task gets a second opinion when it needs one, and what to fix before adding that. It extends `spec.md` and keeps its levels L0 to L3.
 
@@ -12,7 +12,7 @@ Numbers in square brackets point to [Sources](#sources). "Assumed (untested)" ma
 | --- | --- | --- |
 | Phase 1, task 1: cleanup and caps | Built | `cleanup.sh`, `dispatch.sh`, `lib.sh` |
 | Phase 1, task 2: registry | Built | `hook.py`, `status.sh` |
-| Phase 1, task 3: templates and patterns | Built | `templates/`, `patterns-proposed.md` |
+| Phase 1, task 3: templates and patterns | Built | `templates/` |
 | Phase 2: the helper line | Built | `dispatch.sh`, `verifier.md`, `templates/`, `spec.md` |
 | Phase 3: trial tooling | Built | `trial_report.py`, `trial.md` |
 | Phase 3: the two-week trial | Not started | The owner picks the projects |
@@ -295,7 +295,7 @@ The owner took these on December 15, 2026.
 2. One L2 task does not get both a plan critic and a diff check. Both together need L3.
 3. The memory card and contract files wait. Look again after the trial if leads keep rediscovering the same facts, or two projects break each other's interface.
 4. The trial projects are chosen later. Recommended: two active ones with tests that run in a few minutes, in different client groups.
-5. The `rtk` hook is a setting on the owner's machine, so it is described in `patterns-proposed.md` and not changed here.
+5. The `rtk` hook is a setting on the owner's machine, so it is not changed here.
 
 ## Sources
 
@@ -313,5 +313,3 @@ Read on December 15, 2026 unless marked. Claude Code pages are undated.
 10. Claude Code, [Cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)
 11. Huang et al., [LLMs Cannot Self-Correct Reasoning Yet](https://arxiv.org/abs/2310.01798), Oct 2023. Abstract only
 12. Claude Code, [Costs](https://code.claude.com/docs/en/costs)
-
-The full research brief and both critiques are in `.agent/tasks/20261215-1328-turn-the-proposed-unigen/`.

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 (2027-01-01)
+
+A second agent tool (Antigravity CLI), a dashboard in the VS Code extension and a Tool column.
+
+- **Tasks run on Claude Code or on the Antigravity CLI** (`agy`), through one adapter interface: `--tool agy` or a `Tool: agy` line in the brief. Claude Code stays the default; `unigent tools` shows what is installed and what each tool cannot do.
+- **agy has limits.** L0-L2 without helpers, no live messaging, auto-resume or usage tracking; a question ends the turn and `unigent reply` resumes the conversation. It never pushes and takes no deploy or live-change task. Its guard stops mistakes, not a session that sets out to get around it. Not available in Git Bash on Windows.
+- **A task can move between tools.** `--continue-task <task-id>` starts a new session, on either tool, in the same worktree and carries on from the task files.
+- **The panel is a dashboard in the VS Code extension:** a plain title, filled tabs and aligned columns you click to open or fold. The terminal drawing is unchanged.
+- **A Tool column on every dashboard surface** (`unigent status`, the panel's Projects and Questions, task details), apart from the level, with a count per tool. `status` wraps to a narrow terminal.
+- **The repository holds only the plugin, its tests and its docs:** task records, proposed lessons, a superseded draft and a proposal are no longer in it.
+
 ## 0.3.6 (2026-12-30)
 
 More than one session per project, task records kept out of git, proof of visible output, less token use and reliability fixes.

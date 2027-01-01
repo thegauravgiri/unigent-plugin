@@ -10,8 +10,8 @@ source "$(dirname "$0")/lib.sh"
 # A session may be called gone only when Claude Code really answered without it: the call's exit status is taken
 # here, and status.py checks that the answer is a list.
 ANSWERED=1
-RAW=$(claude agents --json --all 2>/dev/null) || ANSWERED=0
-LIVE=$(claude agents --json 2>/dev/null) || LIVE='[]'   # without --all: what `running:` counts
+RAW=$(agents_raw --all) || ANSWERED=0
+LIVE=$(agents_raw) || LIVE='[]'   # without --all: what `running:` counts
 
 # Retries already waiting. Checked here: a Git Bash pid means nothing to a Windows Python.
 PENDING=()
@@ -22,6 +22,9 @@ done
 
 # Everything Python does for a status is in one process (status.py): refresh the registry, then print it.
 E=é; CHARS=$(( ${#E} == 1 ))   # does this locale's `cut -c` count characters or bytes
+# The table wraps to a real terminal; piped output (the orchestrator, the tests) stays one line per project.
+if [ -z "${COLUMNS:-}" ] && [ -t 1 ]; then COLUMNS=$(tput cols 2>/dev/null || echo 0); fi
+export COLUMNS=${COLUMNS:-0}
 TAIL=""
 status_py() { # status_py <refresh|print|all>: collects what to print in TAIL and starts the retries it asks for
   local out line name sid label

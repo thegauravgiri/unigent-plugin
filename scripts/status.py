@@ -17,6 +17,7 @@ import locale
 import os
 import re
 import sys
+import textwrap
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "hooks")]
@@ -160,7 +161,7 @@ def refresh(agents, answered, pending):
                 new = "idle"
             elif rs.startswith(("blocked", "needs")):
                 new = "needs-input"
-            summary = cut80(line_value(text, "Summary"))
+            summary = cut80(hook.scrub(line_value(text, "Summary")))
             if summary:
                 sset(name, sid, "Last task=" + summary)
         if new == "idle" and not has_rules(path):
@@ -233,21 +234,45 @@ def running(live):
     return n
 
 
+TOOLS = {"claude": "◆ Claude Code", "agy": "↑ Antigravity"}   # mark and full name, the same as in the panel
+
+
+def tool_label(value):
+    """An empty or "-" value is a row from before there were tools, so Claude Code; an unknown one keeps its name."""
+    value = value.strip()
+    return TOOLS.get("claude" if value in ("", "-") else value, "? " + value)
+
+
 def table():
-    """The registry's columns, formatted in bytes as awk did."""
-    with open(reg.REG, "rb") as f:
-        lines = f.read().replace(b"\r", b"").split(b"\n")
-    if lines and not lines[-1]:
-        lines.pop()
-    on = False
-    for line in lines:
-        start = not on and line.startswith(b"| Project |")
-        if not (on or start):
-            continue
-        on = start or line != b""   # the empty line that ends the table is printed too
-        c = line.split(b"|") + [b""] * 9
-        out = b"%-14s %-12s %-9s %-6s %s" % (c[1], c[3], c[4], c[8], c[5])
-        print(out.decode("utf-8", "surrogateescape"))
+    """Every project's row, the columns as wide as their longest value. A terminal too narrow for the last task
+    ($COLUMNS, set by status.sh only for a terminal) gets it wrapped under its row."""
+    with locked(reg.LOCK):
+        rows = reg.load()[3]
+    head = ["Project", "Status", "Tool", "Level", "Session", "Last task"]
+    body = [[r["Project"], r["Status"], tool_label(r["Tool"]), r["Level"], r["Session"], r["Last task"]] for r in rows]
+    if body:
+        labels = [x[2] for x in body]
+        names = list(TOOLS.values()) + sorted(set(labels) - set(TOOLS.values()))
+        print("tools: " + " · ".join(f"{n} {labels.count(n)}" for n in names if n in labels))
+    wide = [max(len(x[i]) for x in [head] + body) for i in range(5)]
+    start = sum(wide) + 6   # where the last column begins
+    try:
+        cols = int(os.environ.get("COLUMNS") or 0)
+    except ValueError:
+        cols = 0
+    for x in [head, ["-" * w for w in wide] + ["-" * len(head[5])]] + body:
+        line = " " + " ".join(v.ljust(w) for v, w in zip(x, wide))
+        if not cols or start + len(x[5]) <= cols:
+            print(f"{line} {x[5]}".rstrip())
+        elif start + 20 <= cols:
+            print("\n".join(textwrap.wrap(x[5], cols, initial_indent=line + " ", subsequent_indent=" " * start,
+                                          drop_whitespace=True) or [line.rstrip()]))
+        else:   # not even the fixed columns fit: one short line each
+            if x[0].startswith("-"):
+                continue
+            for text, indent in ((f"{x[0]}  {x[1]}", " "), (f"{x[2]} · {x[3]} · {x[4]}", "   "), (x[5], "   ")):
+                print("\n".join(textwrap.wrap(text, max(cols, 24), initial_indent=indent, subsequent_indent=indent)))
+    print()
 
 
 def show(live):
@@ -259,7 +284,10 @@ def show(live):
     table()
     # The table shows each project's latest session; the others it has open follow it.
     for x in others():
-        print(f"also open on {x['Project']}: session {x['Session']} {x['Level']} {x['Status']} (task {x['Task ID']})")
+        tool = tool_label("agy" if os.path.isfile(os.path.join(ROOT, ".unigent", "agy", x["Session"] + ".json")) else "claude")
+        print(f"also open on {x['Project']}: session {x['Session']} · {tool} · {x['Level']} · {x['Status']} (task {x['Task ID']})")
+    if any(x["Tool"] == "agy" and x["Session"] != "-" for x in records()):
+        print("Antigravity (agy): live messaging, needs-input signal, helpers, auto-resume, usage and push are not supported (unigent tools)")
     slots = "".join(setting("project-slots", "").split())
     if slots in ("2", "3"):
         try:

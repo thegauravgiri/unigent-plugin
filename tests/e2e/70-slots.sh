@@ -49,7 +49,7 @@ check "slots: and allowed with l3-slots 2"       "dry L3 --approved && grep -q '
 rm -f ~/uhome/l3-slots
 # status, hooks and replies act on the right session
 agents "$(m aaaa1111 blocked idle $T1)" "$(m bbbb2222 working busy $T2)"
-check "slots: status updates each session"       "$U status > $E2T/st; test \$(field aaaa1111 Status) = needs-input && test \$(field bbbb2222 Status) = working && grep -q 'also open on multi: session aaaa1111 L1 needs-input' $E2T/st"
+check "slots: status updates each session"       "$U status > $E2T/st; test \$(field aaaa1111 Status) = needs-input && test \$(field bbbb2222 Status) = working && grep -q 'also open on multi: session aaaa1111 · ◆ Claude Code · L1 · needs-input' $E2T/st"
 check "slots: reply answers the waiting one, not the latest" "$U reply multi 'yes' > $E2T/m; test \$? -eq 3 && grep -q 'to: multi-$T1-L1' $E2T/m && grep -q 'reply --sent multi aaaa1111' $E2T/m"
 check "slots: reply --sent records on that session" "$U reply --sent multi aaaa1111 && test \$(field aaaa1111 Status) = working && test \$(field bbbb2222 Status) = working && grep -q '| $T1 | multi | L1 | - | replied | aaaa1111' ~/uhome/ledger.md"
 $U reg sset multi aaaa1111 Status=needs-input >/dev/null; $U reg sset multi bbbb2222 Status=needs-input >/dev/null

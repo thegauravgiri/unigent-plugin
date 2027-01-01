@@ -80,7 +80,7 @@ judge() {
 close_one() { # close_one <id> <level>; uses TID from judge
   local kids
   kids=$(session_children "$1")
-  if ! claude stop "$1" >/dev/null 2>&1; then
+  if ! agent_stop "$1" >/dev/null 2>&1; then
     # a listed session with no process left cannot be stopped, and does not need to be
     session_gone "$1" || die "claude stop $1 failed"
     ledger "$TID" "$PROJECT" "$2" "-" closed "$1"

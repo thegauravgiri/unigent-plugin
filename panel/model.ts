@@ -210,7 +210,7 @@ export function kindOf(p: Proj, ag: LiveAgent | undefined): Kind {
 export const HIGHLIGHT = {
   bg: '#262b36',
   text: '#ffffff',
-  colours: { green: '#5fd787', yellow: '#ffd75f', cyan: '#5fd7ff', red: '#ff8787', gray: '#b2b8c2' } as Record<string, string>,
+  colours: { green: '#5fd787', yellow: '#ffd75f', cyan: '#5fd7ff', red: '#ff8787', gray: '#b2b8c2', magenta: '#d7a0ff', blue: '#9cc0ff' } as Record<string, string>,
 }
 
 export const LOOK: Record<Kind | 'stopped' | 'paused' | 'failed', { mark: string; color?: string }> = {
@@ -222,6 +222,38 @@ export const LOOK: Record<Kind | 'stopped' | 'paused' | 'failed', { mark: string
   stopped: { mark: '■', color: 'gray' },
   paused: { mark: '‖', color: 'gray' },
   failed: { mark: '✕', color: 'red' },
+}
+
+/** The agent tools unigent knows: each has its own mark and full name, so neither depends on colour. */
+const TOOLS: Record<string, { mark: string; name: string; color: string }> = {
+  claude: { mark: '◆', name: 'Claude Code', color: 'magenta' },
+  agy: { mark: '↑', name: 'Antigravity', color: 'blue' },
+}
+
+/** A missing value is from before there were other tools, so Claude Code; an unknown one keeps its own name. */
+export function toolOf(value?: string): { mark: string; name: string; color: string } {
+  const v = (value ?? '').trim()
+  return TOOLS[v && v !== '-' ? v : 'claude'] ?? { mark: '?', name: v, color: 'gray' }
+}
+
+export const toolText = (value?: string) => `${toolOf(value).mark} ${toolOf(value).name}`
+
+/** The two tool cells of a row: the full name, and the mark alone for a column with no room for it. */
+function toolCells(value?: string): Record<string, Cell> {
+  const t = toolOf(value)
+  return { tool: { text: `${t.mark} ${t.name}`, color: t.color }, toolMark: { text: t.mark, color: t.color } }
+}
+
+/** How many projects run on each tool, the known ones first. */
+export function toolCounts(projects: Proj[]) {
+  const found = new Map<string, ReturnType<typeof toolOf> & { n: number }>()
+  for (const p of projects) {
+    const t = toolOf(p.tool)
+    found.set(t.name, { ...t, n: (found.get(t.name)?.n ?? 0) + 1 })
+  }
+  const known = Object.values(TOOLS).map(t => t.name)
+  const rank = (name: string) => (known.indexOf(name) + 1 || known.length + 1)
+  return [...found.values()].sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name))
 }
 
 export function lookOf(p: Proj, k: Kind) {
@@ -343,8 +375,8 @@ export function grouped(data: Data): Record<Kind, Proj[]> {
   return groups
 }
 
-/** `tail` is never cut: the text before it gives way. */
-export type Cell = { text: string; color?: string; tail?: string }
+/** `tail` is never cut: the text before it gives way, and `brief` stands in where even it does not fit. */
+export type Cell = { text: string; color?: string; tail?: string; brief?: string }
 export type Item = {
   id: string
   mark: string
@@ -535,7 +567,7 @@ function noteOf(a: LiveAgent): string {
 
 /** The rows under an open project: its tasks, and under each open one its agents. */
 function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | undefined, open: string[]): Item[] {
-  const row = (id: string, name: string, st: ReturnType<typeof agentState>, note: string, since: number, count = ''): Item => ({
+  const row = (id: string, name: string, st: ReturnType<typeof agentState>, tool: string | undefined, level: string, note: string, since: number, count = ''): Item => ({
     id,
     mark: st.mark,
     color: st.color,
@@ -548,6 +580,8 @@ function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | u
     cells: {
       name: { text: name },
       state: { text: st.word, color: st.color },
+      ...toolCells(tool),
+      level: { text: level },
       count: { text: count },
       note: { text: note },
       age: { text: age(since) },
@@ -558,6 +592,8 @@ function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | u
       `${p.name}/${a.sessionId}`,
       a.role,
       agentState(a),
+      a.tool,
+      a.level,
       noteOf(a),
       a.state === 'working' ? a.turnAt || a.startedAt : a.lastAt || a.startedAt,
     ),
@@ -565,7 +601,8 @@ function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | u
     main: a === main,
   })
   const helperRow = ({ a, h }: { a: LiveAgent; h: Helper }): Item => ({
-    ...row(`${p.name}/${a.sessionId}/${h.id}`, h.role, helperState(h), plain(h.what), h.state === 'working' ? h.startedAt : h.lastAt),
+    // a helper runs inside its session, on that session's tool
+    ...row(`${p.name}/${a.sessionId}/${h.id}`, h.role, helperState(h), a.tool, '', plain(h.what), h.state === 'working' ? h.startedAt : h.lastAt),
     agent: a,
     helper: h,
   })
@@ -583,7 +620,7 @@ function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | u
       ? Math.max(...g.sessions.map(a => a.turnAt || a.startedAt), ...(g.sessions.length ? [] : g.helpers.map(x => x.h.startedAt)))
       : Math.max(...g.sessions.map(a => a.lastAt || a.startedAt), ...g.helpers.map(x => x.h.lastAt))
     const head: Item = {
-      ...row(g.id, `${shown ? '▾' : '▸'} ${g.title}`, st, `${agentsText}${busy ? ` · ${busy} working` : ''}`, since, agentsText),
+      ...row(g.id, `${shown ? '▾' : '▸'} ${g.title}`, st, (g.sessions[0] ?? g.helpers[0]?.a)?.tool, g.sessions[0]?.level ?? '', `${agentsText}${busy ? ` · ${busy} working` : ''}`, since, agentsText),
       ...under,
       task: g,
       // a narrow panel has no NOTE column: the count says who is busy
@@ -591,6 +628,8 @@ function childrenOf(p: Proj, k: Kind, sessions: LiveAgent[], main: LiveAgent | u
       expandable: true,
       open: shown,
     }
+    // a narrow note says who is busy rather than cutting the sentence
+    head.cells['note'] = { text: '', tail: head.cells['note']!.text, brief: busy ? `${busy} working` : agentsText }
     if (!shown) return [head]
     const kids = [...g.sessions.map(sessionRow), ...g.helpers.map(helperRow)]
     return [
@@ -654,6 +693,7 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>, o
         kind: 'needs' as Kind,
         cells: {
           project: { text: p.name },
+          ...toolCells(p.tool),
           question: { text: withoutState(firstSentence(prose(questionOf(p)))) },
           age: { text: age(p.resultAt || taskStart(p.taskId)) },
         },
@@ -677,7 +717,8 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>, o
       // a waiting row shows its question; otherwise the task and who is on it
       let note: Cell = { text: '' }
       if (k === 'needs') note = { text: flat(withoutState(firstSentence(prose(questionOf(p))))) }
-      else if (count) note = { text: '', tail: `${total}${busyTotal ? ` · ${busyTotal} working` : ''}` }
+      else if (count)
+        note = { text: '', tail: `${total}${busyTotal ? ` · ${busyTotal} working` : ''}`, brief: busyTotal ? `${busyTotal} working` : total }
       else if (k === 'running') note = { text: task || 'working' }
       else if (k === 'review') note = { text: plain(firstSentence(prose(p.nextStep))) || plain(firstSentence(prose(p.summary || p.task))) }
       const isOpen = count > 0 && open.includes(`proj:${p.name}`)
@@ -694,6 +735,8 @@ export function itemsOf(tab: string, data: Data, seen: Record<string, number>, o
         cells: {
           name: { text: `${count ? (isOpen ? '▾ ' : '▸ ') : '  '}${p.name}` },
           state: { text: st.word, color: st.color },
+          ...toolCells(p.tool),
+          level: { text: p.level === '-' ? '' : p.level },
           count: { text: count ? total : '' },
           note,
           age: { text: k === 'running' ? age(turnAt) : age(p.resultAt || taskStart(p.taskId)) },
@@ -736,7 +779,7 @@ export function treeOf(item: Item, W: number): string {
 
 /** `longest` is the longest project name shown: its column grows for it while the text beside it keeps room.
  * `tree`: rows of a tree show, which need a wider name column. */
-export function columnsOf(tab: string, W: number, longest = 0, tree = false): Col[] {
+export function columnsOf(tab: string, W: number, longest = 0, tree = false, longestTool = 0): Col[] {
   const band = W < 60 ? 0 : W < 84 ? 1 : 2
   const pick = <T,>(narrow: T, medium: T, wide: T): T => [narrow, medium, wide][band]!
   const grow = (least: number, most: number) => Math.max(least, Math.min(most, longest))
@@ -744,6 +787,9 @@ export function columnsOf(tab: string, W: number, longest = 0, tree = false): Co
   const lv = col('lv', 'LV', 2)
   const ageCol = col('age', 'AGE', 4, true)
   const state = col('state', 'STATE', 7)
+  // the full name where the text beside it keeps room, else the mark, which the count line above names
+  const tool = (full: boolean, name = 13) => (full ? col('tool', 'TOOL', name) : col('toolMark', '', 1))
+  const toolW = Math.max(13, longestTool)
   const when = col(band === 0 ? 'whenShort' : 'when', 'WHEN', pick(5, 11, 11))
   let cols: Col[]
   switch (tab) {
@@ -764,18 +810,30 @@ export function columnsOf(tab: string, W: number, longest = 0, tree = false): Co
     case 'questions':
       // narrow: the question needs the room more than its age does
       cols = pick(
-        [project(grow(9, 14)), col('question', 'QUESTION')],
-        [project(grow(18, 20)), col('question', 'QUESTION'), ageCol],
-        [project(grow(22, 38)), col('question', 'QUESTION'), ageCol],
+        [project(grow(9, 14)), col('question', 'QUESTION'), tool(false)],
+        [project(grow(18, 20)), col('question', 'QUESTION'), tool(W >= 70, toolW), ageCol],
+        [project(grow(22, 38)), col('question', 'QUESTION'), tool(true, toolW), ageCol],
       )
       break
-    default:
-      cols = pick(
-        // in a narrow tree the mark alone says the state
-        [col('name', 'PROJECT'), ...(tree ? [] : [state]), col('count', 'AGENTS', 8), ageCol],
-        [col('name', 'PROJECT', grow(18, tree ? 27 : 24)), state, col('note', 'NOTE'), ageCol],
-        [col('name', 'PROJECT', grow(22, 38)), state, col('note', 'NOTE'), ageCol],
-      )
+    default: {
+      if (band === 0) {
+        // in a narrow tree the mark alone says the state; the full tool name takes the count's place
+        const named = W >= 40
+        cols = [col('name', 'PROJECT'), ...(tree || named ? [] : [state]), tool(named, toolW), ageCol]
+        break
+      }
+      const level = W >= 84 ? [col('level', 'LEVEL', 5)] : []
+      const before = [state, ...level, tool(true, toolW), ageCol]
+      // what the name and the note share
+      const room = W - PREFIX - before.reduce((n, c) => n + c.width + 2, 0) - 2
+      const most = tree && band === 1 ? 27 : band === 1 ? 24 : 38
+      const least = band === 1 ? 16 : 22
+      // task titles in a tree need the room more than the note does
+      const name = grow(least, Math.max(least, Math.min(most, room - (tree ? 10 : 19))))
+      // too little left for a note: the count stands for it
+      const rest = room - name >= 10 ? col('note', 'NOTE') : col('count', 'AGENTS', 8)
+      cols = [col('name', 'PROJECT', rest.width ? 0 : name), state, ...level, tool(true, toolW), rest, ageCol]
+    }
   }
   // very narrow: the glyph says the state, its word goes
   if (W < 34) cols = cols.filter(c => !['state', 'status', 'event'].includes(c.key))
@@ -971,6 +1029,7 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       parts: present([
         field('TASK ID', g.taskId),
         field('LEVEL', level),
+        field('TOOL', toolText((lead ?? g.helpers[0]?.a)?.tool)),
         field('STATUS', st.word, st.color),
         field('STARTED', stampDay(started)),
         field('UPDATED', stampDay(updated)),
@@ -996,6 +1055,7 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
       parts: present([
         prosePart('TASK GIVEN', prose(h.what), 3),
         ...runFields(h),
+        field('TOOL', toolText(a.tool)),
         field('STARTED', stamp(h.startedAt)),
         field('LAST WRITE', stamp(h.lastAt)),
         field('STARTED BY', labelOf(a, data.agents)),
@@ -1021,6 +1081,8 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
         prosePart('RESULT', paragraphs(a.resultSummary), 1),
         prosePart('NEXT STEP', paragraphs(a.resultNext), 2),
         ...runFields(a),
+        field('LEVEL', a.level),
+        field('TOOL', toolText(a.tool)),
         field('TASK', a.taskId),
         field('STARTED', stamp(a.startedAt)),
         ...(own
@@ -1028,7 +1090,8 @@ export function detailOf(tab: string, item: Item, data: Data): Detail {
               prosePart('PROJECT SUMMARY', paragraphs(own.summary), 1),
               prosePart('PROJECT NEXT STEP', paragraphs(own.nextStep), 2),
               field('BRANCH', own.branch),
-              ...registryFields(own),
+              // the session's own level and tool are above
+              ...registryFields(own).filter(p => p.t !== 'field' || !['LEVEL', 'TOOL'].includes(p.label)),
             ]
           : []),
       ]),
@@ -1111,6 +1174,7 @@ function registryFields(p: Proj): Part[] {
     field('LAST TASK', flat(p.task)),
     field('BASE', p.base),
     field('LEVEL', p.level),
+    field('TOOL', `${toolText(p.tool)}${p.tool && p.tool !== 'claude' ? ' · live messaging not supported' : ''}`),
     field('TASK ID', p.taskId),
     field('SESSION', p.session),
     field('PATH', p.path),
